@@ -85,6 +85,10 @@ def load_settings(
     default_output = repo_root / "web" / "public" / "data"
 
     rate_raw = os.getenv("RIOT_RATE_LIMITS", "18:1,95:120")
+    cf_account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    r2_endpoint_url = os.getenv("R2_ENDPOINT_URL", "").strip()
+    if (not r2_endpoint_url or "<ACCOUNT_ID>" in r2_endpoint_url) and cf_account_id:
+        r2_endpoint_url = f"https://{cf_account_id}.r2.cloudflarestorage.com"
 
     return Settings(
         riot_api_key=os.getenv("RIOT_API_KEY", "").strip(),
@@ -99,7 +103,7 @@ def load_settings(
         output_dir=(
             output_dir or Path(os.getenv("LOL_STATS_OUTPUT_DIR", default_output))
         ).resolve(),
-        r2_endpoint_url=os.getenv("R2_ENDPOINT_URL", "").strip(),
+        r2_endpoint_url=r2_endpoint_url,
         r2_access_key_id=os.getenv("R2_ACCESS_KEY_ID", "").strip(),
         r2_secret_access_key=os.getenv("R2_SECRET_ACCESS_KEY", "").strip(),
         r2_bucket_name=os.getenv("R2_BUCKET_NAME", "lol-stats-state").strip(),
