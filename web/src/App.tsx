@@ -43,6 +43,7 @@ export default function App() {
         assets={assets}
         summaryRows={summary?.rows ?? []}
         selectedPatch={selectedPatch}
+        selectedChampId={selectedChampId}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onPatchChange={changePatch}

@@ -5,7 +5,7 @@ import {
   ROLE_SHORT_LABELS,
   championIconUrl,
   formatRelativeTime,
-  matchesChampion,
+  scoreChampionMatch,
 } from "../utils/search";
 
 interface HeaderProps {
@@ -13,6 +13,7 @@ interface HeaderProps {
   assets: AssetsJson | null;
   summaryRows: SummaryRow[];
   selectedPatch: string | null;
+  selectedChampId: number | null;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onPatchChange: (patch: string) => void;
@@ -25,6 +26,7 @@ export function Header({
   assets,
   summaryRows,
   selectedPatch,
+  selectedChampId,
   searchQuery,
   onSearchChange,
   onPatchChange,
@@ -33,6 +35,10 @@ export function Header({
 }: HeaderProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dropdownOpen, setDropdownOpen] = useState(false);
+
+  useEffect(() => {
+    setDropdownOpen(false);
+  }, [selectedChampId]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -62,13 +68,18 @@ export function Header({
     }
 
     return Object.entries(assets.champions)
-      .filter(([, c]) => matchesChampion(searchQuery, c.name, c.key))
-      .slice(0, 8)
       .map(([idStr, champ]) => {
         const id = Number(idStr);
         const topRow = primaryRoleByChamp.get(id);
-        return { id, champ, topRow };
-      });
+        const score = scoreChampionMatch(searchQuery, champ.name, champ.key);
+        return { id, champ, topRow, score };
+      })
+      .filter((item) => item.score > 0)
+      .sort(
+        (a, b) =>
+          b.score - a.score || (b.topRow?.games ?? 0) - (a.topRow?.games ?? 0)
+      )
+      .slice(0, 8);
   }, [assets, searchQuery, summaryRows]);
 
   const totalMatches =

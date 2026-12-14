@@ -4,7 +4,7 @@ import type { AssetsJson, Role, RoleFilterValue, SummaryRow, Tier } from "../typ
 import {
   ROLE_SHORT_LABELS,
   championIconUrl,
-  matchesChampion,
+  scoreChampionMatch,
   tierBadgeClass,
   winRateTextClass,
 } from "../utils/search";
@@ -43,14 +43,26 @@ export function ChampionTable({
   const [sortDesc, setSortDesc] = useState<boolean>(true);
 
   const filteredAndSorted = useMemo(() => {
-    const filtered = rows.filter((row) => {
-      if (roleFilter !== "ALL" && row.role !== roleFilter) return false;
-      const champ = assets.champions[String(row.championId)];
-      if (!champ) return false;
-      return matchesChampion(searchQuery, champ.name, champ.key);
-    });
+    const hasQuery = searchQuery.trim().length > 0;
+    const scored = rows
+      .filter((row) => roleFilter === "ALL" || row.role === roleFilter)
+      .map((row) => {
+        const champ = assets.champions[String(row.championId)];
+        if (!champ) return null;
+        const score = hasQuery
+          ? scoreChampionMatch(searchQuery, champ.name, champ.key)
+          : 100;
+        if (score <= 0) return null;
+        return { row, score };
+      })
+      .filter((item): item is { row: SummaryRow; score: number } => item !== null);
 
-    filtered.sort((a, b) => {
+    scored.sort((aItem, bItem) => {
+      if (hasQuery && aItem.score !== bItem.score) {
+        return bItem.score - aItem.score;
+      }
+      const a = aItem.row;
+      const b = bItem.row;
       let diff = 0;
       if (sortField === "tier") {
         diff = TIER_RANK[a.tier] - TIER_RANK[b.tier];
@@ -62,7 +74,7 @@ export function ChampionTable({
       return sortDesc ? -diff : diff;
     });
 
-    return filtered;
+    return scored.map((item) => item.row);
   }, [rows, assets, roleFilter, searchQuery, sortField, sortDesc]);
 
   function handleSort(field: SortField) {

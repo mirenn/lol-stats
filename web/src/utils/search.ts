@@ -20,31 +20,61 @@ export const ROLE_JA_LABELS: Record<Role, string> = {
 };
 
 const CHAMPION_ALIASES: Record<string, string[]> = {
-  MissFortune: ["mf", "エムエフ"],
-  TwistedFate: ["tf", "ティーエフ"],
-  JarvanIV: ["j4", "じゃーばん", "ジャーバン4"],
+  MonkeyKing: ["wukong", "ウーコン", "ごくう", "悟空", "さる", "猿"],
+  Leblanc: ["lb", "leblanc", "ルブ"],
+  Warwick: ["ww", "おおかみ", "狼"],
+  MissFortune: ["mf", "エムエフ", "フォーチュン"],
+  TwistedFate: ["tf", "ティーエフ", "フェイト"],
+  JarvanIV: ["j4", "jv", "ジャーヴァン4", "じゃーばん"],
   MasterYi: ["yi", "マイ"],
   AurelionSol: ["asol", "オレソル"],
   TahmKench: ["tk", "タムケン"],
-  LeBlanc: ["lb", "ルブ"],
-  Gangplank: ["gp"],
-  Blitzcrank: ["ブリッツ"],
-  Mordekaiser: ["モルデ"],
-  Heimerdinger: ["ハイマー"],
-  Vladimir: ["ブラッド"],
-  Tryndamere: ["トリン"],
-  Fiddlesticks: ["フィドル"],
-  Cassiopeia: ["カシ"],
-  KSante: ["カサンテ"],
-  Khazix: ["カジ", "かじっくす"],
-  KhaZix: ["カジ", "かじっくす"],
-  Chogath: ["チョガス"],
-  KogMaw: ["コグ"],
-  Velkoz: ["ヴェルコズ", "ベルコズ"],
-  RekSai: ["レクサイ"],
+  Gangplank: ["gp", "ガンプラ"],
+  DrMundo: ["mundo", "ムンド"],
+  XinZhao: ["xin", "ジャオ"],
+  LeeSin: ["lee", "リー"],
+  Blitzcrank: ["blitz", "ブリッツ"],
+  Nautilus: ["naut", "ノーチ"],
+  Volibear: ["voli", "ボリ"],
+  Mordekaiser: ["morde", "モルデ"],
+  Heimerdinger: ["heimer", "ハイマー"],
+  Vladimir: ["vlad", "ブラッド", "ヴラッド"],
+  Tryndamere: ["trynd", "トリン"],
+  Fiddlesticks: ["fiddle", "フィドル"],
+  Cassiopeia: ["cass", "カシ"],
+  Katarina: ["kata", "カタ"],
+  Kassadin: ["kassa", "カサ"],
+  Malzahar: ["malz", "マルザ"],
+  Malphite: ["malph", "マルファ"],
+  Aphelios: ["aphe", "アフェ"],
+  Ezreal: ["ez", "エズ"],
+  Caitlyn: ["cait", "ケイト"],
+  Tristana: ["tris", "トリス"],
+  Evelynn: ["eve", "イヴリン", "エヴリン"],
+  Sejuani: ["seju", "セジュ"],
+  Lissandra: ["lissa", "リサ"],
+  Nidalee: ["nida", "ニダ"],
+  Hecarim: ["heca", "ヘカ"],
+  Nocturne: ["noc", "ノク"],
+  Renekton: ["renek", "レネク", "ワニ", "わに"],
+  Nasus: ["いぬ", "犬"],
+  Anivia: ["とり", "鳥"],
+  Azir: ["はと", "鳩"],
+  Yuumi: ["ねこ", "猫"],
+  Twitch: ["ねずみ", "ネズミ"],
+  Teemo: ["ちーも", "チーモ"],
+  KSante: ["ksante", "カサンテ"],
+  Khazix: ["khazix", "k6", "カジ"],
+  Kaisa: ["kaisa", "カイサ"],
+  Chogath: ["cho", "チョガス"],
+  KogMaw: ["kog", "コグ"],
+  Velkoz: ["vel", "ヴェルコズ", "ベルコズ"],
+  RekSai: ["rek", "レクサイ"],
+  Belveth: ["bel", "ベルヴェス", "べるべす"],
   Nunu: ["ヌヌ"],
   Renata: ["レナータ"],
-  Belveth: ["ベルヴェス", "べるべす"],
+  Seraphine: ["sera", "セラ"],
+  Samira: ["サミラ"],
 };
 
 const KATAKANA_DIGRAPHS: Record<string, string> = {
@@ -90,6 +120,18 @@ const KATAKANA_SINGLE: Record<string, string> = {
   ャ: "ya", ュ: "yu", ョ: "yo",
 };
 
+const SMALL_KANA_MAP: Record<string, string> = {
+  ァ: "ア",
+  ィ: "イ",
+  ゥ: "ウ",
+  ェ: "エ",
+  ォ: "オ",
+  ャ: "ヤ",
+  ュ: "ユ",
+  ョ: "ヨ",
+  ッ: "ツ",
+};
+
 function toKatakanaNormalized(input: string): string {
   return input
     .trim()
@@ -109,6 +151,14 @@ function foldKanaVariants(text: string): string {
     .replace(/ヴェ/g, "ベ")
     .replace(/ヴォ/g, "ボ")
     .replace(/ヴ/g, "ブ");
+}
+
+function foldSmallKana(text: string): string {
+  return text.replace(/[ァィゥェォャュョッ]/g, (ch) => SMALL_KANA_MAP[ch] ?? ch);
+}
+
+function relaxKana(text: string): string {
+  return foldSmallKana(text).replace(/ー/g, "");
 }
 
 function katakanaToRomaji(kata: string): string {
@@ -163,46 +213,68 @@ export function normalizeSearchText(input: string): string {
   return foldKanaVariants(toKatakanaNormalized(input));
 }
 
-export function matchesChampion(query: string, name: string, key: string): boolean {
+export function scoreChampionMatch(query: string, name: string, key: string): number {
   const normQuery = normalizeSearchText(query);
-  if (!normQuery) return true;
+  if (!normQuery) return 100;
 
   const normName = normalizeSearchText(name);
   const normKey = normalizeSearchText(key);
+  const aliases = CHAMPION_ALIASES[key] ?? [];
+  const normAliases = aliases.map((a) => normalizeSearchText(a)).filter(Boolean);
 
-  if (normName.includes(normQuery) || normKey.includes(normQuery)) {
-    return true;
+  if (normName === normQuery || normKey === normQuery || normAliases.includes(normQuery)) {
+    return 100;
   }
 
-  // Strip prolonged sound mark 'ー' for 2+ char queries (e.g., 'りしん' -> 'リー・シン')
-  if (normQuery.length >= 2) {
-    const noBarQuery = normQuery.replace(/ー/g, "");
-    const noBarName = normName.replace(/ー/g, "");
-    if (noBarQuery && noBarName.includes(noBarQuery)) {
-      return true;
-    }
+  let best = 0;
+
+  if (normName.startsWith(normQuery) || normKey.startsWith(normQuery)) {
+    best = Math.max(best, 90);
   }
 
-  // IME-off Romaji match against Japanese Katakana name (e.g. 'keitorin' -> 'ケイトリン')
-  if (/^[a-z0-9]+$/.test(normQuery) && normQuery.length >= 2) {
-    const romaQuery = normalizeRomajiInput(normQuery);
-    const romaName = katakanaToRomaji(name);
-    if (romaName.includes(romaQuery)) {
-      return true;
-    }
-  }
-
-  // Common Japanese LoL abbreviations
-  const aliases = CHAMPION_ALIASES[key];
-  if (aliases) {
-    for (const alias of aliases) {
-      if (normalizeSearchText(alias).includes(normQuery) || normQuery === normalizeSearchText(alias)) {
-        return true;
+  for (const alias of normAliases) {
+    const isShortAscii = /^[a-z0-9]+$/.test(alias) && alias.length <= 3;
+    if (isShortAscii) {
+      if (normQuery.length >= 2 && alias.startsWith(normQuery)) {
+        best = Math.max(best, 80);
+      }
+    } else {
+      if (alias.startsWith(normQuery)) {
+        best = Math.max(best, 80);
+      } else if (alias.length >= 4 && normQuery.length >= 2 && alias.includes(normQuery)) {
+        best = Math.max(best, 55);
       }
     }
   }
 
-  return false;
+  const isAsciiQuery = /^[a-z0-9]+$/.test(normQuery);
+  if (isAsciiQuery && normQuery.length >= 2) {
+    const romaQuery = normalizeRomajiInput(normQuery);
+    const romaName = katakanaToRomaji(name);
+    if (romaName.startsWith(romaQuery)) {
+      best = Math.max(best, 75);
+    } else if (romaName.includes(romaQuery)) {
+      best = Math.max(best, 45);
+    }
+  }
+
+  if (normName.includes(normQuery) || normKey.includes(normQuery)) {
+    best = Math.max(best, 65);
+  }
+
+  if (normQuery.length >= 2) {
+    const relaxedQuery = relaxKana(normQuery);
+    const relaxedName = relaxKana(normName);
+    if (relaxedQuery && relaxedName.includes(relaxedQuery)) {
+      best = Math.max(best, 55);
+    }
+  }
+
+  return best;
+}
+
+export function matchesChampion(query: string, name: string, key: string): boolean {
+  return scoreChampionMatch(query, name, key) > 0;
 }
 
 export function championIconUrl(version: string, image: string): string {
