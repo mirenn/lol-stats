@@ -1,0 +1,34 @@
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Python / Collector
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+collector/.venv/
+collector/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite.gz
+*.gz
+
+# Frontend
+web/node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# Generated static stats JSON (kept out of git; built by pipeline or local script)
+web/public/data/*.json
+web/public/data/*/
+!web/public/data/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db

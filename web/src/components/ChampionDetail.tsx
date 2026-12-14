@@ -1,0 +1,575 @@
+import { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, Search, ShieldAlert, Star, Swords } from "lucide-react";
+import type { AssetsJson, ChampionDetailJson, Role } from "../types/stats";
+import {
+  ALL_ROLES,
+  ROLE_JA_LABELS,
+  ROLE_SHORT_LABELS,
+  championIconUrl,
+  itemIconUrl,
+  matchesChampion,
+  runeIconUrl,
+  spellIconUrl,
+  tierBadgeClass,
+  winRateTextClass,
+} from "../utils/search";
+
+interface ChampionDetailProps {
+  detail: ChampionDetailJson;
+  assets: AssetsJson;
+  activeRole: Role;
+  pinned: boolean;
+  onTogglePin: () => void;
+  onChangeRole: (role: Role) => void;
+  onBack: () => void;
+  onSelectOpponent: (opponentId: number, role: Role) => void;
+}
+
+export function ChampionDetail({
+  detail,
+  assets,
+  activeRole,
+  pinned,
+  onTogglePin,
+  onChangeRole,
+  onBack,
+  onSelectOpponent,
+}: ChampionDetailProps) {
+  const [matchupQuery, setMatchupQuery] = useState("");
+  const champ = assets.champions[String(detail.championId)];
+  const roleStats = detail.roles[activeRole] ?? detail.roles[detail.defaultRole];
+
+  const availableRoles = useMemo(
+    () =>
+      ALL_ROLES.filter((r) => Boolean(detail.roles[r])).sort(
+        (a, b) => (detail.roles[b]?.games ?? 0) - (detail.roles[a]?.games ?? 0)
+      ),
+    [detail]
+  );
+
+  const totalChampionGames = useMemo(
+    () =>
+      availableRoles.reduce((sum, r) => sum + (detail.roles[r]?.games ?? 0), 0),
+    [availableRoles, detail]
+  );
+
+  useEffect(() => {
+    setMatchupQuery("");
+  }, [detail.championId, activeRole]);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (e.key === "Escape" && target?.tagName !== "INPUT") {
+        onBack();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onBack]);
+
+  const { filteredMatchups, hardCounters, easyMatchups } = useMemo(() => {
+    if (!roleStats) {
+      return { filteredMatchups: [], hardCounters: [], easyMatchups: [] };
+    }
+    const all = roleStats.matchups.filter((m) =>
+      Boolean(assets.champions[String(m.opponentChampionId)])
+    );
+    const filtered = matchupQuery.trim()
+      ? all.filter((m) => {
+          const opp = assets.champions[String(m.opponentChampionId)];
+          return opp ? matchesChampion(matchupQuery, opp.name, opp.key) : false;
+        })
+      : [];
+
+    const byWorst = [...all].sort((a, b) => a.winRate - b.winRate || b.games - a.games);
+    const byBest = [...all].sort((a, b) => b.winRate - a.winRate || b.games - a.games);
+
+    return {
+      filteredMatchups: filtered.sort((a, b) => b.games - a.games),
+      hardCounters: byWorst.slice(0, 6),
+      easyMatchups: byBest.slice(0, 6),
+    };
+  }, [roleStats, assets.champions, matchupQuery]);
+
+  if (!champ || !roleStats) {
+    return null;
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-slate-100"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          一覧に戻る
+          <span className="ml-1 rounded bg-slate-800 px-1 text-[10px] text-slate-400">
+            Esc
+          </span>
+        </button>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {availableRoles.map((role) => {
+            const rStats = detail.roles[role];
+            if (!rStats) return null;
+            const share =
+              totalChampionGames > 0
+                ? Math.round((rStats.games / totalChampionGames) * 100)
+                : 0;
+            const isActive = role === activeRole;
+            return (
+              <button
+                key={role}
+                type="button"
+                onClick={() => onChangeRole(role)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  isActive
+                    ? "bg-amber-500 text-slate-950"
+                    : "border border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700"
+                }`}
+              >
+                {ROLE_SHORT_LABELS[role]}{" "}
+                <span className={isActive ? "text-slate-900/80" : "text-slate-500"}>
+                  {share}%
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Champion Header & KPIs */}
+      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5">
+        <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+          <div className="flex items-center gap-4">
+            <img
+              src={championIconUrl(assets.version, champ.image)}
+              alt={champ.name}
+              className="h-16 w-16 rounded-xl object-cover ring-2 ring-amber-400/40"
+            />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-2xl font-bold tracking-tight text-slate-50">
+                  {champ.name}
+                </h1>
+                <span
+                  className={`rounded border px-2 py-0.5 text-xs font-bold ${tierBadgeClass(
+                    roleStats.tier
+                  )}`}
+                >
+                  Tier {roleStats.tier}
+                </span>
+                <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+                  {ROLE_JA_LABELS[activeRole]}
+                </span>
+                <button
+                  type="button"
+                  onClick={onTogglePin}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-xs text-slate-200 transition hover:border-amber-400/50"
+                >
+                  <Star
+                    className={`h-3.5 w-3.5 ${
+                      pinned ? "fill-amber-400 text-amber-400" : "text-slate-400"
+                    }`}
+                  />
+                  {pinned ? "ピン済" : "ピン留め"}
+                </button>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                {champ.title} · Patch {detail.patch} · JP1 Emerald+
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-5">
+            <KpiBox
+              label="勝率"
+              value={`${roleStats.winRate.toFixed(2)}%`}
+              valueClass={winRateTextClass(roleStats.winRate)}
+            />
+            <KpiBox label="ピック率" value={`${roleStats.pickRate.toFixed(2)}%`} />
+            <KpiBox label="BAN率" value={`${detail.banRate.toFixed(2)}%`} />
+            <KpiBox
+              label="平均 KDA"
+              value={`${roleStats.kda.kills.toFixed(1)}/${roleStats.kda.deaths.toFixed(
+                1
+              )}/${roleStats.kda.assists.toFixed(1)}`}
+            />
+            <KpiBox label="試合数" value={roleStats.games.toLocaleString()} />
+          </div>
+        </div>
+      </section>
+
+      <div className="grid gap-5 lg:grid-cols-12">
+        {/* Left column: Runes, Spells, Boots, 2-Core Builds */}
+        <div className="space-y-5 lg:col-span-6">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 className="mb-3 text-sm font-bold text-slate-100">
+              ルーン構成（キーストーン + パス）
+            </h2>
+            <div className="space-y-2">
+              {roleStats.runes.slice(0, 4).map((r, idx) => {
+                const keystone = assets.runes[String(r.keystoneId)];
+                const primary = assets.runeTrees[String(r.primaryStyleId)];
+                const sub = assets.runeTrees[String(r.subStyleId)];
+                return (
+                  <div
+                    key={`${r.keystoneId}-${r.primaryStyleId}-${r.subStyleId}`}
+                    className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
+                      idx === 0
+                        ? "border-amber-500/35 bg-amber-500/5"
+                        : "border-slate-800 bg-slate-950/50"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      {keystone ? (
+                        <img
+                          src={runeIconUrl(keystone.icon)}
+                          alt={keystone.name}
+                          className="h-8 w-8 rounded-full bg-slate-950 p-0.5 ring-1 ring-slate-700"
+                        />
+                      ) : (
+                        <div className="h-8 w-8 rounded-full bg-slate-800" />
+                      )}
+                      {sub && (
+                        <img
+                          src={runeIconUrl(sub.icon)}
+                          alt={sub.name}
+                          className="h-5 w-5 rounded-full bg-slate-950 p-0.5 ring-1 ring-slate-700"
+                        />
+                      )}
+                      <div>
+                        <div className="text-xs font-semibold text-slate-100">
+                          {keystone?.name ?? `Rune ${r.keystoneId}`}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {primary?.name ?? ""} / {sub?.name ?? ""}
+                        </div>
+                      </div>
+                    </div>
+                    <StatRatePair winRate={r.winRate} pickRate={r.pickRate} games={r.games} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 className="mb-3 text-sm font-bold text-slate-100">サモナースペル</h2>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {roleStats.spells.slice(0, 4).map((sp, idx) => {
+                const s1 = assets.spells[String(sp.spellIds[0])];
+                const s2 = assets.spells[String(sp.spellIds[1])];
+                return (
+                  <div
+                    key={sp.spellIds.join("-")}
+                    className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
+                      idx === 0
+                        ? "border-amber-500/35 bg-amber-500/5"
+                        : "border-slate-800 bg-slate-950/50"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      {s1 && (
+                        <img
+                          src={spellIconUrl(assets.version, s1.image)}
+                          alt={s1.name}
+                          title={s1.name}
+                          className="h-7 w-7 rounded-md ring-1 ring-slate-700"
+                        />
+                      )}
+                      {s2 && (
+                        <img
+                          src={spellIconUrl(assets.version, s2.image)}
+                          alt={s2.name}
+                          title={s2.name}
+                          className="h-7 w-7 rounded-md ring-1 ring-slate-700"
+                        />
+                      )}
+                      <span className="ml-1 text-xs text-slate-300">
+                        {s1?.name ?? ""} + {s2?.name ?? ""}
+                      </span>
+                    </div>
+                    <StatRatePair winRate={sp.winRate} pickRate={sp.pickRate} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 className="mb-3 text-sm font-bold text-slate-100">
+              ブーツ & 2コアビルド（完成品組み合わせ）
+            </h2>
+            {roleStats.boots.length > 0 && (
+              <div className="mb-4 grid gap-2 sm:grid-cols-2">
+                {roleStats.boots.slice(0, 4).map((boot) => {
+                  const item = assets.items[String(boot.itemId)];
+                  return (
+                    <div
+                      key={boot.itemId}
+                      className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2"
+                    >
+                      <div className="flex items-center gap-2">
+                        <img
+                          src={itemIconUrl(assets.version, boot.itemId)}
+                          alt={item?.name ?? ""}
+                          className="h-7 w-7 rounded-md ring-1 ring-slate-700"
+                        />
+                        <span className="text-xs font-medium text-slate-200">
+                          {item?.name ?? `Item ${boot.itemId}`}
+                        </span>
+                      </div>
+                      <StatRatePair winRate={boot.winRate} pickRate={boot.pickRate} />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {roleStats.coreBuilds.slice(0, 5).map((core, idx) => {
+                const i1 = assets.items[String(core.itemIds[0])];
+                const i2 = assets.items[String(core.itemIds[1])];
+                return (
+                  <div
+                    key={core.itemIds.join("-")}
+                    className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
+                      idx === 0
+                        ? "border-amber-500/35 bg-amber-500/5"
+                        : "border-slate-800 bg-slate-950/50"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <img
+                        src={itemIconUrl(assets.version, core.itemIds[0])}
+                        alt={i1?.name ?? ""}
+                        className="h-8 w-8 rounded-md ring-1 ring-slate-700"
+                      />
+                      <span className="text-slate-500">+</span>
+                      <img
+                        src={itemIconUrl(assets.version, core.itemIds[1])}
+                        alt={i2?.name ?? ""}
+                        className="h-8 w-8 rounded-md ring-1 ring-slate-700"
+                      />
+                      <div className="ml-1 text-xs text-slate-200">
+                        <div>{i1?.name ?? core.itemIds[0]}</div>
+                        <div className="text-slate-400">{i2?.name ?? core.itemIds[1]}</div>
+                      </div>
+                    </div>
+                    <StatRatePair
+                      winRate={core.winRate}
+                      pickRate={core.pickRate}
+                      games={core.games}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Right column: Individual Items & Matchups */}
+        <div className="space-y-5 lg:col-span-6">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <h2 className="mb-3 text-sm font-bold text-slate-100">
+              主要完成アイテム（採用率順）
+            </h2>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {roleStats.items.slice(0, 10).map((it) => {
+                const item = assets.items[String(it.itemId)];
+                return (
+                  <div
+                    key={it.itemId}
+                    className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <img
+                        src={itemIconUrl(assets.version, it.itemId)}
+                        alt={item?.name ?? ""}
+                        className="h-7 w-7 shrink-0 rounded-md ring-1 ring-slate-700"
+                      />
+                      <span className="truncate text-xs font-medium text-slate-200">
+                        {item?.name ?? `Item ${it.itemId}`}
+                      </span>
+                    </div>
+                    <StatRatePair winRate={it.winRate} pickRate={it.pickRate} />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-100">
+                対面相性（{ROLE_SHORT_LABELS[activeRole]}）
+              </h2>
+              <div className="relative w-full sm:w-52">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="text"
+                  value={matchupQuery}
+                  onChange={(e) => setMatchupQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setMatchupQuery("");
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  placeholder="対面チャンプを検索..."
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 py-1.5 pr-2.5 pl-8 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-amber-400"
+                />
+              </div>
+            </div>
+
+            {matchupQuery.trim() ? (
+              <div className="space-y-1.5">
+                {filteredMatchups.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-500">
+                    一致する対面データがありません。
+                  </p>
+                ) : (
+                  filteredMatchups.slice(0, 12).map((m) => (
+                    <MatchupRow
+                      key={m.opponentChampionId}
+                      opponentId={m.opponentChampionId}
+                      winRate={m.winRate}
+                      games={m.games}
+                      assets={assets}
+                      onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                    />
+                  ))
+                )}
+              </div>
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-rose-400">
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    要注意カウンター（不利対面）
+                  </div>
+                  <div className="space-y-1.5">
+                    {hardCounters.map((m) => (
+                      <MatchupRow
+                        key={m.opponentChampionId}
+                        opponentId={m.opponentChampionId}
+                        winRate={m.winRate}
+                        games={m.games}
+                        assets={assets}
+                        onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-sky-400">
+                    <Swords className="h-3.5 w-3.5" />
+                    有利対面
+                  </div>
+                  <div className="space-y-1.5">
+                    {easyMatchups.map((m) => (
+                      <MatchupRow
+                        key={m.opponentChampionId}
+                        opponentId={m.opponentChampionId}
+                        winRate={m.winRate}
+                        games={m.games}
+                        assets={assets}
+                        onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function KpiBox({
+  label,
+  value,
+  valueClass = "text-slate-100",
+}: {
+  label: string;
+  value: string;
+  valueClass?: string;
+}) {
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 text-center">
+      <div className="text-[11px] text-slate-400">{label}</div>
+      <div className={`mt-0.5 text-sm font-bold tabular-nums ${valueClass}`}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function StatRatePair({
+  winRate,
+  pickRate,
+  games,
+}: {
+  winRate: number;
+  pickRate: number;
+  games?: number;
+}) {
+  return (
+    <div className="shrink-0 text-right tabular-nums">
+      <div className={`text-xs ${winRateTextClass(winRate)}`}>
+        {winRate.toFixed(1)}%
+      </div>
+      <div className="text-[11px] text-slate-500">
+        {pickRate.toFixed(1)}%{games !== undefined ? ` (${games})` : ""}
+      </div>
+    </div>
+  );
+}
+
+function MatchupRow({
+  opponentId,
+  winRate,
+  games,
+  assets,
+  onClick,
+}: {
+  opponentId: number;
+  winRate: number;
+  games: number;
+  assets: AssetsJson;
+  onClick: () => void;
+}) {
+  const opp = assets.champions[String(opponentId)];
+  if (!opp) return null;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-left transition hover:border-slate-700 hover:bg-slate-800/70"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <img
+          src={championIconUrl(assets.version, opp.image)}
+          alt={opp.name}
+          className="h-7 w-7 shrink-0 rounded-md object-cover ring-1 ring-slate-700"
+        />
+        <span className="truncate text-xs font-medium text-slate-200">
+          {opp.name}
+        </span>
+      </div>
+      <div className="shrink-0 text-right tabular-nums">
+        <div className={`text-xs ${winRateTextClass(winRate)}`}>
+          {winRate.toFixed(1)}%
+        </div>
+        <div className="text-[10px] text-slate-500">{games}試合</div>
+      </div>
+    </button>
+  );
+}

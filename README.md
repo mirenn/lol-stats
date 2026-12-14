@@ -1,0 +1,107 @@
+# LoL Stats JP
+
+JP1 サーバー・Emerald+ ランクソロ向けの、**軽量・高速・bot チェックなし**な League of Legends 統計サイトです。  
+収集と集計はバッチ処理（GitHub Actions または手元PC）＋ SQLite で行い、集計済みの静的 JSON とフロントエンド（Vite + React）だけを Cloudflare Pages で配信することで、維持費ほぼ0円・試合前3秒の確認体験を実現します。
+
+## 構成
+
+```text
+lol-stats/
+├── collector/   # Python (uv) Riot API 収集・SQLite WAL・R2同期・JSON集計 CLI
+├── web/         # Vite + React + TypeScript + Tailwind CSS v4 静的フロントエンド
+├── .github/workflows/collect-and-deploy.yml  # 定期収集 & Cloudflare Pages 自動デプロイ
+├── .env.example
+└── PLAN.md
+```
+
+---
+
+## 1. ローカルでの動作確認（Riot API キー不要・サンプルデータ）
+
+初回は Data Dragon（`ja_JP`）から最新のチャンピオン・アイテム・ルーン・スペル情報を取得し、リアルな形式のサンプル試合データを生成して UI をすぐ確認できます。
+
+### 必要環境
+- Python 3.12+ & [uv](https://docs.astral.sh/uv/)
+- Node.js 20+ (npm)
+
+### 手順
+
+```powershell
+# 1. Python 依存関係インストール & テスト実行
+cd collector
+uv sync --dev
+uv run pytest -v
+
+# 2. Data Dragon 取得 -> サンプル試合生成 -> 静的 JSON 出力
+uv run lol-stats ddragon
+uv run lol-stats seed-mock --matches 2500
+uv run lol-stats aggregate --output ../web/public/data
+
+# 3. フロントエンド起動
+cd ../web
+npm install
+npm run dev
+```
+
+ブラウザで表示されたローカル URL（例: `http://localhost:5173`）を開くと、ひらがな/カタカナ/英語検索（`やすお` / `yasuo`）、`/` ショートカット、お気に入りピン留め、ルーン・コアビルド・対面相性を確認できます。
+
+---
+
+## 2. 実データ（JP1 Emerald+）をローカルで収集する
+
+[Riot Developer Portal](https://developer.riotgames.com/) で開発用 API キーを取得し、プロジェクトルートに `.env` を作成します。
+
+```powershell
+copy .env.example .env
+# .env の RIOT_API_KEY を編集
+```
+
+実行例（10分間・最大1,000試合まで取得して集計）:
+
+```powershell
+cd collector
+uv run lol-stats ddragon
+uv run lol-stats collect --max-seconds 600 --max-matches 1000
+uv run lol-stats cleanup --keep-patches 2
+uv run lol-stats aggregate --output ../web/public/data
+```
+
+※ 開発用キーは24時間で失効し、レート制限は目安 `20 req/秒`・`100 req/2分`（デフォルト設定 `18:1,95:120` で安全側制御）です。途中停止しても `match_queue` に状態が残るため、次回同じコマンドで続きから再開できます。
+
+---
+
+## 3. 完全自動運用（GitHub Actions + Cloudflare R2 + Cloudflare Pages）
+
+自宅PCをつけっぱなしにせず 0円運用する構成です。
+
+### Cloudflare 側の準備
+1. **Cloudflare R2** でバケット（例: `lol-stats-state`）を作成し、R2 API トークン（Read & Write）を発行します。
+2. **Cloudflare Pages** でプロジェクト（例: `lol-stats-jp`）を作成し、Pages 用の Cloudflare API トークンを発行します。
+
+### GitHub Repository Secrets / Variables 設定
+リポジトリの **Settings > Secrets and variables > Actions** に以下を登録します。
+
+- **Secrets**:
+  - `RIOT_API_KEY`
+  - `R2_ENDPOINT_URL`（例: `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`）
+  - `R2_ACCESS_KEY_ID`
+  - `R2_SECRET_ACCESS_KEY`
+  - `CLOUDFLARE_API_TOKEN`
+  - `CLOUDFLARE_ACCOUNT_ID`
+- **Variables（任意・デフォルト値あり）**:
+  - `R2_BUCKET_NAME`（デフォルト: `lol-stats-state`）
+  - `R2_DB_KEY`（デフォルト: `state/lol_stats.sqlite.gz`）
+  - `CF_PAGES_PROJECT`（デフォルト: `lol-stats-jp`）
+  - `RIOT_RATE_LIMITS`（開発キー: `18:1,95:120`、Production Key 取得後: `450:10,28000:600` など）
+
+設定後、GitHub Actions の **Collect JP1 Stats & Deploy Pages** を手動実行（`workflow_dispatch`）または4時間ごとの定期実行で自動更新されます。
+
+### Production Key 申請時のチェックリスト
+- 動作するプロトタイプ（ローカル収集 + Cloudflare Pages 公開 URL）を用意する
+- サイトに免責表記（フッターに表示済み）、利用規約・プライバシーポリシーを用意する
+- 収益化（広告など）を行う場合は Riot Developer Policy の事前条件を確認する
+
+---
+
+## 免責事項
+LoL Stats JP isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties.

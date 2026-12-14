@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+from pathlib import Path
+import sqlite3
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS players (
+    puuid TEXT PRIMARY KEY,
+    tier TEXT NOT NULL,
+    division TEXT NOT NULL,
+    lp INTEGER NOT NULL DEFAULT 0,
+    seed_updated_at INTEGER NOT NULL,
+    matches_checked_at INTEGER NOT NULL DEFAULT 0,
+    latest_match_timestamp INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS match_queue (
+    match_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'pending',
+    discovered_tier TEXT,
+    added_at INTEGER NOT NULL,
+    processed_at INTEGER,
+    error_msg TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_match_queue_status
+    ON match_queue(status, added_at);
+
+CREATE TABLE IF NOT EXISTS matches (
+    match_id TEXT PRIMARY KEY,
+    patch TEXT NOT NULL,
+    queue_id INTEGER NOT NULL,
+    game_creation INTEGER NOT NULL,
+    game_duration INTEGER NOT NULL,
+    match_tier TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_matches_patch_tier
+    ON matches(patch, match_tier);
+
+CREATE TABLE IF NOT EXISTS match_participants (
+    match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
+    participant_id INTEGER NOT NULL,
+    puuid TEXT NOT NULL,
+    team_id INTEGER NOT NULL,
+    champion_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    opponent_champion_id INTEGER,
+    win INTEGER NOT NULL,
+    kills INTEGER NOT NULL,
+    deaths INTEGER NOT NULL,
+    assists INTEGER NOT NULL,
+    item0 INTEGER NOT NULL,
+    item1 INTEGER NOT NULL,
+    item2 INTEGER NOT NULL,
+    item3 INTEGER NOT NULL,
+    item4 INTEGER NOT NULL,
+    item5 INTEGER NOT NULL,
+    summoner1_id INTEGER NOT NULL,
+    summoner2_id INTEGER NOT NULL,
+    keystone_id INTEGER NOT NULL,
+    primary_style_id INTEGER NOT NULL,
+    sub_style_id INTEGER NOT NULL,
+    PRIMARY KEY (match_id, participant_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mp_champ_role
+    ON match_participants(champion_id, role);
+
+CREATE TABLE IF NOT EXISTS match_bans (
+    match_id TEXT NOT NULL REFERENCES matches(match_id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL,
+    pick_turn INTEGER NOT NULL,
+    champion_id INTEGER NOT NULL,
+    PRIMARY KEY (match_id, team_id, pick_turn)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mb_champ
+    ON match_bans(champion_id);
+
+CREATE TABLE IF NOT EXISTS meta_kv (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def connect_db(db_path: Path | str) -> sqlite3.Connection:
+    """Open an SQLite connection configured with WAL mode and foreign keys."""
+    if str(db_path) != ":memory:":
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    """Initialize all tables and indexes idempotently."""
+    conn.executescript(SCHEMA_SQL)
+    conn.commit()
+
+
+def parse_patch_key(patch: str) -> tuple[int, int]:
+    """Convert patch string like '16.12' to a comparable numeric tuple."""
+    parts = patch.split(".")
+    try:
+        major = int(parts[0])
+        minor = int(parts[1]) if len(parts) > 1 else 0
+        return (major, minor)
+    except ValueError:
+        return (0, 0)
+
+
+def set_meta_kv(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Insert or update a metadata key-value entry."""
+    conn.execute(
+        "INSERT INTO meta_kv(key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+    conn.commit()
+
+
+def get_meta_kv(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
+    """Fetch a metadata key-value entry."""
+    row = conn.execute("SELECT value FROM meta_kv WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row is not None else default
+
+
+def cleanup_old_patches(
+    conn: sqlite3.Connection,
+    *,
+    keep_patches: int = 2,
+    trim_queue_days: int = 30,
+    now_ts: int | None = None,
+) -> dict[str, int]:
+    """Delete matches older than the newest `keep_patches` patches and compact DB."""
+    if keep_patches < 1:
+        raise ValueError("keep_patches must be >= 1")
+
+    rows = conn.execute("SELECT DISTINCT patch FROM matches").fetchall()
+    patches = sorted((r["patch"] for r in rows), key=parse_patch_key, reverse=True)
+    to_keep = set(patches[:keep_patches])
+    to_delete = [p for p in patches if p not in to_keep]
+
+    deleted_matches = 0
+    if to_delete:
+        placeholders = ",".join("?" for _ in to_delete)
+        cur = conn.execute(
+            f"DELETE FROM matches WHERE patch IN ({placeholders})",
+            to_delete,
+        )
+        deleted_matches = cur.rowcount
+
+    import time
+
+    cutoff = int(now_ts if now_ts is not None else time.time()) - (trim_queue_days * 86400)
+    queue_cur = conn.execute(
+        "DELETE FROM match_queue WHERE status != 'pending' AND processed_at IS NOT NULL AND processed_at < ?",
+        (cutoff,),
+    )
+    deleted_queue = queue_cur.rowcount
+    conn.commit()
+
+    if deleted_matches > 0 or deleted_queue > 0:
+        conn.execute("VACUUM;")
+
+    return {
+        "deleted_matches": deleted_matches,
+        "deleted_queue": deleted_queue,
+        "kept_patches": len(to_keep),
+    }

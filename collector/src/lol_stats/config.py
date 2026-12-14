@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+TARGET_TIERS: tuple[str, ...] = (
+    "EMERALD",
+    "DIAMOND",
+    "MASTER",
+    "GRANDMASTER",
+    "CHALLENGER",
+)
+APEX_TIERS: tuple[str, ...] = ("CHALLENGER", "GRANDMASTER", "MASTER")
+DIVISION_TIERS: tuple[str, ...] = ("DIAMOND", "EMERALD")
+DIVISIONS: tuple[str, ...] = ("I", "II", "III", "IV")
+VALID_ROLES: tuple[str, ...] = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
+RANKED_SOLO_QUEUE = "RANKED_SOLO_5x5"
+RANKED_SOLO_QUEUE_ID = 420
+
+
+def find_repo_root(start: Path | None = None) -> Path:
+    """Locate the repository root containing PLAN.md or collector/."""
+    current = (start or Path.cwd()).resolve()
+    for candidate in (current, *current.parents):
+        if (candidate / "collector").is_dir() and (candidate / "web").is_dir():
+            return candidate
+        if (candidate / "pyproject.toml").is_file() and candidate.name == "collector":
+            return candidate.parent
+    return current
+
+
+def parse_rate_limits(raw: str) -> list[tuple[int, float]]:
+    """Parse comma-separated 'max_requests:window_seconds' strings."""
+    limits: list[tuple[int, float]] = []
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            continue
+        req_str, win_str = item.split(":", maxsplit=1)
+        max_req = int(req_str.strip())
+        win_sec = float(win_str.strip())
+        if max_req <= 0 or win_sec <= 0:
+            raise ValueError(f"Rate limit values must be positive: {item}")
+        limits.append((max_req, win_sec))
+    if not limits:
+        raise ValueError("At least one rate limit window must be configured")
+    return limits
+
+
+@dataclass(slots=True)
+class Settings:
+    riot_api_key: str
+    platform_region: str
+    regional_routing: str
+    rate_limits: list[tuple[int, float]]
+    db_path: Path
+    ddragon_cache_path: Path
+    output_dir: Path
+    r2_endpoint_url: str
+    r2_access_key_id: str
+    r2_secret_access_key: str
+    r2_bucket_name: str
+    r2_db_key: str
+
+
+def load_settings(
+    *,
+    db_path: Path | None = None,
+    ddragon_cache_path: Path | None = None,
+    output_dir: Path | None = None,
+) -> Settings:
+    """Load configuration from .env and environment variables."""
+    repo_root = find_repo_root()
+    env_file = repo_root / ".env"
+    if env_file.is_file():
+        load_dotenv(env_file, override=False)
+    else:
+        load_dotenv(override=False)
+
+    default_db = repo_root / "collector" / "data" / "lol_stats.db"
+    default_ddragon = repo_root / "collector" / "data" / "ddragon_cache.json"
+    default_output = repo_root / "web" / "public" / "data"
+
+    rate_raw = os.getenv("RIOT_RATE_LIMITS", "18:1,95:120")
+
+    return Settings(
+        riot_api_key=os.getenv("RIOT_API_KEY", "").strip(),
+        platform_region=os.getenv("RIOT_PLATFORM_REGION", "jp1").strip().lower(),
+        regional_routing=os.getenv("RIOT_REGIONAL_ROUTING", "asia").strip().lower(),
+        rate_limits=parse_rate_limits(rate_raw),
+        db_path=(db_path or Path(os.getenv("LOL_STATS_DB_PATH", default_db))).resolve(),
+        ddragon_cache_path=(
+            ddragon_cache_path
+            or Path(os.getenv("LOL_STATS_DDRAGON_CACHE", default_ddragon))
+        ).resolve(),
+        output_dir=(
+            output_dir or Path(os.getenv("LOL_STATS_OUTPUT_DIR", default_output))
+        ).resolve(),
+        r2_endpoint_url=os.getenv("R2_ENDPOINT_URL", "").strip(),
+        r2_access_key_id=os.getenv("R2_ACCESS_KEY_ID", "").strip(),
+        r2_secret_access_key=os.getenv("R2_SECRET_ACCESS_KEY", "").strip(),
+        r2_bucket_name=os.getenv("R2_BUCKET_NAME", "lol-stats-state").strip(),
+        r2_db_key=os.getenv("R2_DB_KEY", "state/lol_stats.sqlite.gz").strip(),
+    )
