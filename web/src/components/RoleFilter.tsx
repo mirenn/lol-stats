@@ -22,8 +22,8 @@ export function RoleFilter({ value, onChange }: RoleFilterProps) {
             onClick={() => onChange(role)}
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
               active
-                ? "bg-amber-500 text-slate-950 shadow-sm"
-                : "border border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700 hover:text-slate-100"
+                ? "bg-blue-600 text-white shadow-xs"
+                : "border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
             }`}
           >
             {ROLE_SHORT_LABELS[role]}

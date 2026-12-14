@@ -102,11 +102,11 @@ export function ChampionDetail({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-slate-700 hover:text-slate-100"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
         >
           <ArrowLeft className="h-4 w-4" />
           一覧に戻る
-          <span className="ml-1 rounded bg-slate-800 px-1 text-[10px] text-slate-400">
+          <span className="ml-1 rounded bg-slate-100 px-1 text-[10px] text-slate-500">
             Esc
           </span>
         </button>
@@ -127,12 +127,12 @@ export function ChampionDetail({
                 onClick={() => onChangeRole(role)}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                   isActive
-                    ? "bg-amber-500 text-slate-950"
-                    : "border border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700"
+                    ? "bg-blue-600 text-white shadow-xs"
+                    : "border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
                 }`}
               >
                 {ROLE_SHORT_LABELS[role]}{" "}
-                <span className={isActive ? "text-slate-900/80" : "text-slate-500"}>
+                <span className={isActive ? "text-blue-100" : "text-slate-400"}>
                   {share}%
                 </span>
               </button>
@@ -142,17 +142,17 @@ export function ChampionDetail({
       </div>
 
       {/* Champion Header & KPIs */}
-      <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5">
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5">
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
           <div className="flex items-center gap-4">
             <img
               src={championIconUrl(assets.version, champ.image)}
               alt={champ.name}
-              className="h-16 w-16 rounded-xl object-cover ring-2 ring-amber-400/40"
+              className="h-16 w-16 rounded-xl object-cover ring-1 ring-slate-200"
             />
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-2xl font-bold tracking-tight text-slate-50">
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900">
                   {champ.name}
                 </h1>
                 <span
@@ -162,13 +162,13 @@ export function ChampionDetail({
                 >
                   Tier {roleStats.tier}
                 </span>
-                <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+                <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                   {ROLE_JA_LABELS[activeRole]}
                 </span>
                 <button
                   type="button"
                   onClick={onTogglePin}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-xs text-slate-200 transition hover:border-amber-400/50"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/40"
                 >
                   <Star
                     className={`h-3.5 w-3.5 ${
@@ -178,7 +178,7 @@ export function ChampionDetail({
                   {pinned ? "ピン済" : "ピン留め"}
                 </button>
               </div>
-              <p className="mt-0.5 text-xs text-slate-400">
+              <p className="mt-0.5 text-xs text-slate-500">
                 {champ.title} · Patch {detail.patch} · JP1 Emerald+
               </p>
             </div>
@@ -206,8 +206,8 @@ export function ChampionDetail({
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Left column: Runes, Spells, Boots, 2-Core Builds */}
         <div className="space-y-5 lg:col-span-6">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-            <h2 className="mb-3 text-sm font-bold text-slate-100">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <h2 className="mb-3 text-sm font-bold text-slate-900">
               ルーン構成（キーストーン + パス）
             </h2>
             <div className="space-y-2">
@@ -220,8 +220,8 @@ export function ChampionDetail({
                     key={`${r.keystoneId}-${r.primaryStyleId}-${r.subStyleId}`}
                     className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
                       idx === 0
-                        ? "border-amber-500/35 bg-amber-500/5"
-                        : "border-slate-800 bg-slate-950/50"
+                        ? "border-blue-200 bg-blue-50/50"
+                        : "border-slate-200/80 bg-slate-50/50"
                     }`}
                   >
                     <div className="flex items-center gap-2.5">
@@ -229,23 +229,23 @@ export function ChampionDetail({
                         <img
                           src={runeIconUrl(keystone.icon)}
                           alt={keystone.name}
-                          className="h-8 w-8 rounded-full bg-slate-950 p-0.5 ring-1 ring-slate-700"
+                          className="h-8 w-8 rounded-full bg-slate-800 p-0.5 ring-1 ring-slate-300"
                         />
                       ) : (
-                        <div className="h-8 w-8 rounded-full bg-slate-800" />
+                        <div className="h-8 w-8 rounded-full bg-slate-200" />
                       )}
                       {sub && (
                         <img
                           src={runeIconUrl(sub.icon)}
                           alt={sub.name}
-                          className="h-5 w-5 rounded-full bg-slate-950 p-0.5 ring-1 ring-slate-700"
+                          className="h-5 w-5 rounded-full bg-slate-800 p-0.5 ring-1 ring-slate-300"
                         />
                       )}
                       <div>
-                        <div className="text-xs font-semibold text-slate-100">
+                        <div className="text-xs font-semibold text-slate-900">
                           {keystone?.name ?? `Rune ${r.keystoneId}`}
                         </div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="text-[11px] text-slate-500">
                           {primary?.name ?? ""} / {sub?.name ?? ""}
                         </div>
                       </div>
@@ -257,8 +257,8 @@ export function ChampionDetail({
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-            <h2 className="mb-3 text-sm font-bold text-slate-100">サモナースペル</h2>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <h2 className="mb-3 text-sm font-bold text-slate-900">サモナースペル</h2>
             <div className="grid gap-2 sm:grid-cols-2">
               {roleStats.spells.slice(0, 4).map((sp, idx) => {
                 const s1 = assets.spells[String(sp.spellIds[0])];
@@ -268,8 +268,8 @@ export function ChampionDetail({
                     key={sp.spellIds.join("-")}
                     className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
                       idx === 0
-                        ? "border-amber-500/35 bg-amber-500/5"
-                        : "border-slate-800 bg-slate-950/50"
+                        ? "border-blue-200 bg-blue-50/50"
+                        : "border-slate-200/80 bg-slate-50/50"
                     }`}
                   >
                     <div className="flex items-center gap-1.5">
@@ -278,7 +278,7 @@ export function ChampionDetail({
                           src={spellIconUrl(assets.version, s1.image)}
                           alt={s1.name}
                           title={s1.name}
-                          className="h-7 w-7 rounded-md ring-1 ring-slate-700"
+                          className="h-7 w-7 rounded-md ring-1 ring-slate-200"
                         />
                       )}
                       {s2 && (
@@ -286,10 +286,10 @@ export function ChampionDetail({
                           src={spellIconUrl(assets.version, s2.image)}
                           alt={s2.name}
                           title={s2.name}
-                          className="h-7 w-7 rounded-md ring-1 ring-slate-700"
+                          className="h-7 w-7 rounded-md ring-1 ring-slate-200"
                         />
                       )}
-                      <span className="ml-1 text-xs text-slate-300">
+                      <span className="ml-1 text-xs font-medium text-slate-700">
                         {s1?.name ?? ""} + {s2?.name ?? ""}
                       </span>
                     </div>
@@ -300,8 +300,8 @@ export function ChampionDetail({
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-            <h2 className="mb-3 text-sm font-bold text-slate-100">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <h2 className="mb-3 text-sm font-bold text-slate-900">
               ブーツ & 2コアビルド（完成品組み合わせ）
             </h2>
             {roleStats.boots.length > 0 && (
@@ -311,15 +311,15 @@ export function ChampionDetail({
                   return (
                     <div
                       key={boot.itemId}
-                      className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2"
+                      className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-3 py-2"
                     >
                       <div className="flex items-center gap-2">
                         <img
                           src={itemIconUrl(assets.version, boot.itemId)}
                           alt={item?.name ?? ""}
-                          className="h-7 w-7 rounded-md ring-1 ring-slate-700"
+                          className="h-7 w-7 rounded-md ring-1 ring-slate-200"
                         />
-                        <span className="text-xs font-medium text-slate-200">
+                        <span className="text-xs font-medium text-slate-800">
                           {item?.name ?? `Item ${boot.itemId}`}
                         </span>
                       </div>
@@ -339,25 +339,27 @@ export function ChampionDetail({
                     key={core.itemIds.join("-")}
                     className={`flex items-center justify-between rounded-xl border px-3 py-2 ${
                       idx === 0
-                        ? "border-amber-500/35 bg-amber-500/5"
-                        : "border-slate-800 bg-slate-950/50"
+                        ? "border-blue-200 bg-blue-50/50"
+                        : "border-slate-200/80 bg-slate-50/50"
                     }`}
                   >
                     <div className="flex items-center gap-2">
                       <img
                         src={itemIconUrl(assets.version, core.itemIds[0])}
                         alt={i1?.name ?? ""}
-                        className="h-8 w-8 rounded-md ring-1 ring-slate-700"
+                        className="h-8 w-8 rounded-md ring-1 ring-slate-200"
                       />
-                      <span className="text-slate-500">+</span>
+                      <span className="text-slate-400">+</span>
                       <img
                         src={itemIconUrl(assets.version, core.itemIds[1])}
                         alt={i2?.name ?? ""}
-                        className="h-8 w-8 rounded-md ring-1 ring-slate-700"
+                        className="h-8 w-8 rounded-md ring-1 ring-slate-200"
                       />
-                      <div className="ml-1 text-xs text-slate-200">
-                        <div>{i1?.name ?? core.itemIds[0]}</div>
-                        <div className="text-slate-400">{i2?.name ?? core.itemIds[1]}</div>
+                      <div className="ml-1 text-xs">
+                        <div className="font-medium text-slate-900">
+                          {i1?.name ?? core.itemIds[0]}
+                        </div>
+                        <div className="text-slate-500">{i2?.name ?? core.itemIds[1]}</div>
                       </div>
                     </div>
                     <StatRatePair
@@ -374,8 +376,8 @@ export function ChampionDetail({
 
         {/* Right column: Individual Items & Matchups */}
         <div className="space-y-5 lg:col-span-6">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-            <h2 className="mb-3 text-sm font-bold text-slate-100">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+            <h2 className="mb-3 text-sm font-bold text-slate-900">
               主要完成アイテム（採用率順）
             </h2>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -384,15 +386,15 @@ export function ChampionDetail({
                 return (
                   <div
                     key={it.itemId}
-                    className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2"
+                    className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-3 py-2"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <img
                         src={itemIconUrl(assets.version, it.itemId)}
                         alt={item?.name ?? ""}
-                        className="h-7 w-7 shrink-0 rounded-md ring-1 ring-slate-700"
+                        className="h-7 w-7 shrink-0 rounded-md ring-1 ring-slate-200"
                       />
-                      <span className="truncate text-xs font-medium text-slate-200">
+                      <span className="truncate text-xs font-medium text-slate-800">
                         {item?.name ?? `Item ${it.itemId}`}
                       </span>
                     </div>
@@ -403,13 +405,13 @@ export function ChampionDetail({
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-slate-100">
+              <h2 className="text-sm font-bold text-slate-900">
                 対面相性（{ROLE_SHORT_LABELS[activeRole]}）
               </h2>
               <div className="relative w-full sm:w-52">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
                   value={matchupQuery}
@@ -421,7 +423,7 @@ export function ChampionDetail({
                     }
                   }}
                   placeholder="対面チャンプを検索..."
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 py-1.5 pr-2.5 pl-8 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-amber-400"
+                  className="w-full rounded-lg border border-slate-300 bg-slate-50 py-1.5 pr-2.5 pl-8 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-blue-500 focus:bg-white"
                 />
               </div>
             </div>
@@ -448,7 +450,7 @@ export function ChampionDetail({
             ) : (
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-rose-400">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-rose-600">
                     <ShieldAlert className="h-3.5 w-3.5" />
                     要注意カウンター（不利対面）
                   </div>
@@ -467,7 +469,7 @@ export function ChampionDetail({
                 </div>
 
                 <div>
-                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-sky-400">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-blue-600">
                     <Swords className="h-3.5 w-3.5" />
                     有利対面
                   </div>
@@ -496,15 +498,15 @@ export function ChampionDetail({
 function KpiBox({
   label,
   value,
-  valueClass = "text-slate-100",
+  valueClass = "text-slate-900",
 }: {
   label: string;
   value: string;
   valueClass?: string;
 }) {
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 text-center">
-      <div className="text-[11px] text-slate-400">{label}</div>
+    <div className="rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-center">
+      <div className="text-[11px] text-slate-500">{label}</div>
       <div className={`mt-0.5 text-sm font-bold tabular-nums ${valueClass}`}>
         {value}
       </div>
@@ -552,15 +554,15 @@ function MatchupRow({
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-left transition hover:border-slate-700 hover:bg-slate-800/70"
+      className="flex w-full items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-2.5 py-1.5 text-left transition hover:border-blue-300 hover:bg-blue-50/40"
     >
       <div className="flex min-w-0 items-center gap-2">
         <img
           src={championIconUrl(assets.version, opp.image)}
           alt={opp.name}
-          className="h-7 w-7 shrink-0 rounded-md object-cover ring-1 ring-slate-700"
+          className="h-7 w-7 shrink-0 rounded-md object-cover ring-1 ring-slate-200"
         />
-        <span className="truncate text-xs font-medium text-slate-200">
+        <span className="truncate text-xs font-medium text-slate-800">
           {opp.name}
         </span>
       </div>

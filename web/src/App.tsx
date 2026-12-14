@@ -37,7 +37,7 @@ export default function App() {
   } = useStatsData(preferredRole);
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
       <Header
         meta={meta}
         assets={assets}
@@ -54,13 +54,13 @@ export default function App() {
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6">
         {error && (
-          <div className="mb-4 flex items-center justify-between rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+          <div className="mb-4 flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
             <span>{error}</span>
             {selectedChampId && (
               <button
                 type="button"
                 onClick={backToList}
-                className="rounded-lg bg-slate-900 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                className="rounded-lg border border-rose-200 bg-white px-3 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
               >
                 一覧に戻る
               </button>
@@ -70,11 +70,11 @@ export default function App() {
 
         {loading || !assets ? (
           <div className="space-y-3">
-            <div className="h-10 w-64 animate-pulse rounded-xl bg-slate-900" />
-            <div className="h-96 animate-pulse rounded-xl bg-slate-900/70" />
+            <div className="h-10 w-64 animate-pulse rounded-xl bg-slate-200/80" />
+            <div className="h-96 animate-pulse rounded-xl bg-slate-200/70" />
           </div>
         ) : selectedChampId && detailLoading ? (
-          <div className="h-96 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/50" />
+          <div className="h-96 animate-pulse rounded-2xl border border-slate-200 bg-white" />
         ) : selectedChampId && championDetail ? (
           <ChampionDetail
             detail={championDetail}
@@ -98,8 +98,8 @@ export default function App() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <RoleFilter value={preferredRole} onChange={setPreferredRole} />
               {summary && (
-                <div className="text-xs text-slate-400">
-                  Patch <span className="font-semibold text-slate-200">{summary.patch}</span> ·{" "}
+                <div className="text-xs text-slate-500">
+                  Patch <span className="font-semibold text-slate-800">{summary.patch}</span> ·{" "}
                   {summary.totalMatches.toLocaleString()} 試合集計
                 </div>
               )}
@@ -116,7 +116,7 @@ export default function App() {
                 onSelectChampion={(id, role) => openChampion(id, role)}
               />
             ) : (
-              <div className="h-80 animate-pulse rounded-xl bg-slate-900/60" />
+              <div className="h-80 animate-pulse rounded-xl bg-slate-200/70" />
             )}
           </div>
         )}

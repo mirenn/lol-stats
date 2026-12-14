@@ -77,7 +77,7 @@ export function Header({
       : 0;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/90 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 shadow-2xs backdrop-blur-md">
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
         <button
           type="button"
@@ -85,21 +85,21 @@ export function Header({
             onSearchChange("");
             onGoHome();
           }}
-          className="flex items-center gap-2.5 text-left transition hover:opacity-90"
+          className="flex items-center gap-2.5 text-left transition hover:opacity-85"
         >
-          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400 ring-1 ring-amber-400/30">
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-600 ring-1 ring-blue-200">
             <Zap className="h-5 w-5" />
           </span>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-base font-bold tracking-tight text-slate-50">
+              <span className="text-base font-bold tracking-tight text-slate-900">
                 LoL Stats JP
               </span>
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300 ring-1 ring-slate-700">
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200">
                 JP1 · EMERALD+
               </span>
             </div>
-            <p className="text-[11px] text-slate-400">
+            <p className="text-[11px] text-slate-500">
               試合前3秒で確認できる超軽量ビルド・相性サイト
             </p>
           </div>
@@ -130,15 +130,15 @@ export function Header({
                 inputRef.current?.blur();
               }
             }}
-            placeholder="チャンピオン検索（例: やすお / yasuo）"
-            className="w-full rounded-lg border border-slate-700/80 bg-slate-900/90 py-2 pr-10 pl-9 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-amber-400/70 focus:ring-2 focus:ring-amber-400/20"
+            placeholder="チャンピオン検索（やすお / yasuo / keitorin / j4）"
+            className="w-full rounded-lg border border-slate-300 bg-slate-50 py-2 pr-10 pl-9 text-sm text-slate-900 placeholder-slate-400 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-2 focus:ring-blue-500/15"
           />
-          <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-400">
+          <kbd className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] text-slate-400">
             /
           </kbd>
 
           {dropdownOpen && quickHits.length > 0 && assets && (
-            <div className="absolute right-0 left-0 z-40 mt-1.5 overflow-hidden rounded-xl border border-slate-700 bg-slate-900 shadow-2xl">
+            <div className="absolute right-0 left-0 z-40 mt-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
               {quickHits.map(({ id, champ, topRow }) => (
                 <button
                   key={id}
@@ -148,23 +148,23 @@ export function Header({
                     onSelectChampion(id, topRow?.role ?? null);
                     setDropdownOpen(false);
                   }}
-                  className="flex w-full items-center justify-between px-3 py-2 text-left text-sm transition hover:bg-slate-800"
+                  className="flex w-full items-center justify-between px-3 py-2 text-left text-sm transition hover:bg-slate-50"
                 >
                   <span className="flex items-center gap-2.5">
                     <img
                       src={championIconUrl(assets.version, champ.image)}
                       alt={champ.name}
-                      className="h-7 w-7 rounded-md object-cover"
+                      className="h-7 w-7 rounded-md object-cover ring-1 ring-slate-200"
                     />
-                    <span className="font-medium text-slate-100">{champ.name}</span>
-                    <span className="text-xs text-slate-500">{champ.key}</span>
+                    <span className="font-medium text-slate-900">{champ.name}</span>
+                    <span className="text-xs text-slate-400">{champ.key}</span>
                   </span>
                   {topRow && (
                     <span className="flex items-center gap-2 text-xs">
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-600">
                         {ROLE_SHORT_LABELS[topRow.role]}
                       </span>
-                      <span className="text-slate-300">
+                      <span className="font-medium text-slate-700">
                         {topRow.winRate.toFixed(1)}%
                       </span>
                     </span>
@@ -181,7 +181,7 @@ export function Header({
               aria-label="パッチ選択"
               value={selectedPatch ?? ""}
               onChange={(e) => onPatchChange(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-100 outline-none focus:border-amber-400"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-blue-500"
             >
               {meta.patches.map((p) => (
                 <option key={p} value={p}>
@@ -191,7 +191,7 @@ export function Header({
             </select>
           )}
           {meta && (
-            <div className="hidden text-right text-[11px] leading-tight text-slate-400 md:block">
+            <div className="hidden text-right text-[11px] leading-tight text-slate-500 md:block">
               <div>{totalMatches.toLocaleString()} 試合</div>
               <div>更新: {formatRelativeTime(meta.generatedAt)}</div>
             </div>

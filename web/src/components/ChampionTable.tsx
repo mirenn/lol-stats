@@ -76,34 +76,34 @@ export function ChampionTable({
 
   function renderSortIcon(field: SortField) {
     if (sortField !== field) {
-      return <ArrowUpDown className="h-3.5 w-3.5 text-slate-600" />;
+      return <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" />;
     }
     return sortDesc ? (
-      <ArrowDown className="h-3.5 w-3.5 text-amber-400" />
+      <ArrowDown className="h-3.5 w-3.5 text-blue-600" />
     ) : (
-      <ArrowUp className="h-3.5 w-3.5 text-amber-400" />
+      <ArrowUp className="h-3.5 w-3.5 text-blue-600" />
     );
   }
 
   if (filteredAndSorted.length === 0) {
     return (
-      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-10 text-center text-sm text-slate-400">
+      <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500 shadow-xs">
         条件に一致するチャンピオンが見つかりませんでした。
       </div>
     );
   }
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900/60 shadow-lg">
+    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
       <table className="w-full border-collapse text-left text-sm">
         <thead>
-          <tr className="border-b border-slate-800 bg-slate-900/90 text-xs uppercase tracking-wider text-slate-400">
+          <tr className="border-b border-slate-200 bg-slate-50/90 text-xs uppercase tracking-wider text-slate-500">
             <th className="w-10 px-3 py-3 text-center">#</th>
             <th className="px-3 py-3">
               <button
                 type="button"
                 onClick={() => handleSort("tier")}
-                className="inline-flex items-center gap-1 font-semibold hover:text-slate-200"
+                className="inline-flex items-center gap-1 font-semibold hover:text-slate-800"
               >
                 Tier {renderSortIcon("tier")}
               </button>
@@ -114,7 +114,7 @@ export function ChampionTable({
               <button
                 type="button"
                 onClick={() => handleSort("winRate")}
-                className="inline-flex items-center gap-1 font-semibold hover:text-slate-200"
+                className="inline-flex items-center gap-1 font-semibold hover:text-slate-800"
               >
                 勝率 {renderSortIcon("winRate")}
               </button>
@@ -123,7 +123,7 @@ export function ChampionTable({
               <button
                 type="button"
                 onClick={() => handleSort("pickRate")}
-                className="inline-flex items-center gap-1 font-semibold hover:text-slate-200"
+                className="inline-flex items-center gap-1 font-semibold hover:text-slate-800"
               >
                 ピック率 {renderSortIcon("pickRate")}
               </button>
@@ -132,7 +132,7 @@ export function ChampionTable({
               <button
                 type="button"
                 onClick={() => handleSort("banRate")}
-                className="inline-flex items-center gap-1 font-semibold hover:text-slate-200"
+                className="inline-flex items-center gap-1 font-semibold hover:text-slate-800"
               >
                 BAN率 {renderSortIcon("banRate")}
               </button>
@@ -141,7 +141,7 @@ export function ChampionTable({
               <button
                 type="button"
                 onClick={() => handleSort("games")}
-                className="inline-flex items-center gap-1 font-semibold hover:text-slate-200"
+                className="inline-flex items-center gap-1 font-semibold hover:text-slate-800"
               >
                 試合数 {renderSortIcon("games")}
               </button>
@@ -149,7 +149,7 @@ export function ChampionTable({
             <th className="w-10 px-3 py-3 text-center">★</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-800/70">
+        <tbody className="divide-y divide-slate-100">
           {filteredAndSorted.map((row, index) => {
             const champ = assets.champions[String(row.championId)];
             if (!champ) return null;
@@ -158,9 +158,9 @@ export function ChampionTable({
               <tr
                 key={`${row.championId}-${row.role}`}
                 onClick={() => onSelectChampion(row.championId, row.role)}
-                className="cursor-pointer transition hover:bg-slate-800/60"
+                className="cursor-pointer transition hover:bg-blue-50/40"
               >
-                <td className="px-3 py-2.5 text-center text-xs text-slate-500">
+                <td className="px-3 py-2.5 text-center text-xs text-slate-400">
                   {index + 1}
                 </td>
                 <td className="px-3 py-2.5">
@@ -178,29 +178,29 @@ export function ChampionTable({
                       src={championIconUrl(assets.version, champ.image)}
                       alt={champ.name}
                       loading="lazy"
-                      className="h-8 w-8 rounded-lg object-cover ring-1 ring-slate-700"
+                      className="h-8 w-8 rounded-lg object-cover ring-1 ring-slate-200"
                     />
                     <div>
-                      <div className="font-semibold text-slate-100">{champ.name}</div>
-                      <div className="text-[11px] text-slate-500">{champ.key}</div>
+                      <div className="font-semibold text-slate-900">{champ.name}</div>
+                      <div className="text-[11px] text-slate-400">{champ.key}</div>
                     </div>
                   </div>
                 </td>
                 <td className="px-3 py-2.5">
-                  <span className="rounded bg-slate-800 px-2 py-0.5 text-xs font-medium text-slate-300">
+                  <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                     {ROLE_SHORT_LABELS[row.role]}
                   </span>
                 </td>
                 <td className={`px-3 py-2.5 text-right tabular-nums ${winRateTextClass(row.winRate)}`}>
                   {row.winRate.toFixed(2)}%
                 </td>
-                <td className="px-3 py-2.5 text-right tabular-nums text-slate-300">
+                <td className="px-3 py-2.5 text-right tabular-nums text-slate-600">
                   {row.pickRate.toFixed(2)}%
                 </td>
-                <td className="hidden px-3 py-2.5 text-right tabular-nums text-slate-400 sm:table-cell">
+                <td className="hidden px-3 py-2.5 text-right tabular-nums text-slate-500 sm:table-cell">
                   {row.banRate.toFixed(2)}%
                 </td>
-                <td className="hidden px-3 py-2.5 text-right tabular-nums text-slate-400 md:table-cell">
+                <td className="hidden px-3 py-2.5 text-right tabular-nums text-slate-500 md:table-cell">
                   {row.games.toLocaleString()}
                 </td>
                 <td className="px-3 py-2.5 text-center">
@@ -211,13 +211,13 @@ export function ChampionTable({
                       e.stopPropagation();
                       onTogglePin(row.championId);
                     }}
-                    className="rounded p-1 transition hover:bg-slate-700"
+                    className="rounded p-1 transition hover:bg-slate-100"
                   >
                     <Star
                       className={`h-4 w-4 ${
                         pinned
                           ? "fill-amber-400 text-amber-400"
-                          : "text-slate-600 hover:text-slate-300"
+                          : "text-slate-300 hover:text-slate-500"
                       }`}
                     />
                   </button>
