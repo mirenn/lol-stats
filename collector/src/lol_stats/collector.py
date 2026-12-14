@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from .config import APEX_TIERS, DIVISION_TIERS, DIVISIONS, RANKED_SOLO_QUEUE_ID, VALID_ROLES
-from .db import set_meta_kv
+from .db import get_meta_kv, set_meta_kv
 from .riot_client import RiotClient
 
 logger = logging.getLogger(__name__)
@@ -283,6 +283,7 @@ def _refresh_player_seeds(
     for tier in APEX_TIERS:
         if time.monotonic() >= deadline:
             break
+        logger.info("Seeding players from %s...", tier)
         entries = client.get_apex_league(tier)
         rows = [
             (
@@ -314,6 +315,7 @@ def _refresh_player_seeds(
     for tier in DIVISION_TIERS:
         for division in DIVISIONS:
             page = 1
+            logger.info("Seeding players from %s %s...", tier, division)
             while time.monotonic() < deadline:
                 if max_pages_per_division is not None and page > max_pages_per_division:
                     break
@@ -350,6 +352,7 @@ def _refresh_player_seeds(
                     break
                 page += 1
 
+    logger.info("Seeded %d players total", inserted)
     return inserted
 
 
@@ -371,10 +374,12 @@ def _enqueue_matches_from_players(
     ).fetchall()
 
     enqueued = 0
+    checked = 0
     now_ts = int(time.time())
     for row in rows:
         if time.monotonic() >= deadline:
             break
+        checked += 1
         puuid = row["puuid"]
         tier = row["tier"]
         start_time = int(row["latest_match_timestamp"] or 0)
@@ -398,7 +403,17 @@ def _enqueue_matches_from_players(
                 "UPDATE players SET matches_checked_at = ? WHERE puuid = ?",
                 (now_ts, puuid),
             )
+    logger.info("Checked %d players, enqueued %d new matches", checked, enqueued)
     return enqueued
+
+
+def purge_mock_matches(conn: sqlite3.Connection) -> int:
+    """Remove synthetic JP1_MOCK_* matches and mark dataset as live data."""
+    with conn:
+        cur = conn.execute("DELETE FROM matches WHERE match_id LIKE 'JP1_MOCK_%'")
+        deleted = cur.rowcount
+    set_meta_kv(conn, "is_sample_data", "0")
+    return deleted
 
 
 def run_collect(
@@ -413,7 +428,7 @@ def run_collect(
 ) -> dict[str, int]:
     """Run resumable Emerald+ collection within time and match count budgets."""
     deadline = time.monotonic() + max_seconds
-    set_meta_kv(conn, "is_sample_data", "0")
+    mock_purged = get_meta_kv(conn, "is_sample_data", "0") != "1"
 
     seeded_players = _refresh_player_seeds(
         conn,
@@ -484,6 +499,15 @@ def run_collect(
                 skipped_matches += 1
                 continue
 
+            if not mock_purged:
+                purged = purge_mock_matches(conn)
+                if purged > 0:
+                    logger.info(
+                        "Purged %d synthetic mock matches before saving live data",
+                        purged,
+                    )
+                mock_purged = True
+
             save_parsed_match(conn, parsed)
             match_ts_sec = parsed.game_creation // 1000
             with conn:
@@ -497,6 +521,13 @@ def run_collect(
                         [(match_ts_sec, p.puuid) for p in parsed.participants],
                     )
             saved_matches += 1
+            if saved_matches % 10 == 0:
+                logger.info(
+                    "Saved %d/%d matches (skipped=%d)",
+                    saved_matches,
+                    max_matches,
+                    skipped_matches,
+                )
 
     return {
         "seeded_players": seeded_players,

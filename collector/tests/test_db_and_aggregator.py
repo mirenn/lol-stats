@@ -4,8 +4,14 @@ import json
 from pathlib import Path
 
 from lol_stats.aggregator import aggregate_to_json
-from lol_stats.collector import ParsedBan, ParsedMatch, ParsedParticipant, save_parsed_match
-from lol_stats.db import cleanup_old_patches, connect_db, init_db
+from lol_stats.collector import (
+    ParsedBan,
+    ParsedMatch,
+    ParsedParticipant,
+    purge_mock_matches,
+    save_parsed_match,
+)
+from lol_stats.db import cleanup_old_patches, connect_db, get_meta_kv, init_db, set_meta_kv
 from lol_stats.ddragon import build_minimal_test_assets, classify_items
 
 
@@ -158,4 +164,24 @@ def test_cleanup_old_patches_keeps_latest_n(tmp_path: Path) -> None:
         for r in conn.execute("SELECT patch FROM matches ORDER BY patch").fetchall()
     ]
     assert set(remaining) == {"16.11", "16.12"}
+    conn.close()
+
+
+def test_purge_mock_matches_removes_only_mock_rows(tmp_path: Path) -> None:
+    db_path = tmp_path / "purge.db"
+    conn = connect_db(db_path)
+    init_db(conn)
+
+    set_meta_kv(conn, "is_sample_data", "1")
+    save_parsed_match(conn, _make_match("JP1_MOCK_16_12_000001", "16.12", 1))
+    save_parsed_match(conn, _make_match("JP1_555000111", "16.12", 1))
+
+    deleted = purge_mock_matches(conn)
+    assert deleted == 1
+    assert get_meta_kv(conn, "is_sample_data") == "0"
+
+    remaining_ids = [
+        r["match_id"] for r in conn.execute("SELECT match_id FROM matches").fetchall()
+    ]
+    assert remaining_ids == ["JP1_555000111"]
     conn.close()
