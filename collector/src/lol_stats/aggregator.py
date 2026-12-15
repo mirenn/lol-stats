@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timezone
 from itertools import combinations
 import json
@@ -14,6 +14,7 @@ from .db import get_meta_kv, parse_patch_key
 from .ddragon import DDragonAssets
 
 PATCH_DIR_RE = re.compile(r"^\d+\.\d+$")
+COMP_BUCKETS: tuple[str, ...] = ("heavy_ad", "heavy_ap", "tanky", "assassin")
 
 
 def normalize_spell_pair(s1: int, s2: int) -> tuple[int, int]:
@@ -23,6 +24,71 @@ def normalize_spell_pair(s1: int, s2: int) -> tuple[int, int]:
     if s2 == 4 and s1 != 4:
         return (4, s1)
     return (min(s1, s2), max(s1, s2))
+
+
+def classify_champion_profile(champ_meta: dict[str, Any]) -> dict[str, Any]:
+    """Derive damage type, tankiness, and assassin flags from Data Dragon metadata."""
+    tags = [str(t) for t in (champ_meta.get("tags") or [])]
+    tag_set = set(tags)
+    info = champ_meta.get("info") or {}
+    attack = int(info.get("attack", 5))
+    defense = int(info.get("defense", 5))
+    magic = int(info.get("magic", 5))
+
+    is_ad = (attack >= magic + 2) or ("Marksman" in tag_set)
+    is_ap = (magic >= attack + 2) or ("Mage" in tag_set and magic > attack)
+    is_tank = ("Tank" in tag_set) or (defense >= 8)
+    is_assassin = "Assassin" in tag_set
+
+    if is_ad and not is_ap:
+        damage_type = "AD"
+    elif is_ap and not is_ad:
+        damage_type = "AP"
+    else:
+        damage_type = "MIXED"
+
+    return {
+        "tags": tags,
+        "damageType": damage_type,
+        "isTank": is_tank,
+        "isAssassin": is_assassin,
+    }
+
+
+def classify_team_comp_buckets(
+    enemy_champ_ids: list[int],
+    assets: DDragonAssets,
+) -> list[str]:
+    """Classify an enemy lineup into matching anti-composition item buckets."""
+    ad_count = 0
+    ap_count = 0
+    tank_count = 0
+    assassin_count = 0
+
+    for cid in enemy_champ_ids:
+        meta = assets.champions.get(cid)
+        if not meta:
+            continue
+        prof = classify_champion_profile(meta)
+        if prof["damageType"] == "AD":
+            ad_count += 1
+        elif prof["damageType"] == "AP":
+            ap_count += 1
+        if prof["isTank"]:
+            tank_count += 1
+        if prof["isAssassin"]:
+            assassin_count += 1
+
+    buckets: list[str] = []
+    if ad_count >= 4 or (len(enemy_champ_ids) >= 5 and ad_count >= 3 and ap_count == 0):
+        buckets.append("heavy_ad")
+    if ap_count >= 3:
+        buckets.append("heavy_ap")
+    if tank_count >= 2:
+        buckets.append("tanky")
+    if assassin_count >= 2:
+        buckets.append("assassin")
+    return buckets
 
 
 def _compute_tier_map(
@@ -120,9 +186,23 @@ def aggregate_to_json(
 
     is_sample_data = get_meta_kv(conn, "is_sample_data", "0") == "1"
 
+    enriched_champions: dict[str, dict[str, Any]] = {}
+    for cid, meta in assets.champions.items():
+        prof = classify_champion_profile(meta)
+        enriched_champions[str(cid)] = {
+            "key": meta["key"],
+            "name": meta["name"],
+            "title": meta.get("title", ""),
+            "image": meta["image"],
+            "tags": prof["tags"],
+            "damageType": prof["damageType"],
+            "isTank": prof["isTank"],
+            "isAssassin": prof["isAssassin"],
+        }
+
     assets_payload = {
         "version": assets.version,
-        "champions": {str(k): v for k, v in assets.champions.items()},
+        "champions": enriched_champions,
         "items": {
             str(k): {
                 "name": v["name"],
@@ -162,6 +242,7 @@ def aggregate_to_json(
         participant_rows = conn.execute(
             """
             SELECT
+                mp.match_id, mp.team_id,
                 mp.champion_id, mp.role, mp.opponent_champion_id,
                 mp.win, mp.kills, mp.deaths, mp.assists,
                 mp.item0, mp.item1, mp.item2, mp.item3, mp.item4, mp.item5,
@@ -173,6 +254,12 @@ def aggregate_to_json(
             """,
             (patch,),
         ).fetchall()
+
+        matches_by_id: dict[str, dict[int, list[sqlite3.Row]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
+        for r in participant_rows:
+            matches_by_id[str(r["match_id"])][int(r["team_id"])].append(r)
 
         # Accumulators keyed by (champion_id, role)
         role_totals: dict[tuple[int, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])
@@ -195,82 +282,142 @@ def aggregate_to_json(
             lambda: defaultdict(lambda: [0, 0])
         )
 
-        for r in participant_rows:
-            champ_id = int(r["champion_id"])
-            role = str(r["role"])
-            win = int(r["win"])
-            key = (champ_id, role)
+        # Team-context accumulators
+        duo_stats: dict[tuple[int, int], list[int]] = defaultdict(lambda: [0, 0])
+        vs_enemy_stats: dict[tuple[int, str], dict[int, list[int]]] = defaultdict(
+            lambda: defaultdict(lambda: [0, 0])
+        )
+        with_ally_stats: dict[tuple[int, str], dict[int, list[int]]] = defaultdict(
+            lambda: defaultdict(lambda: [0, 0])
+        )
+        comp_totals: dict[tuple[int, str], dict[str, list[int]]] = defaultdict(
+            lambda: defaultdict(lambda: [0, 0])
+        )
+        comp_boot_stats: dict[tuple[int, str], dict[str, dict[int, list[int]]]] = defaultdict(
+            lambda: defaultdict(lambda: defaultdict(lambda: [0, 0]))
+        )
+        comp_item_stats: dict[tuple[int, str], dict[str, dict[int, list[int]]]] = defaultdict(
+            lambda: defaultdict(lambda: defaultdict(lambda: [0, 0]))
+        )
 
-            tot = role_totals[key]
-            tot[0] += 1
-            tot[1] += win
-            tot[2] += int(r["kills"])
-            tot[3] += int(r["deaths"])
-            tot[4] += int(r["assists"])
+        for teams in matches_by_id.values():
+            for team_id, team_rows in teams.items():
+                enemy_team_id = 200 if team_id == 100 else 100
+                enemy_rows = teams.get(enemy_team_id, [])
+                enemy_champ_ids = [int(er["champion_id"]) for er in enemy_rows]
+                team_champ_ids = [int(tr["champion_id"]) for tr in team_rows]
+                active_comp_buckets = classify_team_comp_buckets(enemy_champ_ids, assets)
 
-            rune_key = (
-                int(r["keystone_id"]),
-                int(r["primary_style_id"]),
-                int(r["sub_style_id"]),
-            )
-            if rune_key[0] > 0:
-                rs = rune_stats[key][rune_key]
-                rs[0] += 1
-                rs[1] += win
+                # Bot lane duo (BOTTOM + UTILITY on same team)
+                adc_row = next((tr for tr in team_rows if str(tr["role"]) == "BOTTOM"), None)
+                sup_row = next((tr for tr in team_rows if str(tr["role"]) == "UTILITY"), None)
+                if adc_row is not None and sup_row is not None:
+                    duo_key = (int(adc_row["champion_id"]), int(sup_row["champion_id"]))
+                    ds = duo_stats[duo_key]
+                    ds[0] += 1
+                    ds[1] += int(adc_row["win"])
 
-            s1, s2 = int(r["summoner1_id"]), int(r["summoner2_id"])
-            if s1 > 0 and s2 > 0:
-                sp = spell_stats[key][normalize_spell_pair(s1, s2)]
-                sp[0] += 1
-                sp[1] += win
+                for r in team_rows:
+                    champ_id = int(r["champion_id"])
+                    role = str(r["role"])
+                    win = int(r["win"])
+                    key = (champ_id, role)
 
-            raw_items = [
-                int(r["item0"]),
-                int(r["item1"]),
-                int(r["item2"]),
-                int(r["item3"]),
-                int(r["item4"]),
-                int(r["item5"]),
-            ]
-            resolved_unique: set[int] = set()
-            for item_id in raw_items:
-                if item_id <= 0:
-                    continue
-                canonical = assets.item_aliases.get(item_id, item_id)
-                resolved_unique.add(canonical)
+                    tot = role_totals[key]
+                    tot[0] += 1
+                    tot[1] += win
+                    tot[2] += int(r["kills"])
+                    tot[3] += int(r["deaths"])
+                    tot[4] += int(r["assists"])
 
-            boots_found: list[int] = []
-            completed_found: list[int] = []
-            for item_id in sorted(resolved_unique):
-                meta = assets.items.get(item_id)
-                if not meta:
-                    continue
-                if meta.get("isBoots"):
-                    boots_found.append(item_id)
-                elif meta.get("isCompleted"):
-                    completed_found.append(item_id)
+                    rune_key = (
+                        int(r["keystone_id"]),
+                        int(r["primary_style_id"]),
+                        int(r["sub_style_id"]),
+                    )
+                    if rune_key[0] > 0:
+                        rs = rune_stats[key][rune_key]
+                        rs[0] += 1
+                        rs[1] += win
 
-            for boot_id in boots_found:
-                bs = boot_stats[key][boot_id]
-                bs[0] += 1
-                bs[1] += win
+                    s1, s2 = int(r["summoner1_id"]), int(r["summoner2_id"])
+                    if s1 > 0 and s2 > 0:
+                        sp = spell_stats[key][normalize_spell_pair(s1, s2)]
+                        sp[0] += 1
+                        sp[1] += win
 
-            for item_id in completed_found:
-                ist = item_stats[key][item_id]
-                ist[0] += 1
-                ist[1] += win
+                    raw_items = [
+                        int(r["item0"]),
+                        int(r["item1"]),
+                        int(r["item2"]),
+                        int(r["item3"]),
+                        int(r["item4"]),
+                        int(r["item5"]),
+                    ]
+                    resolved_unique: set[int] = set()
+                    for item_id in raw_items:
+                        if item_id <= 0:
+                            continue
+                        canonical = assets.item_aliases.get(item_id, item_id)
+                        resolved_unique.add(canonical)
 
-            if len(completed_found) >= 2:
-                for pair in combinations(completed_found, 2):
-                    cs = core_stats[key][pair]
-                    cs[0] += 1
-                    cs[1] += win
+                    boots_found: list[int] = []
+                    completed_found: list[int] = []
+                    for item_id in sorted(resolved_unique):
+                        meta = assets.items.get(item_id)
+                        if not meta:
+                            continue
+                        if meta.get("isBoots"):
+                            boots_found.append(item_id)
+                        elif meta.get("isCompleted"):
+                            completed_found.append(item_id)
 
-            opp_id = r["opponent_champion_id"]
-            if opp_id is not None and int(opp_id) > 0:
-                ms = matchup_stats[key][int(opp_id)]
-                ms[0] += 1
-                ms[1] += win
+                    for boot_id in boots_found:
+                        bs = boot_stats[key][boot_id]
+                        bs[0] += 1
+                        bs[1] += win
+
+                    for item_id in completed_found:
+                        ist = item_stats[key][item_id]
+                        ist[0] += 1
+                        ist[1] += win
+
+                    if len(completed_found) >= 2:
+                        for pair in combinations(completed_found, 2):
+                            cs = core_stats[key][pair]
+                            cs[0] += 1
+                            cs[1] += win
+
+                    opp_id = r["opponent_champion_id"]
+                    if opp_id is not None and int(opp_id) > 0:
+                        ms = matchup_stats[key][int(opp_id)]
+                        ms[0] += 1
+                        ms[1] += win
+
+                    for enemy_cid in enemy_champ_ids:
+                        if enemy_cid > 0:
+                            ves = vs_enemy_stats[key][enemy_cid]
+                            ves[0] += 1
+                            ves[1] += win
+
+                    for ally_cid in team_champ_ids:
+                        if ally_cid > 0 and ally_cid != champ_id:
+                            was = with_ally_stats[key][ally_cid]
+                            was[0] += 1
+                            was[1] += win
+
+                    for bucket in active_comp_buckets:
+                        ct = comp_totals[key][bucket]
+                        ct[0] += 1
+                        ct[1] += win
+                        for boot_id in boots_found:
+                            cbs = comp_boot_stats[key][bucket][boot_id]
+                            cbs[0] += 1
+                            cbs[1] += win
+                        for item_id in completed_found:
+                            cis = comp_item_stats[key][bucket][item_id]
+                            cis[0] += 1
+                            cis[1] += win
 
         summary_rows: list[dict[str, Any]] = []
         for (champ_id, role), (games, wins, _, _, _) in role_totals.items():
@@ -306,6 +453,133 @@ def aggregate_to_json(
             encoding="utf-8",
         )
 
+        # Bot lane duo synergy table & per-champion partner lookup
+        adc_wr_map = {
+            cid: (wins / games if games > 0 else 0.5)
+            for (cid, role), (games, wins, _, _, _) in role_totals.items()
+            if role == "BOTTOM"
+        }
+        sup_wr_map = {
+            cid: (wins / games if games > 0 else 0.5)
+            for (cid, role), (games, wins, _, _, _) in role_totals.items()
+            if role == "UTILITY"
+        }
+
+        bot_duo_rows: list[dict[str, Any]] = []
+        synergies_by_adc: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        synergies_by_sup: dict[int, list[dict[str, Any]]] = defaultdict(list)
+
+        for (adc_id, sup_id), (games, wins) in duo_stats.items():
+            adc_wr = adc_wr_map.get(adc_id, 0.5)
+            sup_wr = sup_wr_map.get(sup_id, 0.5)
+            exp_wr = min(0.85, max(0.15, adc_wr + sup_wr - 0.5))
+            smoothed_wr = (wins + 6.0 * exp_wr) / (games + 6.0)
+            synergy_delta = round((smoothed_wr - exp_wr) * 100.0, 2)
+            win_rate = _format_rate(wins, games)
+            pick_rate = _format_rate(games, total_matches)
+
+            bot_duo_rows.append(
+                {
+                    "adcId": adc_id,
+                    "supId": sup_id,
+                    "games": games,
+                    "wins": wins,
+                    "winRate": win_rate,
+                    "pickRate": pick_rate,
+                    "smoothedWinRate": round(smoothed_wr * 100.0, 2),
+                    "synergyDelta": synergy_delta,
+                }
+            )
+
+            adc_total = role_totals.get((adc_id, "BOTTOM"), [0])[0]
+            sup_total = role_totals.get((sup_id, "UTILITY"), [0])[0]
+
+            synergies_by_adc[adc_id].append(
+                {
+                    "partnerId": sup_id,
+                    "games": games,
+                    "wins": wins,
+                    "winRate": win_rate,
+                    "pickRate": _format_rate(games, adc_total),
+                    "synergyDelta": synergy_delta,
+                }
+            )
+            synergies_by_sup[sup_id].append(
+                {
+                    "partnerId": adc_id,
+                    "games": games,
+                    "wins": wins,
+                    "winRate": win_rate,
+                    "pickRate": _format_rate(games, sup_total),
+                    "synergyDelta": synergy_delta,
+                }
+            )
+
+        bot_duo_rows.sort(
+            key=lambda x: (x["smoothedWinRate"], x["games"]),
+            reverse=True,
+        )
+        (patch_dir / "bot_duos.json").write_text(
+            json.dumps(
+                {
+                    "patch": patch,
+                    "totalMatches": total_matches,
+                    "duos": bot_duo_rows,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+
+        # Draft counter & ally synergy matrix
+        min_pair_games = 1 if total_matches < 500 else 2
+        draft_entries: list[dict[str, Any]] = []
+        for (champ_id, role), (games, wins, _, _, _) in role_totals.items():
+            key = (champ_id, role)
+            vs_lane_list = [
+                [opp_id, g, w]
+                for opp_id, (g, w) in matchup_stats[key].items()
+                if g >= min_pair_games
+            ]
+            vs_enemy_list = [
+                [enemy_id, g, w]
+                for enemy_id, (g, w) in vs_enemy_stats[key].items()
+                if g >= min_pair_games
+            ]
+            with_ally_list = [
+                [ally_id, g, w]
+                for ally_id, (g, w) in with_ally_stats[key].items()
+                if g >= min_pair_games
+            ]
+            draft_entries.append(
+                {
+                    "championId": champ_id,
+                    "role": role,
+                    "games": games,
+                    "wins": wins,
+                    "winRate": _format_rate(wins, games),
+                    "pickRate": _format_rate(games, total_matches),
+                    "tier": tier_map[key],
+                    "vsLane": vs_lane_list,
+                    "vsEnemy": vs_enemy_list,
+                    "withAlly": with_ally_list,
+                }
+            )
+
+        (patch_dir / "draft_matrix.json").write_text(
+            json.dumps(
+                {
+                    "patch": patch,
+                    "totalMatches": total_matches,
+                    "entries": draft_entries,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+
         # Group roles by champion for detail files
         roles_by_champ: dict[int, list[str]] = defaultdict(list)
         for champ_id, role in role_totals:
@@ -330,7 +604,30 @@ def aggregate_to_json(
                     key_formatter=lambda opp_id: {"opponentChampionId": opp_id},
                 )
 
-                roles_payload[role] = {
+                vs_comp_payload: dict[str, Any] = {}
+                for bucket in COMP_BUCKETS:
+                    c_games, c_wins = comp_totals[key].get(bucket, (0, 0))
+                    if c_games < 1:
+                        continue
+                    vs_comp_payload[bucket] = {
+                        "games": c_games,
+                        "wins": c_wins,
+                        "winRate": _format_rate(c_wins, c_games),
+                        "boots": _build_option_list(
+                            comp_boot_stats[key][bucket],
+                            c_games,
+                            limit=4,
+                            key_formatter=lambda k: {"itemId": k},
+                        ),
+                        "items": _build_option_list(
+                            comp_item_stats[key][bucket],
+                            c_games,
+                            limit=8,
+                            key_formatter=lambda k: {"itemId": k},
+                        ),
+                    }
+
+                role_entry: dict[str, Any] = {
                     "games": games,
                     "wins": wins,
                     "winRate": _format_rate(wins, games),
@@ -376,7 +673,25 @@ def aggregate_to_json(
                         key_formatter=lambda k: {"itemId": k},
                     ),
                     "matchups": matchups_raw,
+                    "vsCompBuilds": vs_comp_payload,
                 }
+
+                if role == "BOTTOM":
+                    partners = sorted(
+                        synergies_by_adc.get(champ_id, []),
+                        key=lambda x: (x["synergyDelta"], x["games"]),
+                        reverse=True,
+                    )
+                    role_entry["synergies"] = partners[:10]
+                elif role == "UTILITY":
+                    partners = sorted(
+                        synergies_by_sup.get(champ_id, []),
+                        key=lambda x: (x["synergyDelta"], x["games"]),
+                        reverse=True,
+                    )
+                    role_entry["synergies"] = partners[:10]
+
+                roles_payload[role] = role_entry
 
             champ_detail = {
                 "championId": champ_id,

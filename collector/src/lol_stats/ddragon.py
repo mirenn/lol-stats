@@ -14,7 +14,7 @@ VERSIONS_URL = f"{DDRAGON_BASE}/api/versions.json"
 @dataclass(slots=True)
 class DDragonAssets:
     version: str
-    champions: dict[int, dict[str, str]]
+    champions: dict[int, dict[str, Any]]
     items: dict[int, dict[str, Any]]
     item_aliases: dict[int, int]
     runes: dict[int, dict[str, str]]
@@ -121,14 +121,21 @@ def parse_ddragon_payloads(
     summoner_json: dict[str, Any],
 ) -> DDragonAssets:
     """Build normalized DDragonAssets from raw Data Dragon JSON payloads."""
-    champions: dict[int, dict[str, str]] = {}
+    champions: dict[int, dict[str, Any]] = {}
     for champ in champion_json.get("data", {}).values():
         champ_id = int(champ["key"])
+        info = champ.get("info") or {}
         champions[champ_id] = {
             "key": str(champ["id"]),
             "name": str(champ["name"]),
             "title": str(champ.get("title", "")),
             "image": str(champ.get("image", {}).get("full", f"{champ['id']}.png")),
+            "tags": [str(t) for t in (champ.get("tags") or [])],
+            "info": {
+                "attack": int(info.get("attack", 5)),
+                "defense": int(info.get("defense", 5)),
+                "magic": int(info.get("magic", 5)),
+            },
         }
 
     items, item_aliases = classify_items(item_json.get("data", {}))
@@ -230,16 +237,16 @@ def build_minimal_test_assets() -> DDragonAssets:
     return DDragonAssets(
         version="16.12.1",
         champions={
-            157: {"key": "Yasuo", "name": "ヤスオ", "title": "許されざる者", "image": "Yasuo.png"},
-            238: {"key": "Zed", "name": "ゼド", "title": "影の主", "image": "Zed.png"},
-            86: {"key": "Garen", "name": "ガレン", "title": "デマーシアの力", "image": "Garen.png"},
-            122: {"key": "Darius", "name": "ダリウス", "title": "ノクサスの戦斧", "image": "Darius.png"},
-            64: {"key": "LeeSin", "name": "リー・シン", "title": "盲目の僧侶", "image": "LeeSin.png"},
-            222: {"key": "Jinx", "name": "ジンクス", "title": "暴走パンク", "image": "Jinx.png"},
-            412: {"key": "Thresh", "name": "スラッシュ", "title": "鎖の番人", "image": "Thresh.png"},
-            51: {"key": "Caitlyn", "name": "ケイトリン", "title": "ピルトーヴァーの保安官", "image": "Caitlyn.png"},
-            103: {"key": "Ahri", "name": "アーリ", "title": "九尾の狐", "image": "Ahri.png"},
-            43: {"key": "Karma", "name": "カルマ", "title": "悟りし者", "image": "Karma.png"},
+            157: {"key": "Yasuo", "name": "ヤスオ", "title": "許されざる者", "image": "Yasuo.png", "tags": ["Fighter", "Assassin"], "info": {"attack": 8, "defense": 4, "magic": 4}},
+            238: {"key": "Zed", "name": "ゼド", "title": "影の主", "image": "Zed.png", "tags": ["Assassin"], "info": {"attack": 9, "defense": 2, "magic": 1}},
+            86: {"key": "Garen", "name": "ガレン", "title": "デマーシアの力", "image": "Garen.png", "tags": ["Fighter", "Tank"], "info": {"attack": 7, "defense": 7, "magic": 1}},
+            122: {"key": "Darius", "name": "ダリウス", "title": "ノクサスの戦斧", "image": "Darius.png", "tags": ["Fighter", "Tank"], "info": {"attack": 9, "defense": 5, "magic": 1}},
+            64: {"key": "LeeSin", "name": "リー・シン", "title": "盲目の僧侶", "image": "LeeSin.png", "tags": ["Fighter", "Assassin"], "info": {"attack": 8, "defense": 5, "magic": 3}},
+            222: {"key": "Jinx", "name": "ジンクス", "title": "暴走パンク", "image": "Jinx.png", "tags": ["Marksman"], "info": {"attack": 9, "defense": 2, "magic": 4}},
+            412: {"key": "Thresh", "name": "スラッシュ", "title": "鎖の番人", "image": "Thresh.png", "tags": ["Support", "Tank"], "info": {"attack": 5, "defense": 6, "magic": 6}},
+            51: {"key": "Caitlyn", "name": "ケイトリン", "title": "ピルトーヴァーの保安官", "image": "Caitlyn.png", "tags": ["Marksman"], "info": {"attack": 8, "defense": 2, "magic": 2}},
+            103: {"key": "Ahri", "name": "アーリ", "title": "九尾の狐", "image": "Ahri.png", "tags": ["Mage", "Assassin"], "info": {"attack": 3, "defense": 4, "magic": 8}},
+            43: {"key": "Karma", "name": "カルマ", "title": "悟りし者", "image": "Karma.png", "tags": ["Mage", "Support"], "info": {"attack": 1, "defense": 7, "magic": 8}},
         },
         items={
             3006: {"name": "バーサーカー ブーツ", "isBoots": True, "isCompleted": False, "tags": ["Boots"]},

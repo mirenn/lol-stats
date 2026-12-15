@@ -1,6 +1,9 @@
 import { useState } from "react";
+import { BarChart3, Swords, Users } from "lucide-react";
+import { BotDuoView } from "./components/BotDuoView";
 import { ChampionDetail } from "./components/ChampionDetail";
 import { ChampionTable } from "./components/ChampionTable";
+import { DraftAdvisorView } from "./components/DraftAdvisorView";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
 import { PinnedBar } from "./components/PinnedBar";
@@ -8,9 +11,15 @@ import { RoleFilter } from "./components/RoleFilter";
 import { SampleBanner } from "./components/SampleBanner";
 import { useFavorites } from "./hooks/useFavorites";
 import { useStatsData } from "./hooks/useStatsData";
+import type { CompBucket, Role } from "./types/stats";
+
+type MainTab = "tier" | "duos" | "draft";
 
 export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
+  const [mainTab, setMainTab] = useState<MainTab>("tier");
+  const [initialCompBucket, setInitialCompBucket] = useState<CompBucket | null>(null);
+
   const {
     pinnedChampionIds,
     preferredRole,
@@ -36,6 +45,15 @@ export default function App() {
     changePatch,
   } = useStatsData(preferredRole);
 
+  function handleOpenChampion(
+    championId: number,
+    role?: Role | null,
+    compBucket: CompBucket | null = null
+  ) {
+    setInitialCompBucket(compBucket);
+    openChampion(championId, role);
+  }
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
       <Header
@@ -47,8 +65,11 @@ export default function App() {
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onPatchChange={changePatch}
-        onSelectChampion={(id, role) => openChampion(id, role)}
-        onGoHome={backToList}
+        onSelectChampion={(id, role) => handleOpenChampion(id, role)}
+        onGoHome={() => {
+          setMainTab("tier");
+          backToList();
+        }}
       />
 
       {meta?.isSampleData && <SampleBanner />}
@@ -81,23 +102,58 @@ export default function App() {
             detail={championDetail}
             assets={assets}
             activeRole={selectedRole ?? championDetail.defaultRole}
+            initialCompBucket={initialCompBucket}
             pinned={isPinned(championDetail.championId)}
             onTogglePin={() => togglePin(championDetail.championId)}
             onChangeRole={changeDetailRole}
             onBack={backToList}
-            onSelectOpponent={(oppId, role) => openChampion(oppId, role)}
+            onSelectOpponent={(oppId, role) => handleOpenChampion(oppId, role)}
           />
         ) : (
           <div className="space-y-4">
-            <PinnedBar
-              pinnedIds={pinnedChampionIds}
-              assets={assets}
-              onSelect={(id) => openChampion(id)}
-              onUnpin={togglePin}
-            />
-
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <RoleFilter value={preferredRole} onChange={setPreferredRole} />
+              <nav
+                aria-label="機能切り替え"
+                className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => setMainTab("tier")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    mainTab === "tier"
+                      ? "bg-blue-600 text-white shadow-xs"
+                      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                  }`}
+                >
+                  <BarChart3 className="h-3.5 w-3.5" />
+                  ティア一覧
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMainTab("duos")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    mainTab === "duos"
+                      ? "bg-blue-600 text-white shadow-xs"
+                      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  ボット相性 (ADC×SUP)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMainTab("draft")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    mainTab === "draft"
+                      ? "bg-blue-600 text-white shadow-xs"
+                      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                  }`}
+                >
+                  <Swords className="h-3.5 w-3.5" />
+                  ドラフト・対構成相談
+                </button>
+              </nav>
+
               {summary && (
                 <div className="text-xs text-slate-500">
                   Patch <span className="font-semibold text-slate-800">{summary.patch}</span> ·{" "}
@@ -106,18 +162,49 @@ export default function App() {
               )}
             </div>
 
-            {summary ? (
-              <ChampionTable
-                rows={summary.rows}
+            {mainTab === "tier" && (
+              <>
+                <PinnedBar
+                  pinnedIds={pinnedChampionIds}
+                  assets={assets}
+                  onSelect={(id) => handleOpenChampion(id)}
+                  onUnpin={togglePin}
+                />
+
+                <RoleFilter value={preferredRole} onChange={setPreferredRole} />
+
+                {summary ? (
+                  <ChampionTable
+                    rows={summary.rows}
+                    assets={assets}
+                    roleFilter={preferredRole}
+                    searchQuery={searchQuery}
+                    isPinned={isPinned}
+                    onTogglePin={togglePin}
+                    onSelectChampion={(id, role) => handleOpenChampion(id, role)}
+                  />
+                ) : (
+                  <div className="h-80 animate-pulse rounded-xl bg-slate-200/70" />
+                )}
+              </>
+            )}
+
+            {mainTab === "duos" && selectedPatch && (
+              <BotDuoView
+                patch={selectedPatch}
                 assets={assets}
-                roleFilter={preferredRole}
-                searchQuery={searchQuery}
-                isPinned={isPinned}
-                onTogglePin={togglePin}
-                onSelectChampion={(id, role) => openChampion(id, role)}
+                onSelectChampion={(id, role) => handleOpenChampion(id, role)}
               />
-            ) : (
-              <div className="h-80 animate-pulse rounded-xl bg-slate-200/70" />
+            )}
+
+            {mainTab === "draft" && selectedPatch && (
+              <DraftAdvisorView
+                patch={selectedPatch}
+                assets={assets}
+                onSelectChampion={(id, role, compBucket) =>
+                  handleOpenChampion(id, role, compBucket)
+                }
+              />
             )}
           </div>
         )}

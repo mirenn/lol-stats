@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Search, ShieldAlert, Star, Swords } from "lucide-react";
-import type { AssetsJson, ChampionDetailJson, Role } from "../types/stats";
+import { ArrowLeft, Search, ShieldAlert, Star, Swords, Users } from "lucide-react";
+import type { AssetsJson, ChampionDetailJson, CompBucket, Role } from "../types/stats";
 import {
   ALL_ROLES,
   ROLE_JA_LABELS,
@@ -18,6 +18,7 @@ interface ChampionDetailProps {
   detail: ChampionDetailJson;
   assets: AssetsJson;
   activeRole: Role;
+  initialCompBucket?: CompBucket | null;
   pinned: boolean;
   onTogglePin: () => void;
   onChangeRole: (role: Role) => void;
@@ -25,10 +26,21 @@ interface ChampionDetailProps {
   onSelectOpponent: (opponentId: number, role: Role) => void;
 }
 
+type CompFilterOption = "all" | CompBucket;
+
+const COMP_FILTER_TABS: { key: CompFilterOption; label: string }[] = [
+  { key: "all", label: "標準（全試合）" },
+  { key: "heavy_ad", label: "対 AD偏重" },
+  { key: "heavy_ap", label: "対 AP偏重" },
+  { key: "tanky", label: "対 タンク2+" },
+  { key: "assassin", label: "対 アサシン2+" },
+];
+
 export function ChampionDetail({
   detail,
   assets,
   activeRole,
+  initialCompBucket = null,
   pinned,
   onTogglePin,
   onChangeRole,
@@ -36,6 +48,9 @@ export function ChampionDetail({
   onSelectOpponent,
 }: ChampionDetailProps) {
   const [matchupQuery, setMatchupQuery] = useState("");
+  const [compFilter, setCompFilter] = useState<CompFilterOption>(
+    initialCompBucket ?? "all"
+  );
   const champ = assets.champions[String(detail.championId)];
   const roleStats = detail.roles[activeRole] ?? detail.roles[detail.defaultRole];
 
@@ -55,7 +70,8 @@ export function ChampionDetail({
 
   useEffect(() => {
     setMatchupQuery("");
-  }, [detail.championId, activeRole]);
+    setCompFilter(initialCompBucket ?? "all");
+  }, [detail.championId, activeRole, initialCompBucket]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -95,6 +111,18 @@ export function ChampionDetail({
   if (!champ || !roleStats) {
     return null;
   }
+
+  const activeCompData =
+    compFilter === "all" ? null : roleStats.vsCompBuilds?.[compFilter] ?? null;
+  const displayedBoots =
+    compFilter === "all" ? roleStats.boots : activeCompData?.boots ?? [];
+  const displayedItems =
+    compFilter === "all" ? roleStats.items : activeCompData?.items ?? [];
+  const partnerRole: Role = activeRole === "BOTTOM" ? "UTILITY" : "BOTTOM";
+  const partnerList =
+    (activeRole === "BOTTOM" || activeRole === "UTILITY") && roleStats.synergies
+      ? roleStats.synergies
+      : [];
 
   return (
     <div className="space-y-5">
@@ -301,12 +329,50 @@ export function ChampionDetail({
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <h2 className="mb-3 text-sm font-bold text-slate-900">
-              ブーツ & 2コアビルド（完成品組み合わせ）
-            </h2>
-            {roleStats.boots.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">
+                ブーツ & 2コアビルド（完成品組み合わせ）
+              </h2>
+              {compFilter !== "all" && activeCompData && (
+                <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 ring-1 ring-blue-200">
+                  {COMP_FILTER_TABS.find((t) => t.key === compFilter)?.label}:{" "}
+                  {activeCompData.games}試合 · 勝率 {activeCompData.winRate.toFixed(1)}%
+                </span>
+              )}
+            </div>
+
+            <div className="mb-3 flex flex-wrap gap-1">
+              {COMP_FILTER_TABS.map((tab) => {
+                const active = compFilter === tab.key;
+                const count =
+                  tab.key === "all"
+                    ? roleStats.games
+                    : roleStats.vsCompBuilds?.[tab.key]?.games ?? 0;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setCompFilter(tab.key)}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? "bg-blue-600 text-white"
+                        : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {tab.label}
+                    {tab.key !== "all" && (
+                      <span className={active ? "ml-1 text-blue-100" : "ml-1 text-slate-400"}>
+                        ({count})
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {displayedBoots.length > 0 ? (
               <div className="mb-4 grid gap-2 sm:grid-cols-2">
-                {roleStats.boots.slice(0, 4).map((boot) => {
+                {displayedBoots.slice(0, 4).map((boot) => {
                   const item = assets.items[String(boot.itemId)];
                   return (
                     <div
@@ -328,6 +394,12 @@ export function ChampionDetail({
                   );
                 })}
               </div>
+            ) : (
+              compFilter !== "all" && (
+                <p className="mb-4 rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-2 text-xs text-slate-500">
+                  この構成タイプのブーツデータはまだありません。
+                </p>
+              )
             )}
 
             <div className="space-y-2">
@@ -374,36 +446,104 @@ export function ChampionDetail({
           </div>
         </div>
 
-        {/* Right column: Individual Items & Matchups */}
+        {/* Right column: Individual Items, Bot Duo Partners & Matchups */}
         <div className="space-y-5 lg:col-span-6">
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <h2 className="mb-3 text-sm font-bold text-slate-900">
-              主要完成アイテム（採用率順）
-            </h2>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {roleStats.items.slice(0, 10).map((it) => {
-                const item = assets.items[String(it.itemId)];
-                return (
-                  <div
-                    key={it.itemId}
-                    className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-3 py-2"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <img
-                        src={itemIconUrl(assets.version, it.itemId)}
-                        alt={item?.name ?? ""}
-                        className="h-7 w-7 shrink-0 rounded-md ring-1 ring-slate-200"
-                      />
-                      <span className="truncate text-xs font-medium text-slate-800">
-                        {item?.name ?? `Item ${it.itemId}`}
-                      </span>
-                    </div>
-                    <StatRatePair winRate={it.winRate} pickRate={it.pickRate} />
-                  </div>
-                );
-              })}
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">
+                主要完成アイテム（
+                {compFilter === "all"
+                  ? "採用率順"
+                  : COMP_FILTER_TABS.find((t) => t.key === compFilter)?.label}
+                ）
+              </h2>
             </div>
+            {displayedItems.length > 0 ? (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {displayedItems.slice(0, 10).map((it) => {
+                  const item = assets.items[String(it.itemId)];
+                  return (
+                    <div
+                      key={it.itemId}
+                      className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-3 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <img
+                          src={itemIconUrl(assets.version, it.itemId)}
+                          alt={item?.name ?? ""}
+                          className="h-7 w-7 shrink-0 rounded-md ring-1 ring-slate-200"
+                        />
+                        <span className="truncate text-xs font-medium text-slate-800">
+                          {item?.name ?? `Item ${it.itemId}`}
+                        </span>
+                      </div>
+                      <StatRatePair
+                        winRate={it.winRate}
+                        pickRate={it.pickRate}
+                        games={compFilter !== "all" ? it.games : undefined}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-4 text-center text-xs text-slate-500">
+                この相手構成タイプの試合データはまだ蓄積中です（「標準」タブで通常ビルドを確認できます）。
+              </p>
+            )}
           </div>
+
+          {partnerList.length > 0 && (
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+              <h2 className="mb-3 flex items-center gap-1.5 text-sm font-bold text-slate-900">
+                <Users className="h-4 w-4 text-blue-600" />
+                相性の良いボットパートナー（{ROLE_SHORT_LABELS[partnerRole]}）
+              </h2>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {partnerList.slice(0, 6).map((partner) => {
+                  const pChamp = assets.champions[String(partner.partnerId)];
+                  if (!pChamp) return null;
+                  return (
+                    <button
+                      key={partner.partnerId}
+                      type="button"
+                      onClick={() => onSelectOpponent(partner.partnerId, partnerRole)}
+                      className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-2.5 py-2 text-left transition hover:border-blue-300 hover:bg-blue-50/40"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <img
+                          src={championIconUrl(assets.version, pChamp.image)}
+                          alt={pChamp.name}
+                          className="h-7 w-7 shrink-0 rounded-md object-cover ring-1 ring-slate-200"
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-semibold text-slate-800">
+                            {pChamp.name}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {partner.games}試合 · シナジー{" "}
+                            <span
+                              className={
+                                partner.synergyDelta >= 0
+                                  ? "font-semibold text-emerald-600"
+                                  : "font-semibold text-rose-600"
+                              }
+                            >
+                              {partner.synergyDelta >= 0 ? "+" : ""}
+                              {partner.synergyDelta.toFixed(1)}%
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className={`shrink-0 text-xs tabular-nums ${winRateTextClass(partner.winRate)}`}>
+                        {partner.winRate.toFixed(1)}%
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">

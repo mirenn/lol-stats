@@ -1,6 +1,7 @@
 export type Role = "TOP" | "JUNGLE" | "MIDDLE" | "BOTTOM" | "UTILITY";
 export type RoleFilterValue = Role | "ALL";
 export type Tier = "S+" | "S" | "A" | "B" | "C" | "D";
+export type CompBucket = "heavy_ad" | "heavy_ap" | "tanky" | "assassin";
 
 export interface MetaJson {
   generatedAt: string;
@@ -18,6 +19,10 @@ export interface ChampionAsset {
   name: string;
   title: string;
   image: string;
+  tags?: string[];
+  damageType?: "AD" | "AP" | "MIXED";
+  isTank?: boolean;
+  isAssassin?: boolean;
 }
 
 export interface ItemAsset {
@@ -106,6 +111,23 @@ export interface MatchupStat {
   pickRate: number;
 }
 
+export interface SynergyPartnerStat {
+  partnerId: number;
+  games: number;
+  wins: number;
+  winRate: number;
+  pickRate: number;
+  synergyDelta: number;
+}
+
+export interface VsCompBuildStat {
+  games: number;
+  wins: number;
+  winRate: number;
+  boots: ItemStat[];
+  items: ItemStat[];
+}
+
 export interface RoleStats {
   games: number;
   wins: number;
@@ -123,6 +145,8 @@ export interface RoleStats {
   coreBuilds: CoreBuildStat[];
   items: ItemStat[];
   matchups: MatchupStat[];
+  synergies?: SynergyPartnerStat[];
+  vsCompBuilds?: Partial<Record<CompBucket, VsCompBuildStat>>;
 }
 
 export interface ChampionDetailJson {
@@ -131,4 +155,42 @@ export interface ChampionDetailJson {
   banRate: number;
   defaultRole: Role;
   roles: Partial<Record<Role, RoleStats>>;
+}
+
+export interface BotDuoRow {
+  adcId: number;
+  supId: number;
+  games: number;
+  wins: number;
+  winRate: number;
+  pickRate: number;
+  smoothedWinRate: number;
+  synergyDelta: number;
+}
+
+export interface BotDuosJson {
+  patch: string;
+  totalMatches: number;
+  duos: BotDuoRow[];
+}
+
+export type PairRecord = [championId: number, games: number, wins: number];
+
+export interface DraftMatrixEntry {
+  championId: number;
+  role: Role;
+  games: number;
+  wins: number;
+  winRate: number;
+  pickRate: number;
+  tier: Tier;
+  vsLane: PairRecord[];
+  vsEnemy: PairRecord[];
+  withAlly: PairRecord[];
+}
+
+export interface DraftMatrixJson {
+  patch: string;
+  totalMatches: number;
+  entries: DraftMatrixEntry[];
 }
