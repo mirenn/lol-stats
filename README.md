@@ -103,5 +103,44 @@ uv run lol-stats aggregate --output ../web/public/data
 
 ---
 
+## 4. MCP サーバー連携（`lol-stats-mcp`）
+
+Antigravity や Claude Desktop などの MCP 対応 AI クライアントから、公開中の JP1 Emerald+ 統計・ビルド・ボット相性・ドラフトカウンター相談を直接自然言語で呼び出せます（デフォルトで `https://lol-stats-jp.pages.dev/data` の最新統計を 10 分キャッシュ付きで参照し、オフライン時はローカル `web/public/data` へ自動フォールバックします）。
+
+### 提供ツール（5種）
+- `get_patch_overview`: 現在のパッチ一覧・集計試合数・更新日時を取得
+- `get_tier_list`: ロール別（`ALL` / `TOP` / `JG` / `MID` / `BOT` / `SUP`）ティアランキングを取得
+- `get_champion_build`: チャンピオン名（ひらがな・英語・略称OK）のルーン・スペル・ブーツ・2コア/個別アイテム・対構成別ビルド（`heavy_ad` / `heavy_ap` / `tanky` / `assassin`）・相性を取得
+- `get_bot_lane_synergies`: `ADC × SUP` のボットレーン相性・シナジー補正を取得
+- `recommend_draft_pick`: 相手チーム・味方チーム構成から、特定ロールのおすすめカウンターピックと相手構成対策を算出
+
+### Antigravity / Claude Desktop への登録例
+`~/.gemini/config/mcp_config.json`（または `claude_desktop_config.json`）の `"mcpServers"` に以下を追加します：
+
+```json
+{
+  "mcpServers": {
+    "lol-stats-jp": {
+      "command": "uv",
+      "args": [
+        "--directory",
+        "<PATH_TO_REPO>/lol-stats/collector",
+        "run",
+        "lol-stats-mcp"
+      ]
+    }
+  }
+}
+```
+
+※ ローカルで集計したばかりの JSON を使いたい場合は `"env": { "LOL_STATS_DATA_DIR": "<PATH_TO_REPO>/lol-stats/web/public/data" }` を追加してください。
+
+### 質問例
+- 「今の JP1 でダリウスとヤスオがいる相手に出すべきトップのおすすめピックと対策アイテムは？」
+- 「ジンの対タンク2+構成向けアイテムと、相性の良いサポートを教えて」
+- 「現在の JP1 Emerald+ のジャングル Tier 上位5体は？」
+
+---
+
 ## 免責事項
 LoL Stats JP isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties.

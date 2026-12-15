@@ -62,6 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("r2-pull", help="Download compressed SQLite snapshot from Cloudflare R2")
     sub.add_parser("r2-push", help="Upload WAL-safe compressed SQLite snapshot to Cloudflare R2")
+    sub.add_parser("mcp", help="Run the LoL Stats JP MCP server over stdio")
 
     return parser
 
@@ -69,6 +70,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "mcp":
+        from .mcp_server import main as mcp_main
+
+        mcp_main()
+        return 0
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

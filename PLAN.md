@@ -48,11 +48,18 @@ LoLalytics が遅く、bot チェック（Cloudflare）で試合前の確認が�
 - `match_bans(match_id, team_id, pick_turn, champion_id)`（1試合内で両チーム重複BAN時は `COUNT(DISTINCT match_id)` で重複計上を防止）
 - `meta_kv(key PK, value)`（サンプルデータ判定フラグ等）
 
-## 配信 JSON スキーマ（2階層分割）
+## 配信 JSON スキーマ（2階層分割＋チーム文脈集計）
 1. `meta.json`: 生成日時、最新パッチ、パッチ一覧、パッチ別試合数、`ddragonVersion`、`isSampleData`
-2. `assets.json`: チャンピオン・アイテム（ブーツ/完成品フラグ）・ルーン・ルーンツリー・スペル（`image.full` 保持）の軽量辞書
+2. `assets.json`: チャンピオン（ロール属性・AD/AP/Tank/Assassin 分類含む）・アイテム（ブーツ/完成品フラグ）・ルーン・ルーンツリー・スペル（`image.full` 保持）の軽量辞書
 3. `{patch}/summary.json`: 全チャンピオン × ロールの `winRate`, `pickRate`, `banRate`, `tier`（S+〜D）, `games`, `wins`
-4. `{patch}/champions/{championId}.json`: ロール別タブ、平均 KDA、ルーン構成、スペル組み合わせ、ブーツ、2コアビルド、個別完成アイテム、対面相性（有利・不利カウンター）
+4. `{patch}/bot_duos.json`: `BOTTOM` × `UTILITY` ペアの勝率・平滑化スコア・シナジー補正（`synergyDelta`）
+5. `{patch}/draft_matrix.json`: 対面（`vsLane`）・対敵構成（`vsEnemy`）・味方シナジー（`withAlly`）のドラフト推奨用マトリクス
+6. `{patch}/champions/{championId}.json`: ロール別タブ、平均 KDA、ルーン構成、スペル組み合わせ、ブーツ、2コアビルド、個別完成アイテム、対構成別ビルド（`vsCompBuilds`）、ボットパートナー相性（`synergies`）、対面相性（有利・不利カウンター）
+
+## MCP サーバー連携（`lol-stats-mcp`）
+- `collector/src/lol_stats/mcp_server.py` に `mcp` SDK（`MCPServer` / `stdio` トランスポート）を用いたローカル MCP サーバーを実装。
+- クラウド公開 JSON（`https://lol-stats-jp.pages.dev/data`、10分TTLキャッシュ＋ローカルフォールバック）を参照し、AI アシスタントからパッチ概要・ティア表・ビルド/対構成アイテム・ボット相性・ドラフトカウンター相談を直接呼び出せる。
+- ログはすべて `stderr` のみへ出力し、`stdio` JSON-RPC 通信の安全性を保証。
 
 ## 注意・規約
 - Riot 公式サイトに見える表示は禁止。フッターに公式免責表記を入れる。
