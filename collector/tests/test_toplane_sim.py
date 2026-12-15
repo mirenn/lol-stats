@@ -237,6 +237,16 @@ def test_no_fountain_softlock_and_minion_plate_credit() -> None:
     act = pol(eng.get_observation(1), mask, eng, 1)
     assert act != Action.RECALL
 
+    # 1b. Base-exit sawtooth regression: Garen just outside fountain (pos=0.12) with 1000g
+    # and cheapest remaining item (Stridebreaker 6631) costing 2200g must NOT recall
+    garen = eng.champs[0]
+    garen.pos = 0.12
+    garen.items = [1054, 3047, 3076, 3044]
+    garen.current_gold = 1000.0
+    pol_g = ScriptedPolicy("Garen", profile="standard", seed=2)
+    act_g = pol_g(eng.get_observation(0), eng.get_action_mask(0), eng, 0)
+    assert act_g != Action.RECALL
+
     # 2. Pre-5:00 Fortification halves damage vs post-5:00
     eng_fort = TopLaneSimEngine(seed=78)
     eng_fort.t = 200.0

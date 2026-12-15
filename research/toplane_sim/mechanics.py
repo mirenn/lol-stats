@@ -1314,7 +1314,8 @@ class TopLaneSimEngine:
             and c.silence_rem <= 0.0
             and dist_opp <= 0.16
         )
-        mask[Action.RECALL] = (not at_fountain) or self._can_afford_any_item(c)
+        s_self = self._s_self(c.pos, side)
+        mask[Action.RECALL] = (s_self >= 0.20) or (at_fountain and self._can_afford_any_item(c))
         mask[Action.TELEPORT_LANE] = at_fountain and c.tp_cd <= 0.0
         if at_fountain and c.hp < c.max_hp * 0.92:
             mask[Action.HOLD_SPACE] = True

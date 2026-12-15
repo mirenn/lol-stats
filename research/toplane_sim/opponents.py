@@ -31,7 +31,6 @@ class ScriptedPolicy:
         engine: TopLaneSimEngine | None = None,
         side: int = 1,
     ) -> int:
-        del engine, side
         # Unpack symmetric observation features
         self_hp = obs[1]
         self_res = obs[3]
@@ -66,9 +65,10 @@ class ScriptedPolicy:
         if is_dead:
             return _valid(Action.HOLD_SPACE)
 
-        # At fountain: shop (only if mask says an item is affordable) or walk/TP back to lane
-        if self_pos <= 0.11:
-            if mask is not None and mask[Action.RECALL]:
+        # At fountain: shop (only if an item is affordable) or walk/TP back to lane
+        can_buy = True if engine is None else engine._can_afford_any_item(engine.champs[side])
+        if self_pos <= 0.10:
+            if can_buy and mask is not None and mask[Action.RECALL]:
                 return _valid(Action.RECALL)
             if self_hp >= 0.90:
                 if tp_ready and (mask is None or mask[Action.TELEPORT_LANE]):
@@ -83,17 +83,23 @@ class ScriptedPolicy:
 
         # Critical HP retreat / recall
         if self_hp < 0.24 and not opp_dead:
-            if self_pos < 0.34:
+            if 0.20 <= self_pos < 0.34:
                 return _valid(Action.RECALL)
             return _valid(Action.RETREAT)
 
-        # Recall with good gold on cleared/pushed wave
+        # Recall with good gold on cleared/pushed wave (only when actually in lane and an item is affordable)
         recall_gold_thresh = (
             self.recall_gold_threshold
             if self.recall_gold_threshold is not None
             else (1050.0 if self.profile == "passive_farmer" else 900.0)
         )
-        if self_gold >= recall_gold_thresh and (enemy_minions <= 1.0 or opp_dead) and dist_opp > 0.10:
+        if (
+            can_buy
+            and self_pos >= 0.24
+            and self_gold >= recall_gold_thresh
+            and (enemy_minions <= 1.0 or opp_dead)
+            and dist_opp > 0.10
+        ):
             if self_pos < 0.40 or opp_dead:
                 return _valid(Action.RECALL)
 
