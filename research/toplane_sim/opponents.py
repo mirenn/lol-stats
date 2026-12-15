@@ -66,9 +66,9 @@ class ScriptedPolicy:
         if is_dead:
             return _valid(Action.HOLD_SPACE)
 
-        # At fountain: shop or TP back to lane
+        # At fountain: shop (only if mask says an item is affordable) or walk/TP back to lane
         if self_pos <= 0.11:
-            if self_gold >= 300.0 and mask and mask[Action.RECALL]:
+            if mask is not None and mask[Action.RECALL]:
                 return _valid(Action.RECALL)
             if self_hp >= 0.90:
                 if tp_ready and (mask is None or mask[Action.TELEPORT_LANE]):
@@ -114,12 +114,16 @@ class ScriptedPolicy:
 
             if self.champion_key == "Ambessa":
                 # Ambessa pokes with Q/E and shields counter-engage with W
-                if self_hp < 0.42 and w_ready and dist_opp <= 0.05:
+                if self_hp < 0.65 and w_ready and dist_opp <= 0.05:
                     return _valid(Action.DEFENSIVE_W)
                 if self_res >= 70.0 and dist_opp <= 0.055:
                     if q_ready and (self.profile == "aggressive" or ally_minions >= enemy_minions - 1.0):
                         return _valid(Action.TRADE_Q)
-                    if e_ready and self.profile == "aggressive":
+                    if e_ready and (
+                        self.profile == "aggressive"
+                        or not q_ready
+                        or ally_minions >= enemy_minions - 1.0
+                    ):
                         return _valid(Action.EXTENDED_E)
             else:
                 # Garen uses W on burst, Q for silence trade, E when wave/trade favors him

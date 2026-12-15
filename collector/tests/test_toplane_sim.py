@@ -85,9 +85,10 @@ def test_minion_aggro_and_turret_priority_and_plates() -> None:
     eng._step_minions_and_turrets(0.5)
     assert eng.champs[0].hp < hp_before
 
-    # Turret plate gold check (125g per 1000 HP)
+    # Turret plate gold check (125g per 1000 post-mitigation HP)
+    eng.t = 320.0
     gold_before = eng.champs[0].total_gold
-    eng._damage_turret(eng.turrets[1], 1050.0, eng.champs[0])
+    eng._damage_turret(eng.turrets[1], 1500.0, eng.champs[0])
     assert eng.turrets[1].plates_remaining == 4
     assert eng.champs[0].plates_taken == 1
     assert eng.champs[0].total_gold == gold_before + 125.0
@@ -189,3 +190,41 @@ def test_env_observations_masks_determinism_and_rollout() -> None:
     assert "gold_diff_14" in rec
     assert 6 <= len(rec["frames"]) <= 14
     assert rec["frames"][0]["minute"] == 1
+
+
+def test_no_fountain_softlock_and_minion_plate_credit() -> None:
+    # 1. Fountain soft-lock regression: Ambessa at Red fountain with 400g and cheapest remaining item costing 700g
+    eng = TopLaneSimEngine(seed=77)
+    ambessa = eng.champs[1]
+    ambessa.pos = 0.96
+    ambessa.items = [1055, 1036, 1001]
+    ambessa.current_gold = 400.0  # Next affordable upgrade (3133) costs 700g; 3047 costs 900g
+    mask = eng.get_action_mask(1)
+    assert mask[Action.RECALL] is False
+
+    pol = ScriptedPolicy("Ambessa", profile="standard", seed=1)
+    act = pol(eng.get_observation(1), mask, eng, 1)
+    assert act != Action.RECALL
+
+    # 2. Pre-5:00 Fortification halves damage vs post-5:00
+    eng_fort = TopLaneSimEngine(seed=78)
+    eng_fort.t = 200.0
+    hp_start = eng_fort.turrets[1].hp
+    eng_fort._damage_turret(eng_fort.turrets[1], 500.0, None)
+    dmg_pre5 = hp_start - eng_fort.turrets[1].hp
+
+    eng_fort.t = 320.0
+    hp_mid = eng_fort.turrets[1].hp
+    eng_fort._damage_turret(eng_fort.turrets[1], 500.0, None)
+    dmg_post5 = hp_mid - eng_fort.turrets[1].hp
+    assert math.isclose(dmg_post5, dmg_pre5 * 2.0, rel_tol=1e-6)
+
+    # 3. Allied minion breaking plate credits nearby champion within 0.12
+    eng_plate = TopLaneSimEngine(seed=79)
+    eng_plate.t = 320.0
+    garen = eng_plate.champs[0]
+    garen.pos = RED_TURRET_POS - 0.05
+    gold_before = garen.total_gold
+    eng_plate._damage_turret(eng_plate.turrets[1], 1500.0, None)
+    assert garen.plates_taken == 1
+    assert garen.total_gold == gold_before + 125.0

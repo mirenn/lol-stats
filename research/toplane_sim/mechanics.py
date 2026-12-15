@@ -579,6 +579,17 @@ class TopLaneSimEngine:
             killer.total_gold += 300.0
             self._grant_xp(killer, 140 + 40 * victim.level)
 
+    def _can_afford_any_item(self, c: ChampionState) -> bool:
+        for target_id in c.build_path:
+            if c.has_item(target_id):
+                continue
+            spec = ITEMS[target_id]
+            refund = sum(ITEMS[rep_id].cost for rep_id in spec.replaces if rep_id in c.items)
+            effective_cost = max(0, spec.cost - refund)
+            if c.current_gold >= effective_cost:
+                return True
+        return False
+
     def _complete_recall_and_shop(
         self,
         c: ChampionState,
@@ -647,10 +658,10 @@ class TopLaneSimEngine:
             c.ambessa_empowered_aa = True
             if dist <= ABILITY_RANGE + 0.01 and not opp.is_dead:
                 raw = (
-                    40.0
-                    + 25.0 * (c.q_rank - 1)
-                    + 0.60 * c.bonus_ad()
-                    + (0.04 + 0.01 * c.q_rank) * opp.max_hp
+                    65.0
+                    + 35.0 * (c.q_rank - 1)
+                    + 0.85 * c.bonus_ad()
+                    + (0.05 + 0.01 * c.q_rank) * opp.max_hp
                 )
                 dealt = self._deal_damage_to_champ(
                     c.side,
@@ -927,17 +938,26 @@ class TopLaneSimEngine:
     def _damage_turret(self, turret: TurretState, dmg: float, attacker: ChampionState | None) -> None:
         if turret.hp <= 0.0 or dmg <= 0.0:
             return
+        fortification_mult = 0.50 if self.t < 300.0 else 1.0
+        bulwark_armor = 40.0 + 40.0 * max(0, 5 - turret.plates_remaining)
+        mitigated_dmg = dmg * fortification_mult * (100.0 / (100.0 + bulwark_armor))
+
         prev_plates = int(math.ceil(max(0.0, turret.hp) / 1000.0))
-        turret.hp = max(0.0, turret.hp - dmg)
+        turret.hp = max(0.0, turret.hp - mitigated_dmg)
         new_plates = int(math.ceil(max(0.0, turret.hp) / 1000.0))
         if self.t < 840.0 and new_plates < prev_plates and turret.plates_remaining > 0:
             broken = min(turret.plates_remaining, prev_plates - new_plates)
             turret.plates_remaining -= broken
-            if attacker is not None:
+            plate_recipient = attacker
+            if plate_recipient is None:
+                opp = self.champs[1 - turret.side]
+                if not opp.is_dead and abs(opp.pos - turret.pos) <= 0.12:
+                    plate_recipient = opp
+            if plate_recipient is not None:
                 gold = 125.0 * broken
-                attacker.plates_taken += broken
-                attacker.current_gold += gold
-                attacker.total_gold += gold
+                plate_recipient.plates_taken += broken
+                plate_recipient.current_gold += gold
+                plate_recipient.total_gold += gold
 
     def _step_minions_and_turrets(self, dt: float) -> None:
         # Step minions
@@ -1294,7 +1314,7 @@ class TopLaneSimEngine:
             and c.silence_rem <= 0.0
             and dist_opp <= 0.16
         )
-        mask[Action.RECALL] = (not at_fountain) or (c.current_gold >= 300.0)
+        mask[Action.RECALL] = (not at_fountain) or self._can_afford_any_item(c)
         mask[Action.TELEPORT_LANE] = at_fountain and c.tp_cd <= 0.0
         if at_fountain and c.hp < c.max_hp * 0.92:
             mask[Action.HOLD_SPACE] = True
