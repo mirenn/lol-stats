@@ -60,6 +60,17 @@ LoLalytics が遅く、bot チェック（Cloudflare）で試合前の確認が�
 - **リモート MCP（推奨・Cloudflare Pages Functions）**: `web/functions/mcp.ts` に依存ライブラリゼロの純粋 TypeScript（V8 直実行）で Streamable HTTP エンドポイント（`https://lol-stats-jp.pages.dev/mcp`）を実装。`context.env.ASSETS.fetch` と 5 分インメモリキャッシュで高速に静的 JSON を参照し、URL 1 行で任意の端末から利用可能。
 - **ローカル MCP（`stdio`）**: `collector/src/lol_stats/mcp_server.py` に `mcp` SDK（`MCPServer` / `stdio`）版を実装し、ローカル集計 JSON 参照や `stdio` 専用クライアントに対応。
 
+## 次フェーズ（第3弾）：Google Colab Pro 特定トップマッチアップ解析（引き継ぎメモ）
+- **完了済み基盤（第1弾・第2弾）**: 本番サイト（`https://lol-stats-jp.pages.dev/`）、リモート Streamable HTTP MCP（`https://lol-stats-jp.pages.dev/mcp`）、ローカル `stdio` MCP（`lol-stats-mcp`）、ボットデュオ相性・フルドラフト推奨・対構成別ビルド集計、GitHub Actions + Cloudflare R2 自動収集パイプライン。
+- **目的**: 特定のトップレーン対面（例: 自分のメインチャンプ vs 苦手・主要対面）に絞り、「どの時間帯・ウェーブ状況・レベル帯でどの行動（スキル上げ順、押し引き位置、初回リコール時期・購入品、オールイン/トレード判断）をとると勝率が上がるか」を明らかにする。
+- **ステップ 1（最優先・実戦タイムライン機械学習）**:
+  - 既存の `collector/`（レート制限・Data Dragon・SQLite/R2 基盤）を活かし、対象マッチアップ該当試合のみ `match-v5/timeline`（1分ごとの座標＝ライン押し引き位置、CS/XP/ゴールド差、スキル取得イベント、初回リコール購入アイテム、6分・14分時点のソロキル/デス・プレート差）を収集する専用スクリプトまたはサブコマンドを追加する。
+  - Google Colab Pro 上で LightGBM + SHAP 等により勝敗・レーン有利（14分時点のゴールド/XP差）を予測・解釈し、具体的な行動ルール（「Lv1〜3の押し引き」「初回リコール条件と購入品」など）を抽出する。
+- **ステップ 2（軽量ヘッドレスシミュレータ＋強化学習）**:
+  - 既存のオープンソース実装（`LeagueSandbox/GameServer` や `lolgym` 等）のミニオンウェーブ進行・タワーターゲット・移動/CD・ダメージ計算のステート設計を参考にする（旧 Patch 4.20 クライアント依存の再現や、実ゲームクライアントへのメモリフック＝Vanguard 規約違反は行わない）。
+  - 最新パッチの Data Dragon / Community Dragon 数値を読み込む純 Python 製の軽量 1v1 トップレーン環境（`Gymnasium` + `Stable-Baselines3` PPO 等）を構築し、Colab Pro の GPU/マルチコア CPU でウェーブ管理・リコールタイミングの最適方策を検証する。
+- **次セッション開始時の最初に決めること**: 解析したい最初のトップレーンカード（自分側チャンプ × 相手側チャンプの 1〜3 組み合わせ）と、Colab ノートブックの配置場所（例: `notebooks/` ディレクトリ）。
+
 ## 注意・規約
 - Riot 公式サイトに見える表示は禁止。フッターに公式免責表記を入れる。
 - Production Key 申請時には、動作するプロトタイプ・公開URL・利用規約/プライバシーポリシーの提示が必要。有料化・広告等の収益化条件も申請前に確認する。
