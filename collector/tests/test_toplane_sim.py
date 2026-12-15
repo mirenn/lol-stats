@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 
 from toplane_sim import (
+    DEFAULT_CHAMPION_STATS,
     NUM_ACTIONS,
     OBS_DIM,
     Action,
@@ -12,6 +13,7 @@ from toplane_sim import (
     evaluate_policy,
     lol_stat_at_level,
 )
+from toplane_sim.champions import parse_ddragon_champion_stats
 from toplane_sim.mechanics import BLUE_TURRET_POS, RED_TURRET_POS, MinionEntity
 
 
@@ -21,6 +23,35 @@ def test_lol_stat_growth_formula() -> None:
     lv18 = lol_stat_at_level(690.0, 98.0, 18)
     assert 1050.0 < lv6 < 1150.0
     assert math.isclose(lv18, 690.0 + 98.0 * 17.0, rel_tol=1e-6)
+
+    assert DEFAULT_CHAMPION_STATS["Garen"].ad_per_level > 0.0
+    assert DEFAULT_CHAMPION_STATS["Ambessa"].ad_per_level > 0.0
+
+    parsed_zero_ad = parse_ddragon_champion_stats(
+        "Ambessa",
+        {
+            "key": "799",
+            "partype": "Energy",
+            "stats": {
+                "hp": 630,
+                "hpperlevel": 110,
+                "mp": 200,
+                "movespeed": 335,
+                "armor": 35,
+                "armorperlevel": 4.9,
+                "spellblock": 32,
+                "spellblockperlevel": 2.05,
+                "attackrange": 125,
+                "hpregen": 8.5,
+                "hpregenperlevel": 0.75,
+                "attackdamage": 63,
+                "attackdamageperlevel": 0,
+                "attackspeedperlevel": 2.5,
+                "attackspeed": 0.625,
+            },
+        },
+    )
+    assert parsed_zero_ad.ad_per_level == DEFAULT_CHAMPION_STATS["Ambessa"].ad_per_level
 
 
 def test_wave_spawning_and_level_progression() -> None:

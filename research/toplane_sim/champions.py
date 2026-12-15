@@ -226,6 +226,44 @@ AMBESSA_BUILD_PATHS: dict[str, tuple[int, ...]] = {
 }
 
 
+def parse_ddragon_champion_stats(
+    champ_key: str,
+    payload: dict[str, Any],
+) -> ChampionBaseStats:
+    """Parse Data Dragon champion JSON payload, preserving fallback AD/lvl if DDragon reports 0."""
+    fallback = DEFAULT_CHAMPION_STATS.get(champ_key)
+    stats = payload["stats"]
+    partype = str(payload.get("partype", "None"))
+    base_energy = float(stats.get("mp", 0.0)) if partype == "Energy" else 0.0
+    raw_ad_per_lvl = float(stats.get("attackdamageperlevel") or 0.0)
+    ad_per_lvl = (
+        raw_ad_per_lvl
+        if raw_ad_per_lvl > 0.0
+        else (fallback.ad_per_level if fallback is not None else 0.0)
+    )
+    return ChampionBaseStats(
+        champion_id=int(payload["key"]),
+        key=champ_key,
+        hp=float(stats["hp"]),
+        hp_per_level=float(stats["hpperlevel"]),
+        hp_regen_5=float(stats["hpregen"]),
+        hp_regen_per_level=float(stats["hpregenperlevel"]),
+        ad=float(stats["attackdamage"]),
+        ad_per_level=ad_per_lvl,
+        attack_speed=float(stats["attackspeed"]),
+        attack_speed_per_level=float(stats["attackspeedperlevel"]),
+        armor=float(stats["armor"]),
+        armor_per_level=float(stats["armorperlevel"]),
+        mr=float(stats["spellblock"]),
+        mr_per_level=float(stats["spellblockperlevel"]),
+        move_speed=float(stats["movespeed"]),
+        attack_range=float(stats["attackrange"]),
+        resource_type=partype,
+        max_resource=base_energy,
+        resource_regen_per_sec=12.0 if partype == "Energy" else 0.0,
+    )
+
+
 def fetch_ddragon_champion_stats(
     champ_key: str,
     version: str | None = None,
@@ -251,30 +289,7 @@ def fetch_ddragon_champion_stats(
             )
             c_resp.raise_for_status()
             payload: dict[str, Any] = c_resp.json()["data"][champ_key]
-            stats = payload["stats"]
-            partype = str(payload.get("partype", "None"))
-            base_energy = float(stats.get("mp", 0.0)) if partype == "Energy" else 0.0
-            return ChampionBaseStats(
-                champion_id=int(payload["key"]),
-                key=champ_key,
-                hp=float(stats["hp"]),
-                hp_per_level=float(stats["hpperlevel"]),
-                hp_regen_5=float(stats["hpregen"]),
-                hp_regen_per_level=float(stats["hpregenperlevel"]),
-                ad=float(stats["attackdamage"]),
-                ad_per_level=float(stats["attackdamageperlevel"]),
-                attack_speed=float(stats["attackspeed"]),
-                attack_speed_per_level=float(stats["attackspeedperlevel"]),
-                armor=float(stats["armor"]),
-                armor_per_level=float(stats["armorperlevel"]),
-                mr=float(stats["spellblock"]),
-                mr_per_level=float(stats["spellblockperlevel"]),
-                move_speed=float(stats["movespeed"]),
-                attack_range=float(stats["attackrange"]),
-                resource_type=partype,
-                max_resource=base_energy,
-                resource_regen_per_sec=12.0 if partype == "Energy" else 0.0,
-            )
+            return parse_ddragon_champion_stats(champ_key, payload)
     except Exception:
         if fallback is not None:
             return fallback
