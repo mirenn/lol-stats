@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import time
 
 from lol_stats.cli import main as cli_main
 from lol_stats.riot_client import platform_to_regional
 from lol_stats.timeline import (
+    collect_matchup_timelines,
     generate_synthetic_matchup_dataset,
     lane_progress_to_sr_xy,
     parse_matchup_timeline,
@@ -250,3 +252,69 @@ def test_synthetic_dataset_and_cli_export(tmp_path: Path) -> None:
     assert sample["opponent_champion_id"] == 799
     assert out_csv.is_file()
     assert len(out_csv.read_text(encoding="utf-8").splitlines()) == 26
+
+
+def test_collect_matchup_timelines_filters_recent_mastery_and_counts_output(tmp_path: Path) -> None:
+    now_ms = int(time.time() * 1000)
+    stale_ms = now_ms - 60 * 86400 * 1000
+    match_garen_ambessa, tl_garen_ambessa = _build_mock_match_and_timeline()
+
+    # Non-matching Garen vs Darius match
+    match_garen_darius, _ = _build_mock_match_and_timeline()
+    match_garen_darius["metadata"]["matchId"] = "KR_999002"
+    match_garen_darius["info"]["participants"][5]["championId"] = 122
+
+    class _StubClient:
+        def get_division_entries(self, tier: str, division: str, page: int = 1):
+            if tier == "DIAMOND" and division == "I" and page == 1:
+                return [{"puuid": "stale-otp"}, {"puuid": "active-otp"}]
+            return []
+
+        def get_apex_league(self, tier: str):
+            return []
+
+        def get_champion_mastery(self, puuid: str, champion_id: int):
+            if champion_id != 86:
+                return None
+            if puuid == "stale-otp":
+                return {"championPoints": 200_000, "lastPlayTime": stale_ms}
+            if puuid == "active-otp":
+                return {"championPoints": 120_000, "lastPlayTime": now_ms - 3600 * 1000}
+            return None
+
+        def get_match_ids(self, puuid: str, count: int = 20, start_time=None):
+            assert puuid == "active-otp"  # stale-otp must be skipped before get_match_ids
+            return ["KR_999002", "KR_999001"]
+
+        def get_match(self, match_id: str):
+            if match_id == "KR_999002":
+                return match_garen_darius
+            if match_id == "KR_999001":
+                return match_garen_ambessa
+            return None
+
+        def get_match_timeline(self, match_id: str):
+            assert match_id == "KR_999001"  # KR_999002 must NOT fetch timeline
+            return tl_garen_ambessa
+
+    out_jsonl = tmp_path / "out.jsonl"
+    stats = collect_matchup_timelines(
+        _StubClient(),  # type: ignore[arg-type]
+        champion_id=86,
+        opponent_champion_id=799,
+        role="TOP",
+        output_jsonl=out_jsonl,
+        source="api",
+        tiers=("DIAMOND",),
+        min_mastery_points=50_000,
+        mastery_mode="self",
+        recent_play_days=14,
+        max_matches=10,
+        max_seconds=30,
+    )
+    assert stats["players_scanned"] == 2
+    assert stats["mastery_matched_players"] == 1
+    assert stats["checked_matches"] == 2
+    assert stats["self_champ_matches_seen"] == 2
+    assert stats["saved_new"] == 1
+    assert stats["total_in_output"] == 1

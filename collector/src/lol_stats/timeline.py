@@ -695,18 +695,19 @@ def load_matchup_jsonl(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _has_target_matchup(
+def _match_has_self_and_target(
     match_payload: dict[str, Any],
     *,
     champion_id: int,
     opponent_champion_id: int,
     role: str,
-) -> bool:
+) -> tuple[bool, bool]:
+    """Return (has_self_champ_in_role, has_exact_matchup_in_role)."""
     info = match_payload.get("info") or {}
     if int(info.get("queueId") or 0) != RANKED_SOLO_QUEUE_ID:
-        return False
+        return False, False
     if int(info.get("gameDuration") or 0) < MIN_MATCH_DURATION_SECONDS:
-        return False
+        return False, False
     target_role = role.upper()
     participants = info.get("participants") or []
     by_team_role: dict[tuple[int, str], int] = {}
@@ -717,14 +718,30 @@ def _has_target_matchup(
         if p_role and team_id in (100, 200) and cid > 0:
             by_team_role[(team_id, p_role)] = cid
 
+    has_self = False
     for team_id in (100, 200):
         enemy_team = 200 if team_id == 100 else 100
-        if (
-            by_team_role.get((team_id, target_role)) == int(champion_id)
-            and by_team_role.get((enemy_team, target_role)) == int(opponent_champion_id)
-        ):
-            return True
-    return False
+        if by_team_role.get((team_id, target_role)) == int(champion_id):
+            has_self = True
+            if by_team_role.get((enemy_team, target_role)) == int(opponent_champion_id):
+                return True, True
+    return has_self, False
+
+
+def _has_target_matchup(
+    match_payload: dict[str, Any],
+    *,
+    champion_id: int,
+    opponent_champion_id: int,
+    role: str,
+) -> bool:
+    _, has_matchup = _match_has_self_and_target(
+        match_payload,
+        champion_id=champion_id,
+        opponent_champion_id=opponent_champion_id,
+        role=role,
+    )
+    return has_matchup
 
 
 def collect_matchup_timelines(
@@ -737,33 +754,44 @@ def collect_matchup_timelines(
     db_conn: sqlite3.Connection | None = None,
     assets: DDragonAssets | None = None,
     source: str = "both",
+    tiers: tuple[str, ...] = ("DIAMOND", "EMERALD", "MASTER", "GRANDMASTER", "CHALLENGER"),
     max_matches: int = 100,
     max_seconds: int = 600,
     min_mastery_points: int = 25000,
+    mastery_mode: str = "self",
+    recent_play_days: int = 14,
     seed_riot_ids: list[str] | None = None,
     max_players_to_scan: int = 80,
 ) -> dict[str, int]:
     """Collect match-v5 timelines for a specific matchup with resumable JSONL output."""
     deadline = time.monotonic() + max_seconds
     seen_match_ids = _load_existing_match_ids(output_jsonl)
+    existing_saved = len(seen_match_ids)
     saved_new = 0
     checked_matches = 0
+    self_champ_matches_seen = 0
     players_scanned = 0
     mastery_matched_players = 0
     target_role = role.upper()
 
     def _try_fetch_and_save(match_id: str, preloaded_match: dict[str, Any] | None = None) -> bool:
-        nonlocal saved_new, checked_matches
+        nonlocal saved_new, checked_matches, self_champ_matches_seen
         if match_id in seen_match_ids:
             return False
         checked_matches += 1
         match_payload = preloaded_match or client.get_match(match_id)
-        if not match_payload or not _has_target_matchup(
+        if not match_payload:
+            seen_match_ids.add(match_id)
+            return False
+        has_self, has_matchup = _match_has_self_and_target(
             match_payload,
             champion_id=champion_id,
             opponent_champion_id=opponent_champion_id,
             role=target_role,
-        ):
+        )
+        if has_self:
+            self_champ_matches_seen += 1
+        if not has_matchup:
             seen_match_ids.add(match_id)
             return False
 
@@ -820,25 +848,36 @@ def collect_matchup_timelines(
                     seen_puuids.add(puuid)
                     candidate_puuids.append((puuid, True))
 
-        for tier in APEX_TIERS:
-            if len(candidate_puuids) >= max_players_to_scan * 3 or time.monotonic() >= deadline:
+        for tier in tiers:
+            if len(candidate_puuids) >= max_players_to_scan * 2 or time.monotonic() >= deadline:
                 break
-            for entry in client.get_apex_league(tier):
-                puuid = str(entry.get("puuid") or "")
-                if puuid and puuid not in seen_puuids:
-                    seen_puuids.add(puuid)
-                    candidate_puuids.append((puuid, False))
-
-        if len(candidate_puuids) < max_players_to_scan * 2:
-            for tier in DIVISION_TIERS:
-                for div in DIVISIONS[:2]:
-                    if len(candidate_puuids) >= max_players_to_scan * 3 or time.monotonic() >= deadline:
+            tier_upper = tier.strip().upper()
+            if tier_upper in APEX_TIERS:
+                for entry in client.get_apex_league(tier_upper):
+                    puuid = str(entry.get("puuid") or "")
+                    if puuid and puuid not in seen_puuids:
+                        seen_puuids.add(puuid)
+                        candidate_puuids.append((puuid, False))
+                    if len(candidate_puuids) >= max_players_to_scan * 2:
                         break
-                    for entry in client.get_division_entries(tier, div, page=1):
+            else:
+                for div in DIVISIONS:
+                    if len(candidate_puuids) >= max_players_to_scan * 2 or time.monotonic() >= deadline:
+                        break
+                    for entry in client.get_division_entries(tier_upper, div, page=1):
                         puuid = str(entry.get("puuid") or "")
                         if puuid and puuid not in seen_puuids:
                             seen_puuids.add(puuid)
                             candidate_puuids.append((puuid, False))
+                        if len(candidate_puuids) >= max_players_to_scan * 2:
+                            break
+
+        check_cids = (
+            (champion_id,) if mastery_mode == "self" else (champion_id, opponent_champion_id)
+        )
+        recent_cutoff_ms = (
+            int((time.time() - recent_play_days * 86400) * 1000) if recent_play_days > 0 else 0
+        )
 
         for puuid, is_seed in candidate_puuids:
             if (
@@ -851,10 +890,15 @@ def collect_matchup_timelines(
 
             has_mastery = is_seed
             if not is_seed:
-                for cid in (champion_id, opponent_champion_id):
+                for cid in check_cids:
                     mastery = client.get_champion_mastery(puuid, cid)
-                    pts = int((mastery or {}).get("championPoints") or 0)
-                    if pts >= min_mastery_points:
+                    if not mastery:
+                        continue
+                    pts = int(mastery.get("championPoints") or 0)
+                    last_play_ms = int(mastery.get("lastPlayTime") or 0)
+                    if pts >= min_mastery_points and (
+                        recent_cutoff_ms <= 0 or last_play_ms <= 0 or last_play_ms >= recent_cutoff_ms
+                    ):
                         has_mastery = True
                         break
             if not has_mastery:
@@ -871,8 +915,9 @@ def collect_matchup_timelines(
 
     return {
         "saved_new": saved_new,
-        "total_in_output": len(seen_match_ids),
+        "total_in_output": existing_saved + saved_new,
         "checked_matches": checked_matches,
+        "self_champ_matches_seen": self_champ_matches_seen,
         "players_scanned": players_scanned,
         "mastery_matched_players": mastery_matched_players,
     }

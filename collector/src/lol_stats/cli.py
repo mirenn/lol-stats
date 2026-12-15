@@ -84,6 +84,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_cm.add_argument("--max-seconds", type=int, default=600)
     p_cm.add_argument("--min-mastery", type=int, default=25000)
     p_cm.add_argument(
+        "--tiers",
+        default="DIAMOND,EMERALD,MASTER",
+        help="Comma-separated rank tiers to scan in order (default: DIAMOND,EMERALD,MASTER)",
+    )
+    p_cm.add_argument(
+        "--mastery-mode",
+        choices=["self", "both"],
+        default="self",
+        help="Filter candidate players by mastery on self champ only or both champs (default: self)",
+    )
+    p_cm.add_argument(
         "--seed-riot-ids",
         default=None,
         help="Comma-separated Riot IDs (e.g. Name#TAG,Other#JP1) to prioritize",
@@ -259,6 +270,7 @@ def main(argv: list[str] | None = None) -> int:
                 if args.seed_riot_ids
                 else None
             )
+            tiers = tuple(t.strip().upper() for t in args.tiers.split(",") if t.strip())
             limiter = SlidingWindowRateLimiter(settings.rate_limits)
             with RiotClient(
                 settings.riot_api_key,
@@ -275,9 +287,11 @@ def main(argv: list[str] | None = None) -> int:
                     db_conn=conn,
                     assets=assets,
                     source=args.source,
+                    tiers=tiers,
                     max_matches=args.max_matches,
                     max_seconds=args.max_seconds,
                     min_mastery_points=args.min_mastery,
+                    mastery_mode=args.mastery_mode,
                     seed_riot_ids=seed_ids,
                 )
             if args.csv:
