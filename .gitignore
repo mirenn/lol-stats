@@ -3,13 +3,16 @@
 .env.*
 !.env.example
 
-# Python / Collector
+# Python / Collector / Research
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
 collector/.venv/
 collector/data/
+research/.venv/
+research/outputs/
+research/checkpoints/
 *.db
 *.db-wal
 *.db-shm

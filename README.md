@@ -179,6 +179,20 @@ uv run lol-stats export-matchup-demo --champ Garen --opponent Ambessa --matches 
 uv run lol-stats collect-matchup --champ Garen --opponent Ambessa --platform kr --max-matches 100 --max-seconds 600
 ```
 
+### ローカルでの高速トライ＆エラー（`research/`）
+本番用 `collector/.venv` とは独立した環境（`research/.venv`）で、少ないステップ数の検証を数秒〜1分で回せます：
+
+```powershell
+cd research
+uv sync
+
+# ① LightGBM + SHAP 解析（デモまたは収集済み JSONL）
+uv run python run_quick_ml.py --mode demo --matches 600
+
+# ② MaskablePPO 強化学習の軽量試行（各ステージ 5,000 ステップ）
+uv run python run_quick_rl.py --steps-per-stage 5000 --calibration outputs/quick_ml/matchup_calibration.json
+```
+
 ---
 
 ## 免責事項

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lol-stats-research"
+version = "0.1.0"
+description = "Local fast-iteration ML & RL lab for LoL top-lane matchups (mirrors Colab Pro notebooks)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "numpy>=1.26",
+  "pandas>=2.2",
+  "matplotlib>=3.8",
+  "seaborn>=0.13",
+  "scikit-learn>=1.5",
+  "lightgbm>=4.3",
+  "shap>=0.45",
+  "pyarrow>=16.0",
+  "gymnasium>=0.29",
+  "stable-baselines3>=2.3",
+  "sb3-contrib>=2.3",
+  "torch>=2.2",
+  "httpx>=0.27",
+  "python-dotenv>=1.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["toplane_sim"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
