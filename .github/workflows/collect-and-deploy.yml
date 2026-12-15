@@ -120,5 +120,6 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: "web"
           wranglerVersion: "3.114.17"
-          command: pages deploy web/dist --project-name=${{ vars.CF_PAGES_PROJECT || 'lol-stats-jp' }} --branch=main
+          command: pages deploy dist --project-name=${{ vars.CF_PAGES_PROJECT || 'lol-stats-jp' }} --branch=main

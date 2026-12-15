@@ -103,9 +103,24 @@ uv run lol-stats aggregate --output ../web/public/data
 
 ---
 
-## 4. MCP サーバー連携（`lol-stats-mcp`）
+## 4. MCP サーバー連携（リモート `/mcp` & ローカル `lol-stats-mcp`）
 
-Antigravity や Claude Desktop などの MCP 対応 AI クライアントから、公開中の JP1 Emerald+ 統計・ビルド・ボット相性・ドラフトカウンター相談を直接自然言語で呼び出せます（デフォルトで `https://lol-stats-jp.pages.dev/data` の最新統計を 10 分キャッシュ付きで参照し、オフライン時はローカル `web/public/data` へ自動フォールバックします）。
+Antigravity などの MCP 対応 AI クライアントから、公開中の JP1 Emerald+ 統計・ビルド・ボット相性・ドラフトカウンター相談を直接自然言語で呼び出せます。
+
+### 方法 A: Cloudflare リモート MCP（推奨・インストール不要）
+Cloudflare Pages Functions（`web/functions/mcp.ts`・依存ゼロの純粋 TypeScript / V8 実行）により、`https://lol-stats-jp.pages.dev/mcp` へ Streamable HTTP で直接問い合わせできます。
+
+`~/.gemini/config/mcp_config.json` の `"mcpServers"` に URL を1行追加するだけでどの端末からも利用できます：
+
+```json
+{
+  "mcpServers": {
+    "lol-stats-jp": {
+      "url": "https://lol-stats-jp.pages.dev/mcp"
+    }
+  }
+}
+```
 
 ### 提供ツール（5種）
 - `get_patch_overview`: 現在のパッチ一覧・集計試合数・更新日時を取得
@@ -114,13 +129,13 @@ Antigravity や Claude Desktop などの MCP 対応 AI クライアントから�
 - `get_bot_lane_synergies`: `ADC × SUP` のボットレーン相性・シナジー補正を取得
 - `recommend_draft_pick`: 相手チーム・味方チーム構成から、特定ロールのおすすめカウンターピックと相手構成対策を算出
 
-### Antigravity / Claude Desktop への登録例
-`~/.gemini/config/mcp_config.json`（または `claude_desktop_config.json`）の `"mcpServers"` に以下を追加します：
+### 方法 B: ローカル `stdio` MCP（オフライン / ローカル集計テスト用）
+ローカルで集計した直後の `web/public/data` を直接参照したい場合や、`stdio` 専用クライアント向けです：
 
 ```json
 {
   "mcpServers": {
-    "lol-stats-jp": {
+    "lol-stats-jp-local": {
       "command": "uv",
       "args": [
         "--directory",
@@ -133,7 +148,7 @@ Antigravity や Claude Desktop などの MCP 対応 AI クライアントから�
 }
 ```
 
-※ ローカルで集計したばかりの JSON を使いたい場合は `"env": { "LOL_STATS_DATA_DIR": "<PATH_TO_REPO>/lol-stats/web/public/data" }` を追加してください。
+※ ローカル JSON のみを参照する場合は `"env": { "LOL_STATS_DATA_DIR": "<PATH_TO_REPO>/lol-stats/web/public/data" }` を追加してください。
 
 ### 質問例
 - 「今の JP1 でダリウスとヤスオがいる相手に出すべきトップのおすすめピックと対策アイテムは？」

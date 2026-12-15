@@ -56,10 +56,9 @@ LoLalytics が遅く、bot チェック（Cloudflare）で試合前の確認が�
 5. `{patch}/draft_matrix.json`: 対面（`vsLane`）・対敵構成（`vsEnemy`）・味方シナジー（`withAlly`）のドラフト推奨用マトリクス
 6. `{patch}/champions/{championId}.json`: ロール別タブ、平均 KDA、ルーン構成、スペル組み合わせ、ブーツ、2コアビルド、個別完成アイテム、対構成別ビルド（`vsCompBuilds`）、ボットパートナー相性（`synergies`）、対面相性（有利・不利カウンター）
 
-## MCP サーバー連携（`lol-stats-mcp`）
-- `collector/src/lol_stats/mcp_server.py` に `mcp` SDK（`MCPServer` / `stdio` トランスポート）を用いたローカル MCP サーバーを実装。
-- クラウド公開 JSON（`https://lol-stats-jp.pages.dev/data`、10分TTLキャッシュ＋ローカルフォールバック）を参照し、AI アシスタントからパッチ概要・ティア表・ビルド/対構成アイテム・ボット相性・ドラフトカウンター相談を直接呼び出せる。
-- ログはすべて `stderr` のみへ出力し、`stdio` JSON-RPC 通信の安全性を保証。
+## MCP サーバー連携（リモート `/mcp` & ローカル `lol-stats-mcp`）
+- **リモート MCP（推奨・Cloudflare Pages Functions）**: `web/functions/mcp.ts` に依存ライブラリゼロの純粋 TypeScript（V8 直実行）で Streamable HTTP エンドポイント（`https://lol-stats-jp.pages.dev/mcp`）を実装。`context.env.ASSETS.fetch` と 5 分インメモリキャッシュで高速に静的 JSON を参照し、URL 1 行で任意の端末から利用可能。
+- **ローカル MCP（`stdio`）**: `collector/src/lol_stats/mcp_server.py` に `mcp` SDK（`MCPServer` / `stdio`）版を実装し、ローカル集計 JSON 参照や `stdio` 専用クライアントに対応。
 
 ## 注意・規約
 - Riot 公式サイトに見える表示は禁止。フッターに公式免責表記を入れる。
