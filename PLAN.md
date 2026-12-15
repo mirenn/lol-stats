@@ -68,7 +68,7 @@ LoLalytics が遅く、bot チェック（Cloudflare）で試合前の確認が�
     - `collector/src/lol_stats/timeline.py` に対象対面専用のタイムライン解析（Top レーンポリライン射影によるサイド正規化 `s_self`、1分ごとの CS/XP/Gold 差・敵 JG 距離、`SKILL_LEVEL_UP`、プレート/ヴォイドグラブ、`ITEM_UNDO` 補正とデス買い分離による初回自主リコール抽出）および CLI（`lol-stats collect-matchup`, `lol-stats export-matchup-demo`）を実装。
     - `notebooks/01_matchup_timeline_ml.ipynb` で `demo` / `jsonl` / `riot_api` の 3 モードに対応し、LightGBM 5-Fold CV ＋ SHAP で行動ルールと `matchup_calibration.json` を出力。
   - **ステップ 2（LeagueSandbox 設計準拠ヘッドレス環境 & MaskablePPO 強化学習）**:
-    - `research/toplane_sim/`（`champions.py`, `mechanics.py`, `opponents.py`, `env.py`）に 0.5s サブティックの 1v1 トップレーン環境 `TopLaneSimEngine` / `TopLaneMatchupEnv`（ウェーブ管理・ミニオンアグロ・タワーターゲット優先度・ガンク時間帯・リコール/TP・ガレン/アンベッサ固有スキル・48次元対称観測・11行動マスク）を実装（`collector` の本番依存は不変）。
+    - `research/toplane_sim/`（`champions.py`, `mechanics.py`, `opponents.py`, `env.py`）に 0.5s サブティックの純粋 1v1 トップレーン環境 `TopLaneSimEngine` / `TopLaneMatchupEnv`（JG 要素を除外し、ウェーブ管理・ミニオンアグロ・タワーターゲット優先度・リコール/TP・ガレン/アンベッサ固有スキル・48次元対称観測・11行動マスク・Notebook 1 の `matchup_calibration.json` 連携）を実装（`collector` の本番依存は不変）。
     - `notebooks/02_toplane_rl_simulator.ipynb` で Stage 1–3 カリキュラム学習・交互 Self-Play・状態別方策可視化・Sim-to-Real 軌道比較を実装。
 - **デフォルト検証カード**: ガレン (`86`) vs アンベッサ (`799`) on `TOP`（引数変更で他マッチアップへも流用可能）。
 

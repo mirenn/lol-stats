@@ -47,12 +47,6 @@ XP_THRESHOLDS: tuple[int, ...] = (
     7300,  # Lv 11
 )
 
-GANK_WINDOWS: tuple[tuple[float, float], ...] = (
-    (195.0, 255.0),  # ~3:15-4:15 first full clear gank
-    (390.0, 450.0),  # ~6:30-7:30 second clear / grubs
-    (570.0, 630.0),  # ~9:30-10:30 mid-lane phase
-)
-
 OBS_DIM = 48
 NUM_ACTIONS = 11
 
@@ -142,7 +136,6 @@ class ChampionState:
     kills: int = 0
     deaths: int = 0
     solo_kills: int = 0
-    gank_deaths: int = 0
     plates_taken: int = 0
     items: list[int] = field(default_factory=list)
 
@@ -266,7 +259,6 @@ class TopLaneSimEngine:
         blue_build_mode: str = "standard",
         red_build_mode: str = "standard",
         champion_stats_override: dict[str, ChampionBaseStats] | None = None,
-        enable_ganks: bool = True,
         calibration_weights: dict[str, float] | None = None,
         seed: int = 42,
     ) -> None:
@@ -290,7 +282,6 @@ class TopLaneSimEngine:
         ) if red_champ == "Ambessa" else GAREN_BUILD_PATHS.get(
             red_build_mode, GAREN_BUILD_PATHS["standard"]
         )
-        self.enable_ganks = enable_ganks
         self.calibration_weights = calibration_weights or {}
         self.base_seed = seed
         self.rng = random.Random(seed)
@@ -305,7 +296,6 @@ class TopLaneSimEngine:
         self.champs: list[ChampionState] = []
         self.minute_snapshots: list[dict[str, Any]] = []
         self._last_snapshot_minute: int = 0
-        self._gank_cooldown: float = 0.0
 
         self.reset(seed=seed)
 
@@ -374,7 +364,6 @@ class TopLaneSimEngine:
         ]
         self.minute_snapshots = []
         self._last_snapshot_minute = 0
-        self._gank_cooldown = 0.0
         self._record_minute_snapshot(minute=1)
         self._last_snapshot_minute = 1
         return self.get_observation(0)
@@ -562,7 +551,7 @@ class TopLaneSimEngine:
                     m.aggro_timer = 2.5
 
         if target.hp <= 0.0:
-            self._handle_champ_death(target, killer_side=attacker_side, is_gank=False)
+            self._handle_champ_death(target, killer_side=attacker_side)
         return dmg
 
     def _handle_champ_death(
@@ -570,7 +559,6 @@ class TopLaneSimEngine:
         victim: ChampionState,
         *,
         killer_side: int | None,
-        is_gank: bool,
     ) -> None:
         if victim.is_dead:
             return
@@ -580,16 +568,13 @@ class TopLaneSimEngine:
         victim.tp_channel = 0.0
         victim.e_spin_rem = 0.0
         victim.deaths += 1
-        if is_gank:
-            victim.gank_deaths += 1
         victim.respawn_timer = 10.0 + 2.0 * victim.level
         victim.pos = BLUE_FOUNTAIN_POS if victim.side == 0 else RED_FOUNTAIN_POS
 
         if killer_side is not None:
             killer = self.champs[killer_side]
             killer.kills += 1
-            if not is_gank:
-                killer.solo_kills += 1
+            killer.solo_kills += 1
             killer.current_gold += 300.0
             killer.total_gold += 300.0
             self._grant_xp(killer, 140 + 40 * victim.level)
@@ -1147,37 +1132,6 @@ class TopLaneSimEngine:
             hp_regen_sec += c.max_hp * (0.015 + 0.0015 * c.level)
         c.hp = min(c.max_hp, c.hp + hp_regen_sec * heal_mult * dt)
 
-    def _is_gank_window_active(self) -> bool:
-        return any(lo <= self.t <= hi for lo, hi in GANK_WINDOWS)
-
-    def _apply_gank_pressure(self, action_blue: int, action_red: int, dt: float) -> None:
-        if not self.enable_ganks or not self._is_gank_window_active():
-            return
-        self._gank_cooldown = max(0.0, self._gank_cooldown - dt)
-        if self._gank_cooldown > 0.0:
-            return
-        actions = (action_blue, action_red)
-        for c in self.champs:
-            if c.is_dead:
-                continue
-            s_pos = self._s_self(c.pos, c.side)
-            if s_pos > 0.61 and actions[c.side] != Action.RETREAT:
-                # Overextended during jungler clear window
-                gank_prob = min(0.35, 0.08 + (s_pos - 0.61) * 1.1)
-                if self.rng.random() < gank_prob * dt:
-                    self._gank_cooldown = 35.0
-                    if c.flash_cd <= 0.0 and c.hp > c.max_hp * 0.35:
-                        c.flash_cd = 300.0
-                        c.pos -= self._dir_forward(c.side) * 0.08
-                        self._deal_damage_to_champ(None, c, c.max_hp * 0.22, damage_type="physical")
-                    else:
-                        dmg = c.max_hp * 0.52
-                        if dmg >= c.hp:
-                            self._handle_champ_death(c, killer_side=1 - c.side, is_gank=True)
-                        else:
-                            self._deal_damage_to_champ(None, c, dmg, damage_type="physical")
-                    break
-
     def _record_minute_snapshot(self, minute: int) -> None:
         b, r = self.champs[0], self.champs[1]
         self.minute_snapshots.append(
@@ -1248,7 +1202,6 @@ class TopLaneSimEngine:
             self._step_minions_and_turrets(sub_dt)
             self._step_champ_timers_and_dots(self.champs[0], self.champs[1], sub_dt)
             self._step_champ_timers_and_dots(self.champs[1], self.champs[0], sub_dt)
-            self._apply_gank_pressure(int(action_blue), int(action_red), sub_dt)
             self.t += sub_dt
 
         curr_minute = int(round(self.t / 60.0))
@@ -1425,7 +1378,12 @@ class TopLaneSimEngine:
             _clip(own_turret.hp / own_turret.max_hp, 0.0, 1.0),
             _clip((c.total_gold - opp.total_gold) / 2000.0, -2.0, 2.0),
             _clip((c.xp - opp.xp) / 1500.0, -2.0, 2.0),
-            1.0 if self._is_gank_window_active() else 0.0,
+            1.0
+            if (
+                (c.champion_key == "Garen" and c.passive_ooc_timer >= 8.0)
+                or (c.champion_key == "Ambessa" and c.ambessa_empowered_aa)
+            )
+            else 0.0,
             1.0 if c.champion_key == "Garen" else 0.0,
         ]
         assert len(obs) == OBS_DIM
@@ -1448,8 +1406,8 @@ class TopLaneSimEngine:
             "opponent_champion_id": opp.stats.champion_id,
             "role": "TOP",
             "solo_kills_14": c.solo_kills,
-            "solo_deaths_14": max(0, c.deaths - c.gank_deaths),
-            "gank_deaths_14": c.gank_deaths,
+            "solo_deaths_14": c.deaths,
+            "gank_deaths_14": 0,
             "plates_taken_14": c.plates_taken,
             "plates_lost_14": opp.plates_taken,
             "first_recall_sec": first_recall["t"] if first_recall else None,

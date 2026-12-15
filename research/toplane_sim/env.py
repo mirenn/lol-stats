@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - tested in environments without gymnasi
     np = None  # type: ignore[assignment]
     HAS_GYMNASIUM = False
 
-from .champions import ChampionBaseStats
+from .champions import CHAMPION_KITS, ChampionBaseStats
 from .mechanics import NUM_ACTIONS, OBS_DIM, TopLaneSimEngine
 from .opponents import ScriptedPolicy
 
@@ -36,13 +36,12 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         opponent_policy: Callable[[list[float], list[bool], TopLaneSimEngine, int], int] | None = None,
         blue_skill_order: tuple[str, ...] | None = None,
         red_skill_order: tuple[str, ...] | None = None,
-        blue_starting_item: int = 1054,
+        blue_starting_item: int | None = None,
         red_starting_item: int = 1055,
         blue_build_mode: str = "standard",
         red_build_mode: str = "standard",
         champion_stats_override: dict[str, ChampionBaseStats] | None = None,
-        enable_ganks: bool = True,
-        calibration_weights: dict[str, float] | None = None,
+        calibration_weights: dict[str, Any] | None = None,
         seed: int = 42,
     ) -> None:
         if HAS_GYMNASIUM:
@@ -55,6 +54,21 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
             )
             self.action_space = spaces.Discrete(NUM_ACTIONS)
 
+        cal = calibration_weights or {}
+        if blue_starting_item is None:
+            blue_starting_item = int(cal.get("recommended_starting_item") or 1054)
+        if blue_skill_order is None and blue_champ == "Garen":
+            rec_max = str(cal.get("recommended_first_max") or "E").upper()
+            if rec_max == "Q":
+                blue_skill_order = ("Q", "E", "W", "Q", "Q", "R", "Q", "E", "Q", "E", "R")
+            else:
+                blue_skill_order = CHAMPION_KITS["Garen"].default_skill_order
+
+        opp_recall_gold = None
+        if "median_win_first_recall_sec" in cal:
+            recall_sec = float(cal["median_win_first_recall_sec"])
+            opp_recall_gold = max(700.0, min(1350.0, 500.0 + (recall_sec - 180.0) * 3.0))
+
         self.agent_side = int(agent_side)
         self.opp_side = 1 - self.agent_side
         self.opponent_profile = opponent_profile
@@ -62,6 +76,7 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         self.opponent_policy = opponent_policy or ScriptedPolicy(
             champion_key=opp_champ,
             profile=opponent_profile,
+            recall_gold_threshold=opp_recall_gold,
             seed=seed,
         )
 
@@ -75,8 +90,7 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
             blue_build_mode=blue_build_mode,
             red_build_mode=red_build_mode,
             champion_stats_override=champion_stats_override,
-            enable_ganks=enable_ganks,
-            calibration_weights=calibration_weights,
+            calibration_weights=cal,
             seed=seed,
         )
         self._episode_count = 0

@@ -16,10 +16,12 @@ class ScriptedPolicy:
         self,
         champion_key: str = "Ambessa",
         profile: str = "standard",
+        recall_gold_threshold: float | None = None,
         seed: int = 0,
     ) -> None:
         self.champion_key = champion_key
         self.profile = profile
+        self.recall_gold_threshold = recall_gold_threshold
         self.rng = random.Random(seed)
 
     def __call__(
@@ -52,7 +54,6 @@ class ScriptedPolicy:
         ally_minions = obs[36] * 10.0
         enemy_minions = obs[37] * 10.0
         low_hp_minions = obs[39] * 6.0
-        gank_window = obs[46] > 0.5
 
         def _valid(act: Action) -> int:
             if mask is None or mask[int(act)]:
@@ -87,14 +88,14 @@ class ScriptedPolicy:
             return _valid(Action.RETREAT)
 
         # Recall with good gold on cleared/pushed wave
-        recall_gold_thresh = 1050.0 if self.profile == "passive_farmer" else 900.0
+        recall_gold_thresh = (
+            self.recall_gold_threshold
+            if self.recall_gold_threshold is not None
+            else (1050.0 if self.profile == "passive_farmer" else 900.0)
+        )
         if self_gold >= recall_gold_thresh and (enemy_minions <= 1.0 or opp_dead) and dist_opp > 0.10:
             if self_pos < 0.40 or opp_dead:
                 return _valid(Action.RECALL)
-
-        # Avoid gank death when overextended during gank window
-        if gank_window and self_pos > 0.60 and self.profile != "aggressive":
-            return _valid(Action.RETREAT)
 
         # Passive farmer avoids risky trades
         if self.profile == "passive_farmer":
@@ -196,7 +197,7 @@ def evaluate_policy(
         "mean_cs_diff_14": _avg("cs_diff_14"),
         "mean_solo_kills_14": _avg("solo_kills_14"),
         "mean_deaths_14": round(
-            sum((r.get("solo_deaths_14", 0) + r.get("gank_deaths_14", 0)) for r in records) / len(records),
+            sum(r.get("solo_deaths_14", 0) for r in records) / len(records),
             2,
         ),
         "mean_plates_taken_14": _avg("plates_taken_14"),

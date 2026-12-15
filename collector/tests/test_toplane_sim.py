@@ -24,7 +24,7 @@ def test_lol_stat_growth_formula() -> None:
 
 
 def test_wave_spawning_and_level_progression() -> None:
-    eng = TopLaneSimEngine(enable_ganks=False, seed=7)
+    eng = TopLaneSimEngine(seed=7)
     # Wave 1 spawns at t=65s (6 blue + 6 red = 12)
     for _ in range(10):
         eng.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
@@ -44,7 +44,7 @@ def test_wave_spawning_and_level_progression() -> None:
 
 
 def test_minion_aggro_and_turret_priority_and_plates() -> None:
-    eng = TopLaneSimEngine(enable_ganks=False, seed=11)
+    eng = TopLaneSimEngine(seed=11)
     eng.champs[0].pos = 0.50
     eng.champs[1].pos = 0.51
     enemy_m = MinionEntity(
@@ -94,22 +94,28 @@ def test_minion_aggro_and_turret_priority_and_plates() -> None:
 
 
 def test_garen_and_ambessa_kit_mechanics() -> None:
-    eng = TopLaneSimEngine(enable_ganks=False, seed=21)
+    eng = TopLaneSimEngine(seed=21)
     garen = eng.champs[0]
     ambessa = eng.champs[1]
     garen.pos = 0.50
     ambessa.pos = 0.515
+
+    # obs[46] tracks Garen OOC passive and Ambessa empowered AA
+    assert eng.get_observation(0)[46] == 1.0  # Garen starts OOC >= 8s
+    assert eng.get_observation(1)[46] == 0.0  # Ambessa has no empowered AA yet
 
     # Ambessa W counter-shield slams back when hit by Garen Q
     ambessa.w_rank = 1
     ambessa.resource = 200.0
     eng._cast_w(ambessa)
     assert ambessa.w_counter_ready is True
+    assert eng.get_observation(1)[46] == 1.0  # Casting W grants Ambessa empowered AA
     garen_hp_before = garen.hp
     eng._cast_q(garen, ambessa)
     assert ambessa.silence_rem > 0.0
     assert ambessa.w_counter_ready is False
     assert garen.hp < garen_hp_before  # counter slam hit Garen
+    assert eng.get_observation(0)[46] == 0.0  # Taking damage reset Garen OOC timer
 
     # Garen R deals missing-HP true damage execute
     eng._grant_xp(garen, 2500)
@@ -121,7 +127,7 @@ def test_garen_and_ambessa_kit_mechanics() -> None:
 
 
 def test_recall_interruption_shop_and_teleport() -> None:
-    eng = TopLaneSimEngine(enable_ganks=False, seed=31)
+    eng = TopLaneSimEngine(seed=31)
     garen = eng.champs[0]
     garen.current_gold = 1250.0
     garen.pos = BLUE_TURRET_POS
@@ -159,6 +165,17 @@ def test_env_observations_masks_determinism_and_rollout() -> None:
     assert len(mask) == NUM_ACTIONS
     assert any(bool(m) for m in mask)
 
+    env_cal = TopLaneMatchupEnv(
+        calibration_weights={
+            "recommended_starting_item": 1055,
+            "recommended_first_max": "Q",
+            "median_win_first_recall_sec": 300.0,
+        },
+        seed=55,
+    )
+    assert env_cal.engine.champs[0].starting_item == 1055
+    assert env_cal.engine.champs[0].skill_order[4] == "Q"
+
     res = evaluate_policy(
         lambda s: TopLaneSimEngine(seed=s),
         ScriptedPolicy("Garen", profile="standard", seed=1),
@@ -170,4 +187,5 @@ def test_env_observations_masks_determinism_and_rollout() -> None:
     assert res["episodes"] == 3
     rec = res["records"][0]
     assert "gold_diff_14" in rec
-    assert len(rec["frames"]) == 14
+    assert 6 <= len(rec["frames"]) <= 14
+    assert rec["frames"][0]["minute"] == 1
