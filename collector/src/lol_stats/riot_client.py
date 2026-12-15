@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -10,6 +11,29 @@ from .config import RANKED_SOLO_QUEUE, RANKED_SOLO_QUEUE_ID
 from .rate_limiter import SlidingWindowRateLimiter
 
 logger = logging.getLogger(__name__)
+
+PLATFORM_TO_REGIONAL: dict[str, str] = {
+    "jp1": "asia",
+    "kr": "asia",
+    "na1": "americas",
+    "br1": "americas",
+    "la1": "americas",
+    "la2": "americas",
+    "euw1": "europe",
+    "eun1": "europe",
+    "tr1": "europe",
+    "ru": "europe",
+    "me1": "europe",
+    "oc1": "sea",
+    "sg2": "sea",
+    "tw2": "sea",
+    "vn2": "sea",
+}
+
+
+def platform_to_regional(platform_region: str) -> str:
+    """Map a Riot platform region (e.g. 'jp1', 'kr') to its regional routing host."""
+    return PLATFORM_TO_REGIONAL.get(platform_region.strip().lower(), "asia")
 
 
 class RiotAPIError(RuntimeError):
@@ -130,4 +154,24 @@ class RiotClient:
     def get_match(self, match_id: str) -> dict[str, Any] | None:
         """Fetch full match detail JSON (no timeline)."""
         url = f"{self._regional_base}/lol/match/v5/matches/{match_id}"
+        return self._get_json(url)
+
+    def get_match_timeline(self, match_id: str) -> dict[str, Any] | None:
+        """Fetch match-v5 timeline JSON (1-minute frames + events)."""
+        url = f"{self._regional_base}/lol/match/v5/matches/{match_id}/timeline"
+        return self._get_json(url)
+
+    def get_champion_mastery(self, puuid: str, champion_id: int) -> dict[str, Any] | None:
+        """Fetch champion-mastery-v4 entry for a player and champion."""
+        url = (
+            f"{self._platform_base}/lol/champion-mastery/v4/"
+            f"champion-masteries/by-puuid/{puuid}/by-champion/{int(champion_id)}"
+        )
+        return self._get_json(url)
+
+    def get_account_by_riot_id(self, game_name: str, tag_line: str) -> dict[str, Any] | None:
+        """Resolve a Riot ID (gameName#tagLine) to an account DTO with puuid."""
+        encoded_name = quote(game_name.strip(), safe="")
+        encoded_tag = quote(tag_line.strip(), safe="")
+        url = f"{self._regional_base}/riot/account/v1/accounts/by-riot-id/{encoded_name}/{encoded_tag}"
         return self._get_json(url)

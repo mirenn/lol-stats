@@ -1,0 +1,281 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+def lol_stat_at_level(base: float, growth: float, level: int) -> float:
+    """Official LoL non-linear per-level stat growth formula."""
+    lvl = max(1, min(18, int(level)))
+    return base + growth * (lvl - 1) * (0.7025 + 0.0175 * (lvl - 1))
+
+
+@dataclass(frozen=True, slots=True)
+class ChampionBaseStats:
+    champion_id: int
+    key: str
+    hp: float
+    hp_per_level: float
+    hp_regen_5: float
+    hp_regen_per_level: float
+    ad: float
+    ad_per_level: float
+    attack_speed: float
+    attack_speed_per_level: float  # percentage per level, e.g. 3.65
+    armor: float
+    armor_per_level: float
+    mr: float
+    mr_per_level: float
+    move_speed: float
+    attack_range: float
+    resource_type: str = "None"  # "None" | "Energy" | "Mana"
+    max_resource: float = 0.0
+    resource_regen_per_sec: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class ItemSpec:
+    item_id: int
+    name: str
+    cost: int
+    ad: float = 0.0
+    hp: float = 0.0
+    armor: float = 0.0
+    mr: float = 0.0
+    attack_speed_pct: float = 0.0
+    ability_haste: float = 0.0
+    move_speed: float = 0.0
+    lifesteal: float = 0.0
+    aa_reduction_pct: float = 0.0
+    thorns_damage: float = 0.0
+    grievous_wounds: bool = False
+    is_starter: bool = False
+    replaces: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ChampionKit:
+    key: str
+    # Q
+    q_cd: tuple[float, ...]
+    q_cost: float
+    # W
+    w_cd: tuple[float, ...]
+    w_cost: float
+    # E
+    e_cd: tuple[float, ...]
+    e_cost: float
+    # R
+    r_cd: tuple[float, ...]
+    r_cost: float
+    default_skill_order: tuple[str, ...]
+
+
+DEFAULT_CHAMPION_STATS: dict[str, ChampionBaseStats] = {
+    "Garen": ChampionBaseStats(
+        champion_id=86,
+        key="Garen",
+        hp=690.0,
+        hp_per_level=98.0,
+        hp_regen_5=8.0,
+        hp_regen_per_level=0.5,
+        ad=69.0,
+        ad_per_level=4.5,
+        attack_speed=0.625,
+        attack_speed_per_level=3.65,
+        armor=38.0,
+        armor_per_level=4.2,
+        mr=32.0,
+        mr_per_level=1.55,
+        move_speed=340.0,
+        attack_range=175.0,
+        resource_type="None",
+        max_resource=0.0,
+        resource_regen_per_sec=0.0,
+    ),
+    "Ambessa": ChampionBaseStats(
+        champion_id=799,
+        key="Ambessa",
+        hp=630.0,
+        hp_per_level=110.0,
+        hp_regen_5=7.5,
+        hp_regen_per_level=0.75,
+        ad=63.0,
+        ad_per_level=3.0,
+        attack_speed=0.625,
+        attack_speed_per_level=2.5,
+        armor=35.0,
+        armor_per_level=4.9,
+        mr=32.0,
+        mr_per_level=2.05,
+        move_speed=335.0,
+        attack_range=125.0,
+        resource_type="Energy",
+        max_resource=200.0,
+        resource_regen_per_sec=12.0,
+    ),
+}
+
+CHAMPION_KITS: dict[str, ChampionKit] = {
+    "Garen": ChampionKit(
+        key="Garen",
+        q_cd=(8.0, 8.0, 8.0, 8.0, 8.0),
+        q_cost=0.0,
+        w_cd=(23.0, 21.0, 19.0, 17.0, 15.0),
+        w_cost=0.0,
+        e_cd=(9.0, 9.0, 9.0, 9.0, 9.0),
+        e_cost=0.0,
+        r_cd=(120.0, 100.0, 80.0),
+        r_cost=0.0,
+        default_skill_order=("Q", "E", "W", "E", "E", "R", "E", "Q", "E", "Q", "R"),
+    ),
+    "Ambessa": ChampionKit(
+        key="Ambessa",
+        q_cd=(14.0, 13.0, 12.0, 11.0, 10.0),
+        q_cost=70.0,
+        w_cd=(18.0, 17.0, 16.0, 15.0, 14.0),
+        w_cost=70.0,
+        e_cd=(13.0, 12.0, 11.0, 10.0, 9.0),
+        e_cost=70.0,
+        r_cd=(130.0, 115.0, 100.0),
+        r_cost=0.0,
+        default_skill_order=("Q", "W", "E", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
+    ),
+}
+
+ITEMS: dict[int, ItemSpec] = {
+    1054: ItemSpec(1054, "Doran's Shield", cost=450, hp=110.0, is_starter=True),
+    1055: ItemSpec(1055, "Doran's Blade", cost=450, ad=10.0, hp=80.0, lifesteal=0.03, is_starter=True),
+    1001: ItemSpec(1001, "Boots", cost=300, move_speed=25.0),
+    1036: ItemSpec(1036, "Long Sword", cost=350, ad=10.0),
+    1028: ItemSpec(1028, "Ruby Crystal", cost=400, hp=150.0),
+    1029: ItemSpec(1029, "Cloth Armor", cost=300, armor=15.0),
+    3047: ItemSpec(
+        3047,
+        "Plated Steelcaps",
+        cost=1200,
+        armor=25.0,
+        move_speed=45.0,
+        aa_reduction_pct=0.10,
+        replaces=(1001, 1029),
+    ),
+    3076: ItemSpec(
+        3076,
+        "Bramble Vest",
+        cost=800,
+        armor=30.0,
+        thorns_damage=12.0,
+        grievous_wounds=True,
+        replaces=(1029,),
+    ),
+    3044: ItemSpec(
+        3044,
+        "Phage",
+        cost=1100,
+        ad=15.0,
+        hp=200.0,
+        move_speed=12.0,
+        replaces=(1036, 1028),
+    ),
+    3133: ItemSpec(
+        3133,
+        "Caulfield's Warhammer",
+        cost=1050,
+        ad=20.0,
+        ability_haste=10.0,
+        replaces=(1036,),
+    ),
+    6631: ItemSpec(
+        6631,
+        "Stridebreaker",
+        cost=3300,
+        ad=40.0,
+        hp=450.0,
+        attack_speed_pct=25.0,
+        move_speed=20.0,
+        replaces=(3044, 1036, 1028),
+    ),
+    6692: ItemSpec(
+        6692,
+        "Eclipse",
+        cost=2900,
+        ad=60.0,
+        ability_haste=15.0,
+        replaces=(3133, 1036),
+    ),
+    3071: ItemSpec(
+        3071,
+        "Black Cleaver",
+        cost=3000,
+        ad=40.0,
+        hp=400.0,
+        ability_haste=20.0,
+        replaces=(3044, 3133, 1036, 1028),
+    ),
+}
+
+GAREN_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (1001, 1029, 3047, 3076, 3044, 6631),
+    "defensive": (1029, 3076, 1001, 3047, 1028, 3044, 6631),
+    "aggressive": (1001, 1036, 3044, 3047, 6631, 3071),
+}
+
+AMBESSA_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (1036, 3133, 1001, 6692, 3047, 3071),
+    "aggressive": (1036, 3133, 6692, 1001, 3044, 3071),
+}
+
+
+def fetch_ddragon_champion_stats(
+    champ_key: str,
+    version: str | None = None,
+    timeout: float = 10.0,
+) -> ChampionBaseStats:
+    """Fetch live Data Dragon base stats for a champion, falling back to DEFAULT_CHAMPION_STATS."""
+    fallback = DEFAULT_CHAMPION_STATS.get(champ_key)
+    try:
+        import httpx
+    except ImportError:
+        if fallback is not None:
+            return fallback
+        raise
+
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            if version is None:
+                v_resp = client.get("https://ddragon.leagueoflegends.com/api/versions.json")
+                v_resp.raise_for_status()
+                version = str(v_resp.json()[0])
+            c_resp = client.get(
+                f"https://ddragon.leagueoflegends.com/cdn/{version}/data/en_US/champion/{champ_key}.json"
+            )
+            c_resp.raise_for_status()
+            payload: dict[str, Any] = c_resp.json()["data"][champ_key]
+            stats = payload["stats"]
+            partype = str(payload.get("partype", "None"))
+            base_energy = float(stats.get("mp", 0.0)) if partype == "Energy" else 0.0
+            return ChampionBaseStats(
+                champion_id=int(payload["key"]),
+                key=champ_key,
+                hp=float(stats["hp"]),
+                hp_per_level=float(stats["hpperlevel"]),
+                hp_regen_5=float(stats["hpregen"]),
+                hp_regen_per_level=float(stats["hpregenperlevel"]),
+                ad=float(stats["attackdamage"]),
+                ad_per_level=float(stats["attackdamageperlevel"]),
+                attack_speed=float(stats["attackspeed"]),
+                attack_speed_per_level=float(stats["attackspeedperlevel"]),
+                armor=float(stats["armor"]),
+                armor_per_level=float(stats["armorperlevel"]),
+                mr=float(stats["spellblock"]),
+                mr_per_level=float(stats["spellblockperlevel"]),
+                move_speed=float(stats["movespeed"]),
+                attack_range=float(stats["attackrange"]),
+                resource_type=partype,
+                max_resource=base_energy,
+                resource_regen_per_sec=12.0 if partype == "Energy" else 0.0,
+            )
+    except Exception:
+        if fallback is not None:
+            return fallback
+        raise

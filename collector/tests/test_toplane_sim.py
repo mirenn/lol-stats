@@ -1,0 +1,173 @@
+from __future__ import annotations
+
+import math
+
+from toplane_sim import (
+    NUM_ACTIONS,
+    OBS_DIM,
+    Action,
+    ScriptedPolicy,
+    TopLaneMatchupEnv,
+    TopLaneSimEngine,
+    evaluate_policy,
+    lol_stat_at_level,
+)
+from toplane_sim.mechanics import BLUE_TURRET_POS, RED_TURRET_POS, MinionEntity
+
+
+def test_lol_stat_growth_formula() -> None:
+    assert lol_stat_at_level(690.0, 98.0, 1) == 690.0
+    lv6 = lol_stat_at_level(690.0, 98.0, 6)
+    lv18 = lol_stat_at_level(690.0, 98.0, 18)
+    assert 1050.0 < lv6 < 1150.0
+    assert math.isclose(lv18, 690.0 + 98.0 * 17.0, rel_tol=1e-6)
+
+
+def test_wave_spawning_and_level_progression() -> None:
+    eng = TopLaneSimEngine(enable_ganks=False, seed=7)
+    # Wave 1 spawns at t=65s (6 blue + 6 red = 12)
+    for _ in range(10):
+        eng.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+    assert len(eng.minions) == 12
+    assert eng.wave_index == 1
+
+    # Advance past wave 3 (t=125s -> cannon wave)
+    while eng.wave_index < 3:
+        eng.step(Action.LAST_HIT, Action.LAST_HIT)
+    assert any(m.kind == "cannon" for m in eng.minions)
+
+    # Run full episode and check XP/level growth reaches >= Lv6
+    while eng.t < 500.0:
+        eng.step(Action.LAST_HIT, Action.LAST_HIT)
+    assert eng.champs[0].level >= 6
+    assert eng.champs[0].r_rank >= 1
+
+
+def test_minion_aggro_and_turret_priority_and_plates() -> None:
+    eng = TopLaneSimEngine(enable_ganks=False, seed=11)
+    eng.champs[0].pos = 0.50
+    eng.champs[1].pos = 0.51
+    enemy_m = MinionEntity(
+        uid=999,
+        side=1,
+        kind="melee",
+        pos=0.52,
+        hp=400.0,
+        max_hp=400.0,
+        ad=12.0,
+        attack_range=0.02,
+        gold_value=21,
+        xp_value=60,
+    )
+    eng.minions.append(enemy_m)
+    eng._deal_damage_to_champ(0, eng.champs[1], 50.0)
+    assert enemy_m.aggro_target == "champ"
+    assert enemy_m.aggro_timer > 0.0
+
+    # Turret priority: champion attacking enemy champion under enemy turret takes turret fire even with allied minions present
+    eng.champs[0].pos = RED_TURRET_POS - 0.02
+    eng.champs[1].pos = RED_TURRET_POS - 0.01
+    ally_cannon = MinionEntity(
+        uid=1000,
+        side=0,
+        kind="cannon",
+        pos=RED_TURRET_POS - 0.02,
+        hp=900.0,
+        max_hp=900.0,
+        ad=40.0,
+        attack_range=0.03,
+        gold_value=60,
+        xp_value=93,
+    )
+    eng.minions = [ally_cannon]
+    hp_before = eng.champs[0].hp
+    eng._deal_damage_to_champ(0, eng.champs[1], 40.0)
+    eng._step_minions_and_turrets(0.5)
+    assert eng.champs[0].hp < hp_before
+
+    # Turret plate gold check (125g per 1000 HP)
+    gold_before = eng.champs[0].total_gold
+    eng._damage_turret(eng.turrets[1], 1050.0, eng.champs[0])
+    assert eng.turrets[1].plates_remaining == 4
+    assert eng.champs[0].plates_taken == 1
+    assert eng.champs[0].total_gold == gold_before + 125.0
+
+
+def test_garen_and_ambessa_kit_mechanics() -> None:
+    eng = TopLaneSimEngine(enable_ganks=False, seed=21)
+    garen = eng.champs[0]
+    ambessa = eng.champs[1]
+    garen.pos = 0.50
+    ambessa.pos = 0.515
+
+    # Ambessa W counter-shield slams back when hit by Garen Q
+    ambessa.w_rank = 1
+    ambessa.resource = 200.0
+    eng._cast_w(ambessa)
+    assert ambessa.w_counter_ready is True
+    garen_hp_before = garen.hp
+    eng._cast_q(garen, ambessa)
+    assert ambessa.silence_rem > 0.0
+    assert ambessa.w_counter_ready is False
+    assert garen.hp < garen_hp_before  # counter slam hit Garen
+
+    # Garen R deals missing-HP true damage execute
+    eng._grant_xp(garen, 2500)
+    assert garen.r_rank >= 1
+    ambessa.hp = 180.0
+    eng._cast_r(garen, ambessa)
+    assert ambessa.is_dead
+    assert garen.kills == 1
+
+
+def test_recall_interruption_shop_and_teleport() -> None:
+    eng = TopLaneSimEngine(enable_ganks=False, seed=31)
+    garen = eng.champs[0]
+    garen.current_gold = 1250.0
+    garen.pos = BLUE_TURRET_POS
+
+    # Start recall, then interrupt via damage
+    eng.step(Action.RECALL, Action.HOLD_SPACE)
+    assert garen.recall_channel > 0.0
+    eng._deal_damage_to_champ(1, garen, 30.0)
+    assert garen.recall_channel == 0.0
+
+    # Complete uninterrupted 8s recall -> heals & buys Plated Steelcaps or Boots+Armor
+    for _ in range(9):
+        eng.step(Action.RECALL, Action.HOLD_SPACE)
+    assert garen.at_fountain()
+    assert len(garen.recalls) == 1
+    assert garen.item_gold_spent > 450
+
+    # Teleport back to own outer turret (4s channel)
+    for _ in range(5):
+        eng.step(Action.TELEPORT_LANE, Action.HOLD_SPACE)
+    assert abs(garen.pos - BLUE_TURRET_POS) < 0.05
+
+
+def test_env_observations_masks_determinism_and_rollout() -> None:
+    env1 = TopLaneMatchupEnv(seed=55)
+    env2 = TopLaneMatchupEnv(seed=55)
+    obs1, _ = env1.reset(seed=55)
+    obs2, _ = env2.reset(seed=55)
+
+    assert len(obs1) == OBS_DIM
+    assert all(math.isfinite(float(x)) for x in obs1)
+    assert list(obs1) == list(obs2)
+
+    mask = env1.action_masks()
+    assert len(mask) == NUM_ACTIONS
+    assert any(bool(m) for m in mask)
+
+    res = evaluate_policy(
+        lambda s: TopLaneSimEngine(seed=s),
+        ScriptedPolicy("Garen", profile="standard", seed=1),
+        ScriptedPolicy("Ambessa", profile="standard", seed=2),
+        n_episodes=3,
+        agent_side=0,
+        base_seed=100,
+    )
+    assert res["episodes"] == 3
+    rec = res["records"][0]
+    assert "gold_diff_14" in rec
+    assert len(rec["frames"]) == 14

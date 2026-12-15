@@ -1,0 +1,14 @@
+# Colab Pro / Local ML & RL dependencies (kept separate from lightweight collector/)
+numpy>=1.26
+pandas>=2.2
+matplotlib>=3.8
+seaborn>=0.13
+scikit-learn>=1.5
+lightgbm>=4.3
+shap>=0.45
+pyarrow>=16.0
+gymnasium>=0.29
+stable-baselines3>=2.3
+sb3-contrib>=2.3
+torch>=2.2
+httpx>=0.27

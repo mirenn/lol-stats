@@ -60,16 +60,17 @@ LoLalytics が遅く、bot チェック（Cloudflare）で試合前の確認が�
 - **リモート MCP（推奨・Cloudflare Pages Functions）**: `web/functions/mcp.ts` に依存ライブラリゼロの純粋 TypeScript（V8 直実行）で Streamable HTTP エンドポイント（`https://lol-stats-jp.pages.dev/mcp`）を実装。`context.env.ASSETS.fetch` と 5 分インメモリキャッシュで高速に静的 JSON を参照し、URL 1 行で任意の端末から利用可能。
 - **ローカル MCP（`stdio`）**: `collector/src/lol_stats/mcp_server.py` に `mcp` SDK（`MCPServer` / `stdio`）版を実装し、ローカル集計 JSON 参照や `stdio` 専用クライアントに対応。
 
-## 次フェーズ（第3弾）：Google Colab Pro 特定トップマッチアップ解析（引き継ぎメモ）
+## 次フェーズ（第3弾）：Google Colab Pro 特定トップマッチアップ解析（実装済み）
 - **完了済み基盤（第1弾・第2弾）**: 本番サイト（`https://lol-stats-jp.pages.dev/`）、リモート Streamable HTTP MCP（`https://lol-stats-jp.pages.dev/mcp`）、ローカル `stdio` MCP（`lol-stats-mcp`）、ボットデュオ相性・フルドラフト推奨・対構成別ビルド集計、GitHub Actions + Cloudflare R2 自動収集パイプライン。
-- **目的**: 特定のトップレーン対面（例: 自分のメインチャンプ vs 苦手・主要対面）に絞り、「どの時間帯・ウェーブ状況・レベル帯でどの行動（スキル上げ順、押し引き位置、初回リコール時期・購入品、オールイン/トレード判断）をとると勝率が上がるか」を明らかにする。
-- **ステップ 1（最優先・実戦タイムライン機械学習）**:
-  - 既存の `collector/`（レート制限・Data Dragon・SQLite/R2 基盤）を活かし、対象マッチアップ該当試合のみ `match-v5/timeline`（1分ごとの座標＝ライン押し引き位置、CS/XP/ゴールド差、スキル取得イベント、初回リコール購入アイテム、6分・14分時点のソロキル/デス・プレート差）を収集する専用スクリプトまたはサブコマンドを追加する。
-  - Google Colab Pro 上で LightGBM + SHAP 等により勝敗・レーン有利（14分時点のゴールド/XP差）を予測・解釈し、具体的な行動ルール（「Lv1〜3の押し引き」「初回リコール条件と購入品」など）を抽出する。
-- **ステップ 2（軽量ヘッドレスシミュレータ＋強化学習）**:
-  - 既存のオープンソース実装（`LeagueSandbox/GameServer` や `lolgym` 等）のミニオンウェーブ進行・タワーターゲット・移動/CD・ダメージ計算のステート設計を参考にする（旧 Patch 4.20 クライアント依存の再現や、実ゲームクライアントへのメモリフック＝Vanguard 規約違反は行わない）。
-  - 最新パッチの Data Dragon / Community Dragon 数値を読み込む純 Python 製の軽量 1v1 トップレーン環境（`Gymnasium` + `Stable-Baselines3` PPO 等）を構築し、Colab Pro の GPU/マルチコア CPU でウェーブ管理・リコールタイミングの最適方策を検証する。
-- **次セッション開始時の最初に決めること**: 解析したい最初のトップレーンカード（自分側チャンプ × 相手側チャンプの 1〜3 組み合わせ）と、Colab ノートブックの配置場所（例: `notebooks/` ディレクトリ）。
+- **第3弾の設計・実装概要**（詳細: [MATCHUP_LAB_DESIGN.md](docs/MATCHUP_LAB_DESIGN.md)）:
+  - **ステップ 1（実戦タイムライン収集 & LightGBM + SHAP 解析）**:
+    - `collector/src/lol_stats/riot_client.py` に `get_match_timeline`, `get_champion_mastery`, `get_account_by_riot_id`, `platform_to_regional` を追加。
+    - `collector/src/lol_stats/timeline.py` に対象対面専用のタイムライン解析（Top レーンポリライン射影によるサイド正規化 `s_self`、1分ごとの CS/XP/Gold 差・敵 JG 距離、`SKILL_LEVEL_UP`、プレート/ヴォイドグラブ、`ITEM_UNDO` 補正とデス買い分離による初回自主リコール抽出）および CLI（`lol-stats collect-matchup`, `lol-stats export-matchup-demo`）を実装。
+    - `notebooks/01_matchup_timeline_ml.ipynb` で `demo` / `jsonl` / `riot_api` の 3 モードに対応し、LightGBM 5-Fold CV ＋ SHAP で行動ルールと `matchup_calibration.json` を出力。
+  - **ステップ 2（LeagueSandbox 設計準拠ヘッドレス環境 & MaskablePPO 強化学習）**:
+    - `research/toplane_sim/`（`champions.py`, `mechanics.py`, `opponents.py`, `env.py`）に 0.5s サブティックの 1v1 トップレーン環境 `TopLaneSimEngine` / `TopLaneMatchupEnv`（ウェーブ管理・ミニオンアグロ・タワーターゲット優先度・ガンク時間帯・リコール/TP・ガレン/アンベッサ固有スキル・48次元対称観測・11行動マスク）を実装（`collector` の本番依存は不変）。
+    - `notebooks/02_toplane_rl_simulator.ipynb` で Stage 1–3 カリキュラム学習・交互 Self-Play・状態別方策可視化・Sim-to-Real 軌道比較を実装。
+- **デフォルト検証カード**: ガレン (`86`) vs アンベッサ (`799`) on `TOP`（引数変更で他マッチアップへも流用可能）。
 
 ## 注意・規約
 - Riot 公式サイトに見える表示は禁止。フッターに公式免責表記を入れる。

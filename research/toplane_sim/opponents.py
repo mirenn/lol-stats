@@ -1,0 +1,209 @@
+from __future__ import annotations
+
+import random
+from typing import Any, Callable
+
+from .mechanics import (
+    Action,
+    TopLaneSimEngine,
+)
+
+
+class ScriptedPolicy:
+    """Champion-aware heuristic policy for Garen / Ambessa curriculum and baselines."""
+
+    def __init__(
+        self,
+        champion_key: str = "Ambessa",
+        profile: str = "standard",
+        seed: int = 0,
+    ) -> None:
+        self.champion_key = champion_key
+        self.profile = profile
+        self.rng = random.Random(seed)
+
+    def __call__(
+        self,
+        obs: list[float],
+        mask: list[bool] | None = None,
+        engine: TopLaneSimEngine | None = None,
+        side: int = 1,
+    ) -> int:
+        del engine, side
+        # Unpack symmetric observation features
+        self_hp = obs[1]
+        self_res = obs[3]
+        self_pos = obs[4]
+        self_lvl = obs[5] * 11.0
+        self_gold = obs[7] * 3000.0
+        q_ready = obs[9] <= 0.01
+        w_ready = obs[10] <= 0.01
+        e_ready = obs[11] <= 0.01
+        r_ready = obs[12] <= 0.01
+        is_recalling = obs[16] > 0.5
+        is_dead = obs[17] > 0.5
+        tp_ready = obs[14] > 0.5
+
+        opp_hp = obs[21]
+        opp_pos = obs[24]
+        opp_w_active = obs[19] > 0.5  # unused here; check dist and state
+        opp_dead = obs[32] > 0.5
+        dist_opp = obs[33]
+        ally_minions = obs[36] * 10.0
+        enemy_minions = obs[37] * 10.0
+        low_hp_minions = obs[39] * 6.0
+        gank_window = obs[46] > 0.5
+
+        def _valid(act: Action) -> int:
+            if mask is None or mask[int(act)]:
+                return int(act)
+            for fallback in (Action.LAST_HIT, Action.HOLD_SPACE, Action.RETREAT):
+                if mask[int(fallback)]:
+                    return int(fallback)
+            return int(Action.HOLD_SPACE)
+
+        if is_dead:
+            return _valid(Action.HOLD_SPACE)
+
+        # At fountain: shop or TP back to lane
+        if self_pos <= 0.11:
+            if self_gold >= 300.0 and mask and mask[Action.RECALL]:
+                return _valid(Action.RECALL)
+            if self_hp >= 0.90:
+                if tp_ready and (mask is None or mask[Action.TELEPORT_LANE]):
+                    return _valid(Action.TELEPORT_LANE)
+                return _valid(Action.LAST_HIT)
+            return _valid(Action.HOLD_SPACE)
+
+        # Continue recall if already channeling and healthy enough
+        if is_recalling:
+            if dist_opp > 0.08 or opp_dead:
+                return _valid(Action.RECALL)
+
+        # Critical HP retreat / recall
+        if self_hp < 0.24 and not opp_dead:
+            if self_pos < 0.34:
+                return _valid(Action.RECALL)
+            return _valid(Action.RETREAT)
+
+        # Recall with good gold on cleared/pushed wave
+        recall_gold_thresh = 1050.0 if self.profile == "passive_farmer" else 900.0
+        if self_gold >= recall_gold_thresh and (enemy_minions <= 1.0 or opp_dead) and dist_opp > 0.10:
+            if self_pos < 0.40 or opp_dead:
+                return _valid(Action.RECALL)
+
+        # Avoid gank death when overextended during gank window
+        if gank_window and self_pos > 0.60 and self.profile != "aggressive":
+            return _valid(Action.RETREAT)
+
+        # Passive farmer avoids risky trades
+        if self.profile == "passive_farmer":
+            if low_hp_minions >= 1.0:
+                return _valid(Action.LAST_HIT)
+            if enemy_minions > ally_minions + 2.0 and self_pos > 0.45:
+                return _valid(Action.FREEZE_THIN)
+            if self_hp < 0.45 and dist_opp < 0.08 and w_ready:
+                return _valid(Action.DEFENSIVE_W)
+            return _valid(Action.HOLD_SPACE)
+
+        # Lethal / All-in check
+        if not opp_dead and dist_opp <= 0.08:
+            if self_lvl >= 6.0 and r_ready and opp_hp < (0.48 if self.profile == "aggressive" else 0.38):
+                return _valid(Action.ALL_IN_R)
+
+            if self.champion_key == "Ambessa":
+                # Ambessa pokes with Q/E and shields counter-engage with W
+                if self_hp < 0.42 and w_ready and dist_opp <= 0.05:
+                    return _valid(Action.DEFENSIVE_W)
+                if self_res >= 70.0 and dist_opp <= 0.055:
+                    if q_ready and (self.profile == "aggressive" or ally_minions >= enemy_minions - 1.0):
+                        return _valid(Action.TRADE_Q)
+                    if e_ready and self.profile == "aggressive":
+                        return _valid(Action.EXTENDED_E)
+            else:
+                # Garen uses W on burst, Q for silence trade, E when wave/trade favors him
+                if self_hp < 0.55 and w_ready and dist_opp <= 0.055:
+                    return _valid(Action.DEFENSIVE_W)
+                if dist_opp <= 0.055 and self_hp >= 0.42:
+                    if q_ready and e_ready and (ally_minions >= enemy_minions or self.profile == "aggressive"):
+                        return _valid(Action.EXTENDED_E)
+                    if q_ready:
+                        return _valid(Action.TRADE_Q)
+
+        # Wave management
+        if low_hp_minions >= 1.0:
+            return _valid(Action.LAST_HIT)
+
+        if opp_dead or (self_hp > opp_hp + 0.22 and self_pos < 0.64):
+            return _valid(Action.PUSH_WAVE)
+
+        if enemy_minions >= 4.0 and self_pos < 0.46:
+            return _valid(Action.FREEZE_THIN)
+
+        if self.rng.random() < 0.15 and self.profile == "aggressive" and self_pos < 0.58:
+            return _valid(Action.PUSH_WAVE)
+
+        return _valid(Action.HOLD_SPACE)
+
+
+def evaluate_policy(
+    engine_factory: Callable[[int], TopLaneSimEngine],
+    agent_policy: Callable[[list[float], list[bool], TopLaneSimEngine, int], int],
+    opponent_policy: Callable[[list[float], list[bool], TopLaneSimEngine, int], int],
+    *,
+    n_episodes: int = 20,
+    agent_side: int = 0,
+    base_seed: int = 1000,
+) -> dict[str, Any]:
+    """Evaluate an agent policy against an opponent policy across n_episodes."""
+    records: list[dict[str, Any]] = []
+    for ep in range(n_episodes):
+        engine = engine_factory(base_seed + ep)
+        done = False
+        ep_reward = 0.0
+        while not done:
+            obs_b = engine.get_observation(0)
+            mask_b = engine.get_action_mask(0)
+            obs_r = engine.get_observation(1)
+            mask_r = engine.get_action_mask(1)
+
+            if agent_side == 0:
+                act_b = agent_policy(obs_b, mask_b, engine, 0)
+                act_r = opponent_policy(obs_r, mask_r, engine, 1)
+            else:
+                act_b = opponent_policy(obs_b, mask_b, engine, 0)
+                act_r = agent_policy(obs_r, mask_r, engine, 1)
+
+            _, rew, terminated, truncated, _ = engine.step(act_b, act_r, agent_side=agent_side)
+            ep_reward += rew
+            done = terminated or truncated
+
+        rec = engine.export_timeline_record(side=agent_side)
+        rec["episode_reward"] = round(ep_reward, 3)
+        c = engine.champs[agent_side]
+        rec["action_counts"] = dict(c.action_counts)
+        records.append(rec)
+
+    def _avg(key: str) -> float:
+        vals = [float(r[key]) for r in records if r.get(key) is not None]
+        return round(sum(vals) / len(vals), 2) if vals else 0.0
+
+    return {
+        "episodes": n_episodes,
+        "mean_reward": _avg("episode_reward"),
+        "mean_gold_diff_14": _avg("gold_diff_14"),
+        "mean_xp_diff_14": _avg("xp_diff_14"),
+        "mean_cs_diff_14": _avg("cs_diff_14"),
+        "mean_solo_kills_14": _avg("solo_kills_14"),
+        "mean_deaths_14": round(
+            sum((r.get("solo_deaths_14", 0) + r.get("gank_deaths_14", 0)) for r in records) / len(records),
+            2,
+        ),
+        "mean_plates_taken_14": _avg("plates_taken_14"),
+        "mean_first_recall_sec": _avg("first_recall_sec"),
+        "win_rate_by_gold_lead": round(
+            sum(1 for r in records if (r.get("gold_diff_14") or 0) > 0) / len(records),
+            3,
+        ),
+        "records": records,
+    }

@@ -157,5 +157,29 @@ Cloudflare Pages Functions（`web/functions/mcp.ts`・依存ゼロの純粋 Type
 
 ---
 
+## 5. Google Colab Pro トップレーン対面解析ラボ（① タイムライン ML & ② 強化学習）
+
+特定のトップレーン対面（デフォルト: **ガレン vs アンベッサ**）を深く攻略するための研究ラボです（設計詳細: [docs/MATCHUP_LAB_DESIGN.md](docs/MATCHUP_LAB_DESIGN.md)）。
+
+### Google Colab Pro で開く
+1. **① 実戦 `match-v5/timeline` × LightGBM + SHAP 解析**  
+   [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/mirenn/lol-stats/blob/main/notebooks/01_matchup_timeline_ml.ipynb)
+2. **② LeagueSandbox 設計準拠ヘッドレス環境 × `MaskablePPO` 強化学習**  
+   [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/mirenn/lol-stats/blob/main/notebooks/02_toplane_rl_simulator.ipynb)
+
+### ローカル CLI でのタイムライン収集・デモ生成
+
+```powershell
+cd collector
+
+# Riot API キーなしで試せる合成タイムラインデータ（600試合）を生成
+uv run lol-stats export-matchup-demo --champ Garen --opponent Ambessa --matches 600 --csv data/matchups/demo_garen_ambessa.csv
+
+# 実データ収集（KR/JP1 等の該当マッチアップのみ match-v5/timeline を保存）
+uv run lol-stats collect-matchup --champ Garen --opponent Ambessa --platform kr --max-matches 100 --max-seconds 600
+```
+
+---
+
 ## 免責事項
 LoL Stats JP isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties.

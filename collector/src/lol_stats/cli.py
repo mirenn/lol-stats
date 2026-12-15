@@ -14,7 +14,14 @@ from .ddragon import fetch_ddragon_assets, load_ddragon_cache
 from .mock_seed import seed_mock_matches
 from .r2_sync import pull_db_from_r2, push_db_to_r2
 from .rate_limiter import SlidingWindowRateLimiter
-from .riot_client import RiotClient
+from .riot_client import RiotClient, platform_to_regional
+from .timeline import (
+    collect_matchup_timelines,
+    export_matchup_csv,
+    generate_synthetic_matchup_dataset,
+    load_matchup_jsonl,
+    resolve_champion_id,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -63,6 +70,38 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("r2-pull", help="Download compressed SQLite snapshot from Cloudflare R2")
     sub.add_parser("r2-push", help="Upload WAL-safe compressed SQLite snapshot to Cloudflare R2")
     sub.add_parser("mcp", help="Run the LoL Stats JP MCP server over stdio")
+
+    p_cm = sub.add_parser(
+        "collect-matchup",
+        help="Collect match-v5 timelines for a specific lane matchup",
+    )
+    p_cm.add_argument("--champ", default="Garen", help="Champion name or ID (default: Garen)")
+    p_cm.add_argument("--opponent", default="Ambessa", help="Opponent name or ID (default: Ambessa)")
+    p_cm.add_argument("--role", default="TOP", help="Lane role (default: TOP)")
+    p_cm.add_argument("--source", choices=["db", "api", "both"], default="both")
+    p_cm.add_argument("--platform", default=None, help="Platform override (e.g. jp1, kr, na1)")
+    p_cm.add_argument("--max-matches", type=int, default=100)
+    p_cm.add_argument("--max-seconds", type=int, default=600)
+    p_cm.add_argument("--min-mastery", type=int, default=25000)
+    p_cm.add_argument(
+        "--seed-riot-ids",
+        default=None,
+        help="Comma-separated Riot IDs (e.g. Name#TAG,Other#JP1) to prioritize",
+    )
+    p_cm.add_argument("--output", type=Path, default=None, help="Output JSONL path")
+    p_cm.add_argument("--csv", type=Path, default=None, help="Optional flattened CSV output path")
+
+    p_demo = sub.add_parser(
+        "export-matchup-demo",
+        help="Generate synthetic matchup timeline dataset (JSONL/CSV) without Riot API key",
+    )
+    p_demo.add_argument("--champ", default="Garen", help="Champion name or ID (default: Garen)")
+    p_demo.add_argument("--opponent", default="Ambessa", help="Opponent name or ID (default: Ambessa)")
+    p_demo.add_argument("--role", default="TOP", help="Lane role (default: TOP)")
+    p_demo.add_argument("--matches", type=int, default=600)
+    p_demo.add_argument("--seed", type=int, default=42)
+    p_demo.add_argument("--output", type=Path, default=None, help="Output JSONL path")
+    p_demo.add_argument("--csv", type=Path, default=None, help="Optional flattened CSV output path")
 
     return parser
 
@@ -120,6 +159,41 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"uploaded_bytes": size_bytes, "key": settings.r2_db_key}))
         return 0
 
+    if args.command == "export-matchup-demo":
+        assets = load_ddragon_cache(settings.ddragon_cache_path) if settings.ddragon_cache_path.is_file() else None
+        champ_id = resolve_champion_id(args.champ, assets)
+        opp_id = resolve_champion_id(args.opponent, assets)
+        out_jsonl = args.output or (
+            settings.db_path.parent
+            / "matchups"
+            / f"demo_{args.champ.lower()}_vs_{args.opponent.lower()}_{args.role.lower()}.jsonl"
+        )
+        out_jsonl.parent.mkdir(parents=True, exist_ok=True)
+        records = generate_synthetic_matchup_dataset(
+            num_matches=args.matches,
+            seed=args.seed,
+            champion_id=champ_id,
+            opponent_champion_id=opp_id,
+            role=args.role,
+        )
+        with out_jsonl.open("w", encoding="utf-8") as fh:
+            for rec in records:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        csv_path = export_matchup_csv(records, args.csv) if args.csv else None
+        print(
+            json.dumps(
+                {
+                    "generated": len(records),
+                    "champion_id": champ_id,
+                    "opponent_champion_id": opp_id,
+                    "output_jsonl": str(out_jsonl),
+                    "output_csv": str(csv_path) if csv_path else None,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
     conn = connect_db(settings.db_path)
     try:
         init_db(conn)
@@ -163,6 +237,62 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "cleanup":
             stats = cleanup_old_patches(conn, keep_patches=args.keep_patches)
             print(json.dumps(stats, ensure_ascii=False))
+            return 0
+
+        if args.command == "collect-matchup":
+            assets = (
+                load_ddragon_cache(settings.ddragon_cache_path)
+                if settings.ddragon_cache_path.is_file()
+                else None
+            )
+            champ_id = resolve_champion_id(args.champ, assets)
+            opp_id = resolve_champion_id(args.opponent, assets)
+            platform = (args.platform or settings.platform_region).strip().lower()
+            regional = platform_to_regional(platform) if args.platform else settings.regional_routing
+            out_jsonl = args.output or (
+                settings.db_path.parent
+                / "matchups"
+                / f"{args.champ.lower()}_vs_{args.opponent.lower()}_{args.role.lower()}.jsonl"
+            )
+            seed_ids = (
+                [s.strip() for s in args.seed_riot_ids.split(",") if s.strip()]
+                if args.seed_riot_ids
+                else None
+            )
+            limiter = SlidingWindowRateLimiter(settings.rate_limits)
+            with RiotClient(
+                settings.riot_api_key,
+                platform_region=platform,
+                regional_routing=regional,
+                rate_limiter=limiter,
+            ) as client:
+                stats = collect_matchup_timelines(
+                    client,
+                    champion_id=champ_id,
+                    opponent_champion_id=opp_id,
+                    role=args.role,
+                    output_jsonl=out_jsonl,
+                    db_conn=conn,
+                    assets=assets,
+                    source=args.source,
+                    max_matches=args.max_matches,
+                    max_seconds=args.max_seconds,
+                    min_mastery_points=args.min_mastery,
+                    seed_riot_ids=seed_ids,
+                )
+            if args.csv:
+                records = load_matchup_jsonl(out_jsonl)
+                export_matchup_csv(records, args.csv)
+            stats_out = {
+                **stats,
+                "platform": platform,
+                "regional": regional,
+                "champion_id": champ_id,
+                "opponent_champion_id": opp_id,
+                "output_jsonl": str(out_jsonl),
+                "output_csv": str(args.csv) if args.csv else None,
+            }
+            print(json.dumps(stats_out, ensure_ascii=False))
             return 0
     finally:
         conn.close()
