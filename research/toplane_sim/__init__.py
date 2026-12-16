@@ -23,7 +23,7 @@ from .mechanics import (
     TopLaneSimEngine,
     TurretState,
 )
-from .opponents import ScriptedPolicy, evaluate_policy
+from .opponents import OpponentPoolPolicy, ScriptedPolicy, evaluate_policy
 
 __all__ = [
     "ACTION_NAMES",
@@ -41,6 +41,7 @@ __all__ = [
     "MinionEntity",
     "NUM_ACTIONS",
     "OBS_DIM",
+    "OpponentPoolPolicy",
     "ScriptedPolicy",
     "TopLaneMatchupEnv",
     "TopLaneSimEngine",

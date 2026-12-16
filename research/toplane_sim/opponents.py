@@ -119,7 +119,10 @@ class ScriptedPolicy:
                 return _valid(Action.ALL_IN_R)
 
             if self.champion_key == "Ambessa":
-                # Ambessa pokes with Q/E and shields counter-engage with W
+                # Ambessa fires Q2 immediately while q2_window is open, pokes with Q1/E, and shields counter-engage with W
+                q2_open = engine is not None and engine.champs[side].ambessa_q2_window > 0.0
+                if q_ready and q2_open and dist_opp <= 0.06:
+                    return _valid(Action.TRADE_Q)
                 if self_hp < 0.65 and w_ready and dist_opp <= 0.05:
                     return _valid(Action.DEFENSIVE_W)
                 if self_res >= 70.0 and dist_opp <= 0.055:
@@ -155,6 +158,44 @@ class ScriptedPolicy:
             return _valid(Action.PUSH_WAVE)
 
         return _valid(Action.HOLD_SPACE)
+
+
+class OpponentPoolPolicy:
+    """League self-play opponent pool that samples an opponent policy per episode."""
+
+    def __init__(
+        self,
+        policies: list[Callable[[list[float], list[bool] | None, TopLaneSimEngine | None, int], int]],
+        weights: list[float] | None = None,
+        seed: int = 0,
+    ) -> None:
+        if not policies:
+            raise ValueError("OpponentPoolPolicy requires at least one policy.")
+        self.policies = list(policies)
+        self.weights = list(weights) if weights is not None else [1.0] * len(self.policies)
+        self.rng = random.Random(seed)
+        self._active_by_env: dict[int, tuple[int, int]] = {}
+
+    def __call__(
+        self,
+        obs: list[float],
+        mask: list[bool] | None = None,
+        engine: TopLaneSimEngine | None = None,
+        side: int = 1,
+    ) -> int:
+        env_key = id(engine) if engine is not None else 0
+        ep_id = engine.episode_id if engine is not None else 0
+        cached = self._active_by_env.get(env_key)
+        if cached is None or cached[0] != ep_id:
+            idx = self.rng.choices(
+                range(len(self.policies)),
+                weights=self.weights,
+                k=1,
+            )[0]
+            self._active_by_env[env_key] = (ep_id, idx)
+        else:
+            idx = cached[1]
+        return int(self.policies[idx](obs, mask, engine, side))
 
 
 def evaluate_policy(

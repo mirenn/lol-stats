@@ -25,6 +25,7 @@ for p in (RESEARCH_DIR, COLLECTOR_SRC):
 
 from toplane_sim import (  # noqa: E402
     ACTION_NAMES,
+    OpponentPoolPolicy,
     ScriptedPolicy,
     TopLaneMatchupEnv,
     TopLaneSimEngine,
@@ -211,9 +212,18 @@ def main() -> int:
             )
             return int(act)
 
-        garen_sp_env = build_vec_env("standard", agent_side=0, opponent_policy=_learned_ambessa)
+        garen_sp_pool = OpponentPoolPolicy(
+            [
+                ScriptedPolicy("Ambessa", profile="standard", seed=args.seed + 20),
+                ScriptedPolicy("Ambessa", profile="aggressive", seed=args.seed + 21),
+                _learned_ambessa,
+            ],
+            weights=[0.25, 0.25, 0.50],
+            seed=args.seed + 22,
+        )
+        garen_sp_env = build_vec_env("standard", agent_side=0, opponent_policy=garen_sp_pool)
         model.set_env(garen_sp_env)
-        print(f"[Stage 4b] Fine-tuning Garen vs learned Ambessa ({args.self_play_steps:,} steps)...")
+        print(f"[Stage 4b] League Self-Play Garen vs OpponentPool ({args.self_play_steps:,} steps)...")
         model.learn(total_timesteps=args.self_play_steps, reset_num_timesteps=False)
         garen_sp_env.close()
 

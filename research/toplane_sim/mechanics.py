@@ -166,6 +166,7 @@ class ChampionState:
     armor_shred_rem: float = 0.0
     passive_ooc_timer: float = 8.0
     ambessa_empowered_aa: bool = False
+    ambessa_q2_window: float = 0.0
     ambessa_r_passive: int = 0
     attacked_enemy_champ_timer: float = 0.0
     recall_channel: float = 0.0
@@ -296,6 +297,7 @@ class TopLaneSimEngine:
         self.champs: list[ChampionState] = []
         self.minute_snapshots: list[dict[str, Any]] = []
         self._last_snapshot_minute: int = 0
+        self.episode_id: int = 0
 
         self.reset(seed=seed)
 
@@ -334,6 +336,7 @@ class TopLaneSimEngine:
         return c
 
     def reset(self, *, seed: int | None = None) -> list[float]:
+        self.episode_id += 1
         if seed is not None:
             self.base_seed = seed
         self.rng = random.Random(self.base_seed)
@@ -567,8 +570,9 @@ class TopLaneSimEngine:
         victim.recall_channel = 0.0
         victim.tp_channel = 0.0
         victim.e_spin_rem = 0.0
+        victim.ambessa_q2_window = 0.0
         victim.deaths += 1
-        victim.respawn_timer = 10.0 + 2.0 * victim.level
+        victim.respawn_timer = 12.0 + 2.5 * victim.level
         victim.pos = BLUE_FOUNTAIN_POS if victim.side == 0 else RED_FOUNTAIN_POS
 
         if killer_side is not None:
@@ -639,42 +643,73 @@ class TopLaneSimEngine:
             return min(pool, key=lambda m: (m.hp, abs(m.pos - c.pos)))
         return min(enemies, key=lambda m: abs(m.pos - c.pos))
 
+    def _ambessa_passive_dash(self, c: ChampionState, opp: ChampionState) -> None:
+        if c.champion_key != "Ambessa" or c.is_dead or c.suppress_rem > 0.0 or opp.is_dead:
+            return
+        fwd = self._dir_forward(c.side)
+        if opp.e_spin_rem > 0.0 or (c.hp / max(1.0, c.max_hp)) < 0.55:
+            c.pos = max(0.03, min(0.97, c.pos - 0.028 * fwd))
+        elif (opp.hp / max(1.0, opp.max_hp)) < 0.35:
+            c.pos = max(0.03, min(0.97, c.pos + 0.022 * fwd))
+
     def _cast_q(self, c: ChampionState, opp: ChampionState) -> None:
         if c.q_rank <= 0 or c.q_cd > 0.0 or c.silence_rem > 0.0:
             return
-        if c.resource < c.kit.q_cost:
-            return
-        c.resource -= c.kit.q_cost
-        c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
-        dist = abs(c.pos - opp.pos)
-
         if c.champion_key == "Garen":
+            if c.resource < c.kit.q_cost:
+                return
+            c.resource -= c.kit.q_cost
+            c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+            dist = abs(c.pos - opp.pos)
             c.slow_rem = 0.0
             if dist <= ABILITY_RANGE and not opp.is_dead:
                 raw = 30.0 + 30.0 * (c.q_rank - 1) + 1.50 * c.total_ad()
                 self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical", is_aa=True)
                 opp.silence_rem = max(opp.silence_rem, 1.5)
+            return
+
+        # Ambessa Q1 -> Q2
+        is_q2 = c.ambessa_q2_window > 0.0
+        if not is_q2 and c.resource < c.kit.q_cost:
+            return
+        if is_q2:
+            c.ambessa_q2_window = 0.0
+            c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
         else:
-            c.ambessa_empowered_aa = True
-            if dist <= ABILITY_RANGE + 0.01 and not opp.is_dead:
+            c.resource -= c.kit.q_cost
+            c.q_cd = 1.0
+            c.ambessa_q2_window = 3.5
+
+        c.ambessa_empowered_aa = True
+        dist = abs(c.pos - opp.pos)
+        if dist <= ABILITY_RANGE + 0.01 and not opp.is_dead:
+            if is_q2:
                 raw = (
-                    65.0
-                    + 35.0 * (c.q_rank - 1)
-                    + 0.85 * c.bonus_ad()
-                    + (0.05 + 0.01 * c.q_rank) * opp.max_hp
+                    55.0
+                    + 30.0 * (c.q_rank - 1)
+                    + 0.75 * c.bonus_ad()
+                    + (0.04 + 0.01 * c.q_rank) * opp.max_hp
                 )
-                dealt = self._deal_damage_to_champ(
-                    c.side,
-                    opp,
-                    raw,
-                    damage_type="physical",
-                    armor_pen_pct=0.10 * c.ambessa_r_passive,
+            else:
+                raw = (
+                    40.0
+                    + 20.0 * (c.q_rank - 1)
+                    + 0.50 * c.bonus_ad()
+                    + 0.03 * opp.max_hp
                 )
-                if c.ambessa_r_passive > 0:
-                    c.hp = min(c.max_hp, c.hp + dealt * 0.10)
-            for m in self.minions:
-                if m.side != c.side and abs(m.pos - c.pos) <= ABILITY_RANGE:
-                    m.hp -= 45.0 + 20.0 * (c.q_rank - 1) + 0.45 * c.bonus_ad()
+            dealt = self._deal_damage_to_champ(
+                c.side,
+                opp,
+                raw,
+                damage_type="physical",
+                armor_pen_pct=0.10 * c.ambessa_r_passive,
+            )
+            if c.ambessa_r_passive > 0:
+                c.hp = min(c.max_hp, c.hp + dealt * 0.10)
+        for m in self.minions:
+            if m.side != c.side and abs(m.pos - c.pos) <= ABILITY_RANGE:
+                m.hp -= 45.0 + 20.0 * (c.q_rank - 1) + 0.45 * c.bonus_ad()
+        self._ambessa_passive_dash(c, opp)
 
     def _cast_w(self, c: ChampionState) -> None:
         if c.w_rank <= 0 or c.w_cd > 0.0 or c.silence_rem > 0.0:
@@ -693,6 +728,7 @@ class TopLaneSimEngine:
             c.w_shield_rem = 1.5
             c.w_counter_ready = True
             c.shield = max(c.shield, 60.0 + 25.0 * (c.w_rank - 1) + 1.20 * c.bonus_ad())
+            self._ambessa_passive_dash(c, self.champs[1 - c.side])
 
     def _cast_e(self, c: ChampionState, opp: ChampionState) -> None:
         if c.e_rank <= 0 or c.e_cd > 0.0 or c.silence_rem > 0.0:
@@ -721,6 +757,7 @@ class TopLaneSimEngine:
             for m in self.minions:
                 if m.side != c.side and abs(m.pos - c.pos) <= ABILITY_RANGE:
                     m.hp -= 45.0 + 20.0 * (c.e_rank - 1) + 0.45 * c.bonus_ad()
+            self._ambessa_passive_dash(c, opp)
 
     def _cast_r(self, c: ChampionState, opp: ChampionState) -> None:
         if c.r_rank <= 0 or c.r_cd > 0.0 or c.silence_rem > 0.0 or opp.is_dead:
@@ -1101,6 +1138,12 @@ class TopLaneSimEngine:
         c.grievous_rem = max(0.0, c.grievous_rem - dt)
         c.passive_ooc_timer += dt
 
+        if c.ambessa_q2_window > 0.0:
+            c.ambessa_q2_window = max(0.0, c.ambessa_q2_window - dt)
+            if c.ambessa_q2_window <= 0.0 and c.q_rank > 0:
+                full_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+                c.q_cd = max(c.q_cd, max(1.0, full_cd - 3.5))
+
         if c.w_shield_rem > 0.0:
             c.w_shield_rem = max(0.0, c.w_shield_rem - dt)
             if c.w_shield_rem <= 0.0:
@@ -1210,6 +1253,8 @@ class TopLaneSimEngine:
         prev_deaths = self.champs[agent_side].deaths
         prev_kills = self.champs[agent_side].kills
         prev_cs = self.champs[agent_side].cs
+        prev_recalls = len(self.champs[agent_side].recalls)
+        prev_spent = self.champs[agent_side].item_gold_spent
 
         sub_dt = 0.5
         for _ in range(2):
@@ -1243,9 +1288,11 @@ class TopLaneSimEngine:
         reward = new_pot - prev_pot
         reward += 0.04 * (c.cs - prev_cs)
         if c.kills > prev_kills:
-            reward += 0.75
+            reward += 1.00
         if c.deaths > prev_deaths:
-            reward -= 1.00
+            reward -= 2.50
+        if len(c.recalls) > prev_recalls and (c.item_gold_spent - prev_spent) >= 600:
+            reward += 0.25
 
         if terminated:
             # Terminal evaluation scaled to laning phase gold/xp advantage
@@ -1280,7 +1327,10 @@ class TopLaneSimEngine:
 
         dist_opp = abs(c.pos - opp.pos) if not opp.is_dead else 1.0
         at_fountain = c.at_fountain()
-        has_energy_q = c.resource >= c.kit.q_cost
+        has_energy_q = (
+            (c.champion_key == "Ambessa" and c.ambessa_q2_window > 0.0)
+            or (c.resource >= c.kit.q_cost)
+        )
         has_energy_w = c.resource >= c.kit.w_cost
         has_energy_e = c.resource >= c.kit.e_cost
 

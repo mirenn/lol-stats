@@ -7,6 +7,7 @@ from toplane_sim import (
     NUM_ACTIONS,
     OBS_DIM,
     Action,
+    OpponentPoolPolicy,
     ScriptedPolicy,
     TopLaneMatchupEnv,
     TopLaneSimEngine,
@@ -269,3 +270,49 @@ def test_no_fountain_softlock_and_minion_plate_credit() -> None:
     eng_plate._damage_turret(eng_plate.turrets[1], 1500.0, None)
     assert garen.plates_taken == 1
     assert garen.total_gold == gold_before + 125.0
+
+
+def test_ambessa_q2_passive_dash_and_opponent_pool() -> None:
+    eng = TopLaneSimEngine(seed=88)
+    garen = eng.champs[0]
+    ambessa = eng.champs[1]
+    garen.pos = 0.50
+    ambessa.pos = 0.52
+    ambessa.q_rank = 1
+    ambessa.resource = 80.0
+
+    # Q1 opens q2_window, costs 70 energy (10 left), sets short 1.0s recast CD
+    eng._cast_q(ambessa, garen)
+    assert ambessa.ambessa_q2_window == 3.5
+    assert ambessa.resource == 10.0
+    assert ambessa.q_cd == 1.0
+
+    # After 1.0s, Q2 is allowed in action mask even with only 10 energy!
+    ambessa.q_cd = 0.0
+    assert eng.get_action_mask(1)[Action.TRADE_Q] is True
+
+    # Garen spinning E triggers Ambessa backward kite dash on Q2 cast (Red forward = -1, backward = +pos)
+    garen.e_spin_rem = 2.5
+    pos_before_q2 = ambessa.pos
+    eng._cast_q(ambessa, garen)
+    assert ambessa.ambessa_q2_window == 0.0
+    assert ambessa.q_cd > 5.0
+    assert ambessa.pos > pos_before_q2
+
+    # OpponentPoolPolicy samples deterministically across episode resets
+    calls: list[int] = []
+
+    def _p0(obs, mask, e, side):
+        calls.append(0)
+        return Action.HOLD_SPACE
+
+    def _p1(obs, mask, e, side):
+        calls.append(1)
+        return Action.LAST_HIT
+
+    pool = OpponentPoolPolicy([_p0, _p1], weights=[0.5, 0.5], seed=7)
+    for ep in range(8):
+        eng.reset(seed=88 + ep)
+        pool(eng.get_observation(1), eng.get_action_mask(1), eng, 1)
+        eng.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+    assert set(calls) == {0, 1}
