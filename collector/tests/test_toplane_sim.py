@@ -428,5 +428,18 @@ def test_2d_bush_aggro_drop_and_3d_replay(tmp_path: Path) -> None:
     html_3d = out_3d.read_text(encoding="utf-8")
     assert "Test 3D Replay" in html_3d
     assert "GLTFLoader" in html_3d
+    assert "CatmullRomCurve3" in html_3d
+    assert "TOP_LANE_WAYPOINTS_SR" in html_3d
+    assert "minimapCanvas" in html_3d
     assert "0.405" in html_3d
     assert "file-blue" in html_3d and "file-red" in html_3d
+
+
+def test_no_early_wave_passthrough_before_center_meet() -> None:
+    eng = TopLaneSimEngine(seed=2000)
+    # Between 1:00 and 1:25, Wave 1 spawns at base (0.08 / 0.92) and walks toward center.
+    # Champions using LAST_HIT or HOLD_SPACE must wait on their own side near center, never crossing past each other.
+    while eng.t < 85.0:
+        eng.step(Action.LAST_HIT, Action.HOLD_SPACE)
+        assert eng.champs[0].pos <= 0.52
+        assert eng.champs[1].pos >= 0.48

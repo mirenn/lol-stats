@@ -178,6 +178,7 @@ def main() -> int:
         vec_env.close()
 
     assert model is not None
+    amb_model: MaskablePPO | None = None
 
     if args.self_play_steps > 0:
         def _frozen_garen(obs, mask, engine, side):
@@ -189,21 +190,32 @@ def main() -> int:
             )
             return int(act)
 
-        amb_env = build_vec_env("standard", agent_side=1, opponent_policy=_frozen_garen)
+        sp_n_steps = min(512, max(128, args.self_play_steps // max(1, args.n_envs)))
+        # Stage 4a-1: Ambessa foundation vs Scripted Garen (learns farming, combos & bush play)
+        amb_base_env = build_vec_env("standard", agent_side=1, opponent_policy=ScriptedPolicy("Garen", profile="standard", seed=args.seed + 9))
         amb_model = MaskablePPO(
             "MlpPolicy",
-            amb_env,
+            amb_base_env,
             learning_rate=3e-4,
-            n_steps=512,
+            n_steps=sp_n_steps,
             batch_size=128,
+            n_epochs=4,
             gamma=0.995,
+            gae_lambda=0.95,
             ent_coef=0.015,
             policy_kwargs={"net_arch": [128, 128]},
             verbose=0,
             seed=args.seed + 10,
         )
-        print(f"[Stage 4a] Self-play Ambessa ({args.self_play_steps:,} steps)...")
+        print(f"[Stage 4a] Training Ambessa foundation vs Scripted Garen ({args.self_play_steps:,} steps)...")
         amb_model.learn(total_timesteps=args.self_play_steps)
+        amb_base_env.close()
+
+        # Stage 4a-2: Ambessa counter-training vs trained Garen
+        amb_env = build_vec_env("standard", agent_side=1, opponent_policy=_frozen_garen)
+        amb_model.set_env(amb_env)
+        print(f"[Stage 4a] Fine-tuning Ambessa vs PPO Garen ({args.self_play_steps:,} steps)...")
+        amb_model.learn(total_timesteps=args.self_play_steps, reset_num_timesteps=False)
         amb_env.close()
 
         def _learned_ambessa(obs, mask, engine, side):
@@ -215,13 +227,14 @@ def main() -> int:
             )
             return int(act)
 
+        # Stage 4b: Garen League Self-Play vs pool weighted heavily toward learned Ambessa
         garen_sp_pool = OpponentPoolPolicy(
             [
                 ScriptedPolicy("Ambessa", profile="standard", seed=args.seed + 20),
                 ScriptedPolicy("Ambessa", profile="aggressive", seed=args.seed + 21),
                 _learned_ambessa,
             ],
-            weights=[0.25, 0.25, 0.50],
+            weights=[0.20, 0.20, 0.60],
             seed=args.seed + 22,
         )
         garen_sp_env = build_vec_env("standard", agent_side=0, opponent_policy=garen_sp_pool)
@@ -229,6 +242,14 @@ def main() -> int:
         print(f"[Stage 4b] League Self-Play Garen vs OpponentPool ({args.self_play_steps:,} steps)...")
         model.learn(total_timesteps=args.self_play_steps, reset_num_timesteps=False)
         garen_sp_env.close()
+
+        # Stage 4c: Final Ambessa counter-tune vs updated Garen so both sides remain sharp
+        final_amb_steps = max(5000, args.self_play_steps // 2)
+        amb_final_env = build_vec_env("standard", agent_side=1, opponent_policy=_frozen_garen)
+        amb_model.set_env(amb_final_env)
+        print(f"[Stage 4c] Final counter-tuning Ambessa vs updated PPO Garen ({final_amb_steps:,} steps)...")
+        amb_model.learn(total_timesteps=final_amb_steps, reset_num_timesteps=False)
+        amb_final_env.close()
 
     def ppo_garen_policy(obs, mask, engine, side):
         del engine, side
@@ -238,6 +259,17 @@ def main() -> int:
             deterministic=True,
         )
         return int(act)
+
+    ppo_ambessa_policy = None
+    if amb_model is not None:
+        def ppo_ambessa_policy(obs, mask, engine, side):  # type: ignore[misc]
+            del engine, side
+            act, _ = amb_model.predict(
+                np.asarray(obs, dtype=np.float32),
+                action_masks=np.asarray(mask, dtype=bool),
+                deterministic=True,
+            )
+            return int(act)
 
     # 3. Benchmark comparison
     opp_eval = ScriptedPolicy("Ambessa", profile="standard", seed=123)
@@ -259,9 +291,21 @@ def main() -> int:
     )
 
     bench_rows = [
-        {"Agent": "Scripted Garen", **{k: v for k, v in res_scripted.items() if k != "records"}},
-        {"Agent": "MaskablePPO Garen", **{k: v for k, v in res_ppo.items() if k != "records"}},
+        {"Agent": "Scripted Garen (vs Scripted)", **{k: v for k, v in res_scripted.items() if k != "records"}},
+        {"Agent": "MaskablePPO Garen (vs Scripted)", **{k: v for k, v in res_ppo.items() if k != "records"}},
     ]
+    if ppo_ambessa_policy is not None:
+        res_ppo_vs_ppo = evaluate_policy(
+            make_engine,
+            ppo_garen_policy,
+            ppo_ambessa_policy,
+            n_episodes=args.eval_episodes,
+            agent_side=0,
+            base_seed=2000,
+        )
+        bench_rows.append(
+            {"Agent": "MaskablePPO Garen vs PPO Ambessa", **{k: v for k, v in res_ppo_vs_ppo.items() if k != "records"}}
+        )
     bench_df = pd.DataFrame(bench_rows)
     print("\n=== Benchmark Comparison ===")
     print(bench_df.to_string(index=False))
@@ -272,9 +316,11 @@ def main() -> int:
         (axes[1], "mean_cs_diff_14", "Mean CS Diff @ 14m"),
         (axes[2], "mean_xp_diff_14", "Mean XP Diff @ 14m"),
     ]:
-        ax.bar(bench_df["Agent"], bench_df[col], color=["#64748b", "#2563eb"])
+        bar_cols = ["#64748b", "#2563eb", "#7c3aed"][: len(bench_df)]
+        ax.bar(bench_df["Agent"], bench_df[col], color=bar_cols)
         ax.axhline(0, color="gray", linestyle="--", linewidth=1)
         ax.set_title(label, fontweight="bold")
+        ax.tick_params(axis="x", labelsize=8)
     plt.tight_layout()
     bench_path = out_dir / "02_benchmark.png"
     plt.savefig(bench_path, dpi=150)
@@ -353,21 +399,43 @@ def main() -> int:
 
     model_path = out_dir / "model.zip"
     model.save(str(model_path))
+    if amb_model is not None:
+        amb_model_path = out_dir / "ambessa_model.zip"
+        amb_model.save(str(amb_model_path))
+        print("Saved trained Ambessa model ->", amb_model_path)
 
     replay_eng = make_engine(2000)
-    replay_data = record_episode_replay(replay_eng, ppo_garen_policy, opp_eval, seed=2000)
     replay_3d_path = out_dir / "05_replay_3d_ppo_vs_ambessa.html"
-    render_replay_3d_html(
-        replay_data,
-        replay_3d_path,
-        title="MaskablePPO Garen vs Scripted Ambessa (3D Replay)",
-    )
     replay_path = out_dir / "05_replay_ppo_vs_ambessa.html"
-    render_replay_html(
-        replay_data,
-        replay_path,
-        title="MaskablePPO Garen vs Scripted Ambessa (Quick RL Replay)",
-    )
+    if ppo_ambessa_policy is not None:
+        ppo_vs_ppo_data = record_episode_replay(replay_eng, ppo_garen_policy, ppo_ambessa_policy, seed=2000)
+        ppo_vs_ppo_title = "Trained MaskablePPO Garen vs Trained MaskablePPO Ambessa (3D Replay)"
+        replay_ppo_path = out_dir / "05_replay_3d_ppo_vs_ppo.html"
+        render_replay_3d_html(ppo_vs_ppo_data, replay_ppo_path, title=ppo_vs_ppo_title)
+        render_replay_3d_html(ppo_vs_ppo_data, replay_3d_path, title=ppo_vs_ppo_title)
+        render_replay_html(ppo_vs_ppo_data, replay_path, title="Trained PPO Garen vs Trained PPO Ambessa")
+        print("Saved 3D PPO-vs-PPO interactive replay ->", replay_ppo_path)
+
+        replay_scripted_data = record_episode_replay(make_engine(2000), ppo_garen_policy, opp_eval, seed=2000)
+        replay_vs_scripted_path = out_dir / "05_replay_3d_ppo_vs_scripted.html"
+        render_replay_3d_html(
+            replay_scripted_data,
+            replay_vs_scripted_path,
+            title="MaskablePPO Garen vs Scripted Ambessa (3D Replay)",
+        )
+        print("Saved 3D PPO-vs-Scripted replay ->", replay_vs_scripted_path)
+    else:
+        replay_data = record_episode_replay(replay_eng, ppo_garen_policy, opp_eval, seed=2000)
+        render_replay_3d_html(
+            replay_data,
+            replay_3d_path,
+            title="MaskablePPO Garen vs Scripted Ambessa (3D Replay)",
+        )
+        render_replay_html(
+            replay_data,
+            replay_path,
+            title="MaskablePPO Garen vs Scripted Ambessa (Quick RL Replay)",
+        )
     print("Saved 3D interactive replay ->", replay_3d_path)
     print("Saved 2D interactive replay ->", replay_path)
 

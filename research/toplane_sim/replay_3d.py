@@ -5,9 +5,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .champions import ITEMS
-from .mechanics import ACTION_NAMES
-
 _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -18,7 +15,6 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
     :root {
       --bg: #050a14;
       --panel: rgba(11, 18, 32, 0.92);
-      --panel-solid: #0b1220;
       --border: #24324a;
       --gold: #c89b3c;
       --gold-bright: #f0e6d2;
@@ -59,7 +55,6 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       overflow: hidden;
     }
 
-    /* Offline / CDN error notice */
     #cdn-error {
       position: absolute;
       top: 50%;
@@ -132,14 +127,14 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       color: #fcd34d;
     }
 
-    /* Top-left Camera & Title bar */
-    .cam-panel {
+    /* Top-left Camera & Minimap */
+    .left-rail {
       position: absolute;
       top: 10px;
       left: 12px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 8px;
       z-index: 20;
       pointer-events: auto;
     }
@@ -176,8 +171,21 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       border-color: #60a5fa;
       color: #fff;
     }
-    button.gold-btn.active, button.gold-btn:hover {
-      border-color: var(--gold);
+    .minimap-wrap {
+      width: 174px;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    #minimapCanvas {
+      width: 160px;
+      height: 160px;
+      border-radius: 6px;
+      border: 1px solid #364761;
+      background: #0b1620;
+      display: block;
+      cursor: pointer;
     }
 
     /* Top-right Model Drawer + Events */
@@ -561,8 +569,8 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
     <p id="cdn-error-detail" style="margin:0;font-size:11px;color:#94a3b8;word-break:break-all;"></p>
   </div>
 
-  <!-- Top-left Camera Panel -->
-  <div class="cam-panel">
+  <!-- Top-left Camera Panel & Summoner's Rift Top-Lane Minimap -->
+  <div class="left-rail">
     <div class="panel-box">
       <div class="cam-title" id="match-title">__TITLE__</div>
       <div class="btn-row">
@@ -574,6 +582,14 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       <div style="font-size:10px;color:#94a3b8;margin-top:4px;">
         Drag Left: Pan | Right: Tilt | Wheel: Zoom | Space: Play/Pause
       </div>
+    </div>
+
+    <div class="panel-box minimap-wrap">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;font-weight:700;color:#cbd5e1;">
+        <span>Summoner's Rift Top</span>
+        <span style="color:#64748b;">1v1</span>
+      </div>
+      <canvas id="minimapCanvas" width="160" height="160"></canvas>
     </div>
   </div>
 
@@ -684,12 +700,6 @@ try {
   throw err;
 }
 
-// Coordinate conversion: pos [0..1] -> X [-50..+50], lat [-1..+1] -> Z [-4.75..+4.75]
-const LANE_LEN_WORLD = 100.0;
-const LANE_HALF_Z = 4.75;
-const toWorldX = (pos) => (pos - 0.5) * LANE_LEN_WORLD;
-const toWorldZ = (lat) => (lat || 0.0) * LANE_HALF_Z;
-
 function fmtTime(sec) {
   const s = Math.max(0, Math.round(sec));
   return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
@@ -719,6 +729,63 @@ document.getElementById("sb-red-img").src = ddChampImg(metaRed);
 document.getElementById("lbl-model-blue").textContent = `Blue (${metaBlue})`;
 document.getElementById("lbl-model-red").textContent = `Red (${metaRed})`;
 
+// Summoner's Rift Top Lane Waypoints (matching collector/timeline.py TOP_LANE_WAYPOINTS)
+// SR coords [0..14870] -> World XZ [-55..+55]: Blue Base bottom-left (-X,+Z), NW bend (-X,-Z), Red Base top-right (+X,-Z)
+const SR_MAX = 14870.0;
+const WORLD_SPAN = 110.0;
+const srToXZ = (sx, sy) => [
+  (sx / SR_MAX - 0.5) * WORLD_SPAN,
+  -(sy / SR_MAX - 0.5) * WORLD_SPAN,
+];
+const TOP_LANE_WAYPOINTS_SR = [
+  [400, 400],     // Blue Fountain
+  [1150, 4500],   // Blue Base Gate
+  [1512, 6699],   // Blue Inner Turret (T2)
+  [981, 10441],   // Blue Outer Turret (T1)
+  [1750, 12150],  // Blue-side top bend
+  [2350, 12950],  // Top Lane Center
+  [3250, 13550],  // Red-side top bend
+  [4318, 13875],  // Red Outer Turret (T1)
+  [7943, 13411],  // Red Inner Turret (T2)
+  [10500, 13600], // Red Base Gate
+  [14400, 14400], // Red Fountain
+];
+const curvePts = TOP_LANE_WAYPOINTS_SR.map(([sx, sy]) => {
+  const [wx, wz] = srToXZ(sx, sy);
+  return new THREE.Vector3(wx, 0, wz);
+});
+const topCurve = new THREE.CatmullRomCurve3(curvePts, false, "catmullrom", 0.35);
+const CURVE_LEN = topCurve.getLength();
+const LANE_HALF_WIDTH = 0.095 * 0.5 * CURVE_LEN; // Exact 1:1 lateral scale with mechanics.py
+
+function clampU(pos) { return Math.max(0.0, Math.min(1.0, pos || 0.0)); }
+function curveTangentAt(pos) {
+  return topCurve.getTangentAt(clampU(pos)).setY(0).normalize();
+}
+function innerNormalAt(pos) {
+  // Tangent goes Blue->Red (up West edge then East along North edge)
+  // (-T.z, 0, T.x) points inward (+lat = Jungle/River); negative points outward (-lat = Outer Wall/Bushes)
+  const t = curveTangentAt(pos);
+  return new THREE.Vector3(-t.z, 0, t.x).normalize();
+}
+function laneToWorld(pos, lat = 0.0) {
+  const u = clampU(pos);
+  const c = topCurve.getPointAt(u);
+  const n = innerNormalAt(u);
+  return c.addScaledVector(n, (lat || 0.0) * LANE_HALF_WIDTH);
+}
+function localFacingToWorldDir(pos, facing) {
+  const t = curveTangentAt(pos);
+  const n = innerNormalAt(pos);
+  return new THREE.Vector3()
+    .addScaledVector(t, Math.cos(facing))
+    .addScaledVector(n, Math.sin(facing))
+    .normalize();
+}
+function worldDirToYaw(dir) {
+  return Math.atan2(-dir.z, dir.x);
+}
+
 // Three.js Scene Setup
 const canvas = document.getElementById("viewport");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -727,22 +794,24 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
+renderer.toneMappingExposure = 1.12;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x09131c);
-scene.fog = new THREE.FogExp2(0x09131c, 0.0085);
+scene.fog = new THREE.FogExp2(0x09131c, 0.0048);
 
-const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.5, 250);
-camera.position.set(-4, 21, 20);
+const centerWorld = laneToWorld(0.50, 0.0);
+const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 320);
+camera.position.set(centerWorld.x + 8, 30, centerWorld.z + 30);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.maxPolarAngle = Math.PI * 0.44;
 controls.minPolarAngle = 0.25;
-controls.minDistance = 8;
-controls.maxDistance = 68;
+controls.minDistance = 10;
+controls.maxDistance = 115;
+controls.target.copy(centerWorld);
 controls.mouseButtons = {
   LEFT: THREE.MOUSE.PAN,
   MIDDLE: THREE.MOUSE.DOLLY,
@@ -750,97 +819,152 @@ controls.mouseButtons = {
 };
 
 // Lights
-const hemiLight = new THREE.HemisphereLight(0x9bc4f2, 0x1e2c1e, 1.05);
+const hemiLight = new THREE.HemisphereLight(0xa3c9f5, 0x1b2b1d, 1.08);
 scene.add(hemiLight);
-const dirLight = new THREE.DirectionalLight(0xfff1d6, 1.7);
-dirLight.position.set(-16, 36, 22);
+const dirLight = new THREE.DirectionalLight(0xfff1d6, 1.65);
+dirLight.position.set(-20, 52, 28);
 dirLight.castShadow = true;
 dirLight.shadow.mapSize.set(2048, 2048);
-dirLight.shadow.camera.left = -56;
-dirLight.shadow.camera.right = 56;
-dirLight.shadow.camera.top = 26;
-dirLight.shadow.camera.bottom = -26;
+dirLight.shadow.camera.left = -75;
+dirLight.shadow.camera.right = 75;
+dirLight.shadow.camera.top = 75;
+dirLight.shadow.camera.bottom = -75;
 dirLight.shadow.camera.near = 2;
-dirLight.shadow.camera.far = 110;
+dirLight.shadow.camera.far = 150;
 scene.add(dirLight);
 
-// Procedural textures for Summoner's Rift Top Lane
+// Procedural Summoner's Rift Road & Grass Textures
 function makeLaneTexture() {
   const c = document.createElement("canvas");
   c.width = 512; c.height = 256;
   const g = c.getContext("2d");
-  g.fillStyle = "#323c34";
+  g.fillStyle = "#343e35";
   g.fillRect(0, 0, 512, 256);
-  // Subtle stone/dirt tiles
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < 650; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 256;
     const r = 4 + Math.random() * 14;
-    g.fillStyle = Math.random() > 0.5 ? "rgba(74, 86, 70, 0.18)" : "rgba(25, 32, 28, 0.22)";
+    g.fillStyle = Math.random() > 0.5 ? "rgba(78, 92, 74, 0.18)" : "rgba(24, 31, 27, 0.22)";
     g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
   }
-  // Lane border trim lines
-  g.fillStyle = "rgba(164, 146, 98, 0.22)";
-  g.fillRect(0, 8, 512, 6);
-  g.fillRect(0, 242, 512, 6);
+  g.fillStyle = "rgba(176, 155, 102, 0.26)";
+  g.fillRect(0, 8, 512, 7);
+  g.fillRect(0, 241, 512, 7);
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(8, 1);
   return tex;
 }
 
-// Base Grass Ground
-const groundGeo = new THREE.PlaneGeometry(130, 48);
-const groundMat = new THREE.MeshStandardMaterial({ color: 0x1a2e22, roughness: 0.95 });
-const ground = new THREE.Mesh(groundGeo, groundMat);
+// Summoner's Rift Base Ground
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(156, 156),
+  new THREE.MeshStandardMaterial({ color: 0x16271d, roughness: 0.96 })
+);
 ground.rotation.x = -Math.PI / 2;
-ground.position.y = -0.04;
+ground.position.y = -0.05;
 ground.receiveShadow = true;
 scene.add(ground);
 
-// Main Top Lane Stone/Dirt Road
-const roadGeo = new THREE.PlaneGeometry(106, LANE_HALF_Z * 2.15);
-const roadMat = new THREE.MeshStandardMaterial({
-  map: makeLaneTexture(),
-  roughness: 0.88,
-  metalness: 0.04,
-});
-const road = new THREE.Mesh(roadGeo, roadMat);
-road.rotation.x = -Math.PI / 2;
-road.position.y = 0.0;
-road.receiveShadow = true;
-scene.add(road);
+// Curved Top-Lane Road Ribbon Geometry along L-shaped spline
+function buildRibbonGeometry(uStart, uEnd, l0, l1, steps, yHeight = 0.01) {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const u = lerp(uStart, uEnd, f);
+    const pA = laneToWorld(u, l0);
+    const pB = laneToWorld(u, l1);
+    positions.push(pA.x, yHeight, pA.z, pB.x, yHeight, pB.z);
+    uvs.push(f * 16.0, 0.0, f * 16.0, 1.0);
+    if (i < steps) {
+      const base = i * 2;
+      indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
 
-// Center River Edge (+Z foreground near lane center)
-const riverGeo = new THREE.PlaneGeometry(34, 14);
-const riverMat = new THREE.MeshStandardMaterial({
-  color: 0x12475e,
-  roughness: 0.2,
-  metalness: 0.35,
-  transparent: true,
-  opacity: 0.88,
-});
-const riverMesh = new THREE.Mesh(riverGeo, riverMat);
+const roadMesh = new THREE.Mesh(
+  buildRibbonGeometry(0.01, 0.99, -1.06, 1.06, 160, 0.0),
+  new THREE.MeshStandardMaterial({ map: makeLaneTexture(), roughness: 0.88, metalness: 0.04, side: THREE.DoubleSide })
+);
+roadMesh.receiveShadow = true;
+scene.add(roadMesh);
+
+// Summoner's Rift Diagonal River (from top inner bend southeast toward Baron Pit & mid)
+const [rivStartX, rivStartZ] = srToXZ(2800, 12100);
+const [rivEndX, rivEndZ] = srToXZ(8200, 6800);
+const riverLen = Math.hypot(rivEndX - rivStartX, rivEndZ - rivStartZ);
+const riverMesh = new THREE.Mesh(
+  new THREE.PlaneGeometry(riverLen, 10.5),
+  new THREE.MeshStandardMaterial({
+    color: 0x104c66,
+    roughness: 0.18,
+    metalness: 0.35,
+    transparent: true,
+    opacity: 0.86,
+  })
+);
 riverMesh.rotation.x = -Math.PI / 2;
-riverMesh.position.set(0, -0.015, 11.8);
+riverMesh.rotation.z = -Math.atan2(rivEndZ - rivStartZ, rivEndX - rivStartX);
+riverMesh.position.set((rivStartX + rivEndX) * 0.5, -0.02, (rivStartZ + rivEndZ) * 0.5);
 scene.add(riverMesh);
 
-// Outer Top-Lane Cliff Wall (-Z background)
-const cliffGroup = new THREE.Group();
-const cliffMat = new THREE.MeshStandardMaterial({ color: 0x262e36, roughness: 0.92, flatShading: true });
-for (let x = -52; x <= 52; x += 6.5) {
-  const h = 2.6 + Math.sin(x * 0.37) * 0.7;
-  const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(3.6, 0), cliffMat);
-  rock.position.set(x, h * 0.45, -7.8 - (Math.abs(x) % 2) * 0.6);
-  rock.scale.set(1.3, h * 0.42, 0.9);
+// Iconic Top-Lane Alcove (outside the NW corner bend behind middle bush)
+const alcoveCenter = laneToWorld(0.50, -1.48);
+const alcovePad = new THREE.Mesh(
+  new THREE.CylinderGeometry(5.6, 6.0, 0.16, 20),
+  new THREE.MeshStandardMaterial({ color: 0x2d3730, roughness: 0.92 })
+);
+alcovePad.position.set(alcoveCenter.x, 0.02, alcoveCenter.z);
+alcovePad.receiveShadow = true;
+scene.add(alcovePad);
+
+// Outer West & North Rift Cliffs + Inner Jungle Rock Walls & Trees
+const cliffMat = new THREE.MeshStandardMaterial({ color: 0x252d36, roughness: 0.92, flatShading: true });
+const treeLeafMat = new THREE.MeshStandardMaterial({ color: 0x1e4a2b, roughness: 0.85, flatShading: true });
+function addCliffRock(x, z, r = 3.6, h = 3.2) {
+  const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), cliffMat);
+  rock.position.set(x, h * 0.42, z);
+  rock.scale.set(1.25, h / (r * 1.4), 1.1);
   rock.castShadow = true;
   rock.receiveShadow = true;
-  cliffGroup.add(rock);
+  scene.add(rock);
 }
-scene.add(cliffGroup);
+function addRiftTree(x, z, scale = 1.0) {
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(1.45 * scale, 3.6 * scale, 6), treeLeafMat);
+  cone.position.set(x, 1.8 * scale, z);
+  cone.castShadow = true;
+  scene.add(cone);
+}
+// West outer wall (-X) & North outer wall (-Z)
+for (let z = 44; z >= -52; z -= 7.5) addCliffRock(-56.5, z, 3.8, 3.8 + (Math.abs(z) % 3) * 0.4);
+for (let x = -50; x <= 48; x += 7.5) addCliffRock(x, -56.5, 3.8, 3.8 + (Math.abs(x) % 3) * 0.4);
+// Alcove outer crescent wall around (-41, -44)
+for (let ang = -Math.PI * 0.92; ang <= -Math.PI * 0.15; ang += 0.35) {
+  addCliffRock(alcoveCenter.x + Math.cos(ang) * 7.6, alcoveCenter.z + Math.sin(ang) * 7.6, 2.2, 2.6);
+}
+// Inner Blue & Red Jungle Walls / Tri-bush & Topsides (stay clear of road & river)
+const innerWallPtsSR = [
+  [2800, 5600], [2950, 7400], [3100, 9000], [3800, 10200],
+  [5400, 11800], [7400, 11700], [9200, 11400], [10800, 10600],
+  [5200, 7200], [6400, 8600], [8800, 9200],
+];
+innerWallPtsSR.forEach(([sx, sy], idx) => {
+  const [wx, wz] = srToXZ(sx, sy);
+  addCliffRock(wx, wz, 3.2 + (idx % 2) * 0.8, 3.0);
+  addRiftTree(wx + 2.8, wz + 2.2, 1.15);
+  addRiftTree(wx - 2.6, wz + 2.4, 0.95);
+});
 
-// Three Top-Lane Bushes: (0.405..0.455), (0.475..0.525), (0.545..0.595), lat [-1.0 .. -0.58]
+// Curved Top-Lane 3 Bushes matching TOP_BUSHES exactly
 const BUSH_DEFS = [
   [0.405, 0.455, -1.0, -0.58],
   [0.475, 0.525, -1.0, -0.58],
@@ -848,33 +972,25 @@ const BUSH_DEFS = [
 ];
 const bushVisuals = BUSH_DEFS.map(([p0, p1, l0, l1]) => {
   const grp = new THREE.Group();
-  const cx = toWorldX((p0 + p1) * 0.5);
-  const cz = toWorldZ((l0 + l1) * 0.5);
-  const w = (p1 - p0) * LANE_LEN_WORLD;
-  const d = (l1 - l0) * LANE_HALF_Z;
-
-  // Dark moss pad
   const pad = new THREE.Mesh(
-    new THREE.PlaneGeometry(w, d),
-    new THREE.MeshStandardMaterial({ color: 0x163c22, roughness: 0.95 })
+    buildRibbonGeometry(p0, p1, l0, l1, 10, 0.025),
+    new THREE.MeshStandardMaterial({ color: 0x163d22, roughness: 0.95, side: THREE.DoubleSide })
   );
-  pad.rotation.x = -Math.PI / 2;
-  pad.position.set(cx, 0.015, cz);
   grp.add(pad);
 
-  // Leaf blades / tufts
   const tuftMat = new THREE.MeshStandardMaterial({
-    color: 0x2f7d42,
+    color: 0x2f8545,
     roughness: 0.78,
     transparent: true,
     opacity: 0.92,
   });
   const tufts = [];
-  for (let i = 0; i < 16; i++) {
-    const gx = cx + (((i % 8) / 7) - 0.5) * (w * 0.85);
-    const gz = cz + ((Math.floor(i / 8) - 0.5) * (d * 0.6));
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.45, 1.05, 6), tuftMat);
-    cone.position.set(gx, 0.48, gz);
+  for (let i = 0; i < 18; i++) {
+    const fp = lerp(p0 + 0.004, p1 - 0.004, (i % 9) / 8);
+    const fl = lerp(l0 + 0.06, l1 - 0.06, Math.floor(i / 9));
+    const wp = laneToWorld(fp, fl);
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.25, 6), tuftMat);
+    cone.position.set(wp.x, 0.58, wp.z);
     cone.rotation.z = (Math.random() - 0.5) * 0.25;
     cone.castShadow = true;
     grp.add(cone);
@@ -884,31 +1000,31 @@ const bushVisuals = BUSH_DEFS.map(([p0, p1, l0, l1]) => {
   return { p0, p1, l0, l1, mat: tuftMat, tufts };
 });
 
-// Blue & Red Fountains
+// Blue & Red Fountains placed on curve
 function buildFountain(pos, colorHex) {
-  const x = toWorldX(pos);
+  const wp = laneToWorld(pos, 0.0);
   const grp = new THREE.Group();
   const pad = new THREE.Mesh(
-    new THREE.CylinderGeometry(4.2, 4.6, 0.24, 24),
+    new THREE.CylinderGeometry(5.0, 5.5, 0.28, 24),
     new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 })
   );
-  pad.position.set(x, 0.1, 0);
+  pad.position.set(wp.x, 0.12, wp.z);
   pad.receiveShadow = true;
   grp.add(pad);
 
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(3.4, 3.9, 32),
+    new THREE.RingGeometry(4.1, 4.7, 32),
     new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
   );
   ring.rotation.x = -Math.PI / 2;
-  ring.position.set(x, 0.23, 0);
+  ring.position.set(wp.x, 0.28, wp.z);
   grp.add(ring);
 
   const obelisk = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.95, 0),
+    new THREE.OctahedronGeometry(1.15, 0),
     new THREE.MeshStandardMaterial({ color: colorHex, emissive: colorHex, emissiveIntensity: 0.75 })
   );
-  obelisk.position.set(x, 2.2, 0);
+  obelisk.position.set(wp.x, 2.6, wp.z);
   grp.add(obelisk);
   scene.add(grp);
   return obelisk;
@@ -916,69 +1032,71 @@ function buildFountain(pos, colorHex) {
 const blueObelisk = buildFountain(0.04, 0x3b82f6);
 const redObelisk = buildFountain(0.96, 0xef4444);
 
-// Blue & Red 3D Turrets + Range Indicator Rings
+// Blue & Red Outer Turrets (placed on curve with proportional TURRET_RANGE ring)
+const TURRET_RADIUS_WORLD = 0.065 * CURVE_LEN;
 function buildTurretMesh(side, pos) {
   const colorHex = side === 0 ? 0x3b82f6 : 0xef4444;
-  const x = toWorldX(pos);
+  const wp = laneToWorld(pos, 0.0);
   const grp = new THREE.Group();
-  grp.position.set(x, 0, 0);
+  grp.position.set(wp.x, 0, wp.z);
 
   const base = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.15, 1.45, 0.75, 10),
+    new THREE.CylinderGeometry(1.3, 1.65, 0.85, 10),
     new THREE.MeshStandardMaterial({ color: 0x3b4454, roughness: 0.75 })
   );
-  base.position.y = 0.375;
+  base.position.y = 0.425;
   base.castShadow = true;
   base.receiveShadow = true;
   grp.add(base);
 
   const pillar = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.68, 0.95, 2.7, 8),
+    new THREE.CylinderGeometry(0.76, 1.05, 3.0, 8),
     new THREE.MeshStandardMaterial({ color: 0x525e73, roughness: 0.65 })
   );
-  pillar.position.y = 2.0;
+  pillar.position.y = 2.25;
   pillar.castShadow = true;
   grp.add(pillar);
 
   const trim = new THREE.Mesh(
-    new THREE.TorusGeometry(0.75, 0.12, 8, 20),
+    new THREE.TorusGeometry(0.84, 0.13, 8, 20),
     new THREE.MeshStandardMaterial({ color: colorHex, emissive: colorHex, emissiveIntensity: 0.45 })
   );
   trim.rotation.x = Math.PI / 2;
-  trim.position.y = 3.25;
+  trim.position.y = 3.65;
   grp.add(trim);
 
   const crystal = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.62, 0),
+    new THREE.OctahedronGeometry(0.72, 0),
     new THREE.MeshStandardMaterial({ color: colorHex, emissive: colorHex, emissiveIntensity: 0.9, roughness: 0.2 })
   );
-  crystal.position.y = 4.15;
+  crystal.position.y = 4.65;
   grp.add(crystal);
 
-  // 5 Turret Plate pips
   const plates = [];
   for (let i = 0; i < 5; i++) {
     const ang = -0.8 + i * 0.4 + (side === 0 ? 0 : Math.PI);
     const pip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.45, 0.14),
+      new THREE.BoxGeometry(0.32, 0.52, 0.16),
       new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.4 })
     );
-    pip.position.set(Math.cos(ang) * 1.32, 0.95, Math.sin(ang) * 1.32);
+    pip.position.set(Math.cos(ang) * 1.5, 1.05, Math.sin(ang) * 1.5);
     pip.rotation.y = -ang + Math.PI / 2;
     grp.add(pip);
     plates.push(pip);
   }
 
-  // Range ring on ground (TURRET_RANGE = 0.065 -> 6.5 world units)
   const rangeMat = new THREE.MeshBasicMaterial({
     color: side === 0 ? 0x3b82f6 : 0xef4444,
     side: THREE.DoubleSide,
     transparent: true,
     opacity: 0.16,
   });
-  const rangeRing = new THREE.Mesh(new THREE.RingGeometry(6.35, 6.55, 56), rangeMat);
+  const rangeRing = new THREE.Mesh(
+    new THREE.RingGeometry(TURRET_RADIUS_WORLD - 0.22, TURRET_RADIUS_WORLD, 64),
+    rangeMat
+  );
   rangeRing.rotation.x = -Math.PI / 2;
-  rangeRing.position.y = 0.03;
+  rangeRing.position.y = 0.04;
   grp.add(rangeRing);
 
   scene.add(grp);
@@ -986,10 +1104,11 @@ function buildTurretMesh(side, pos) {
 }
 const turretMeshes = [buildTurretMesh(0, 0.28), buildTurretMesh(1, 0.72)];
 
-// Built-in Stylized 3D Champion Builder
+// Built-in Stylized 3D Champions (proportional to curve scale)
 function buildStylizedChampion(champKey, side) {
   const root = new THREE.Group();
   const rig = new THREE.Group();
+  rig.scale.setScalar(1.22);
   root.add(rig);
 
   const isGaren = champKey === "Garen";
@@ -1000,9 +1119,8 @@ function buildStylizedChampion(champKey, side) {
   const trimMat = new THREE.MeshStandardMaterial({ color: trimCol, roughness: 0.32, metalness: 0.75 });
   const skinMat = new THREE.MeshStandardMaterial({ color: isGaren ? 0xeabf9f : 0x9c6b4e, roughness: 0.65 });
 
-  // Team ring under feet
   const footRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.76, 0.92, 28),
+    new THREE.RingGeometry(0.95, 1.16, 28),
     new THREE.MeshBasicMaterial({
       color: side === 0 ? 0x3b82f6 : 0xef4444,
       side: THREE.DoubleSide,
@@ -1011,10 +1129,9 @@ function buildStylizedChampion(champKey, side) {
     })
   );
   footRing.rotation.x = -Math.PI / 2;
-  footRing.position.y = 0.04;
+  footRing.position.y = 0.05;
   root.add(footRing);
 
-  // Legs
   const leftLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.15, 0.72, 8), darkMat);
   leftLeg.position.set(0, 0.36, -0.22);
   leftLeg.castShadow = true;
@@ -1022,13 +1139,11 @@ function buildStylizedChampion(champKey, side) {
   rightLeg.position.set(0, 0.36, 0.22);
   rig.add(leftLeg, rightLeg);
 
-  // Torso
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.88, isGaren ? 0.88 : 0.72), armorMat);
   torso.position.y = 1.12;
   torso.castShadow = true;
   rig.add(torso);
 
-  // Shoulder Pauldrons
   const pauldronGeo = new THREE.SphereGeometry(isGaren ? 0.34 : 0.28, 10, 8);
   const pL = new THREE.Mesh(pauldronGeo, trimMat);
   pL.position.set(0, 1.48, -0.52);
@@ -1037,7 +1152,6 @@ function buildStylizedChampion(champKey, side) {
   pR.position.z = 0.52;
   rig.add(pL, pR);
 
-  // Cape
   const cape = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 0.72), new THREE.MeshStandardMaterial({
     color: isGaren ? 0x1e40af : 0x450a0a,
     roughness: 0.8,
@@ -1046,23 +1160,19 @@ function buildStylizedChampion(champKey, side) {
   cape.rotation.z = 0.22;
   rig.add(cape);
 
-  // Head + Helmet/Hair
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 10), skinMat);
   head.position.set(0.05, 1.78, 0);
   head.castShadow = true;
   rig.add(head);
 
-  // Arms + Weapons (+X is forward)
   const weaponPivot = new THREE.Group();
   weaponPivot.position.set(0.1, 1.25, 0.52);
   rig.add(weaponPivot);
-
   const offhandPivot = new THREE.Group();
   offhandPivot.position.set(0.1, 1.25, -0.52);
   rig.add(offhandPivot);
 
   if (isGaren) {
-    // Giant Demacian Greatsword
     const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.45, 8), trimMat);
     hilt.rotation.z = -Math.PI / 2;
     hilt.position.set(0.2, 0, 0);
@@ -1076,7 +1186,6 @@ function buildStylizedChampion(champKey, side) {
     blade.castShadow = true;
     weaponPivot.add(hilt, guard, blade);
   } else {
-    // Ambessa Dual Drakehound Curved Blades
     const makeBlade = () => {
       const g = new THREE.Group();
       const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.35, 8), trimMat);
@@ -1096,9 +1205,8 @@ function buildStylizedChampion(champKey, side) {
     offhandPivot.add(makeBlade());
   }
 
-  // W Shield Dome (hidden until active)
   const shieldMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(1.18, 18, 14),
+    new THREE.SphereGeometry(1.48, 18, 14),
     new THREE.MeshBasicMaterial({
       color: isGaren ? 0xfacc15 : 0xef4444,
       transparent: true,
@@ -1106,22 +1214,22 @@ function buildStylizedChampion(champKey, side) {
       wireframe: true,
     })
   );
-  shieldMesh.position.y = 1.05;
+  shieldMesh.position.y = 1.25;
   shieldMesh.visible = false;
   root.add(shieldMesh);
 
-  // Garen E Spinning Ring (hidden until active)
   const spinGroup = new THREE.Group();
   const spinRing = new THREE.Mesh(
-    new THREE.RingGeometry(1.2, 3.6, 32),
+    new THREE.RingGeometry(1.6, 5.2, 32),
     new THREE.MeshBasicMaterial({ color: 0xfde047, side: THREE.DoubleSide, transparent: true, opacity: 0.34 })
   );
   spinRing.rotation.x = -Math.PI / 2;
-  spinRing.position.y = 0.15;
+  spinRing.position.y = 0.18;
   spinGroup.add(spinRing);
   spinGroup.visible = false;
   root.add(spinGroup);
 
+  const startPos = laneToWorld(side === 0 ? 0.27 : 0.73, 0.0);
   scene.add(root);
   return {
     root,
@@ -1143,9 +1251,9 @@ function buildStylizedChampion(champKey, side) {
     aaTimer: 0.0,
     skillTimer: 0.0,
     lastSkill: "",
-    worldX: toWorldX(side === 0 ? 0.27 : 0.73),
-    worldZ: 0,
-    facing: side === 0 ? 0 : Math.PI,
+    worldX: startPos.x,
+    worldZ: startPos.z,
+    worldYaw: worldDirToYaw(localFacingToWorldDir(side === 0 ? 0.27 : 0.73, side === 0 ? 0 : Math.PI)),
   };
 }
 
@@ -1154,7 +1262,7 @@ const champObjs = [
   buildStylizedChampion(metaRed, 1),
 ];
 
-// External GLB Hot-Swap + AnimationMixer Mapping
+// External GLB Hot-Swap + AnimationMixer
 const gltfLoader = new GLTFLoader();
 function mapGlbAnimations(mixer, animations) {
   const mapped = {};
@@ -1209,10 +1317,9 @@ async function loadGlbForSide(side, url, label) {
       (gltf) => {
         if (ch.customGroup) ch.root.remove(ch.customGroup);
         const model = gltf.scene;
-        // Auto-normalize height ~2.1 units
         const box = new THREE.Box3().setFromObject(model);
         const h = Math.max(0.01, box.max.y - box.min.y);
-        const autoScale = 2.1 / h;
+        const autoScale = 2.6 / h;
         model.position.set(0, -box.min.y * autoScale, 0);
         model.traverse((n) => {
           if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; }
@@ -1263,13 +1370,11 @@ function resetBuiltinSide(side) {
   document.getElementById(`status-${sideKey}`).textContent = "Built-in Stylized Model";
 }
 
-// Auto-load local GLB if auto_load_assets_base provided (only via --serve)
 if (AUTO_ASSETS_BASE) {
   loadGlbForSide(0, `${AUTO_ASSETS_BASE}/${metaBlue.toLowerCase()}.glb`, `${metaBlue}.glb`);
   loadGlbForSide(1, `${AUTO_ASSETS_BASE}/${metaRed.toLowerCase()}.glb`, `${metaRed}.glb`);
 }
 
-// Wire GLB file inputs & drag-and-drop & sliders
 [0, 1].forEach((side) => {
   const key = side === 0 ? "blue" : "red";
   const fileInput = document.getElementById(`file-${key}`);
@@ -1310,7 +1415,6 @@ if (AUTO_ASSETS_BASE) {
   };
 });
 
-// Collapsible Drawers
 document.getElementById("models-toggle").onclick = () => {
   const b = document.getElementById("models-body");
   b.classList.toggle("collapsed");
@@ -1329,6 +1433,7 @@ function getOrCreateMinionObj(m) {
   let obj = minionPool.get(m.uid);
   if (obj) return obj;
   const grp = new THREE.Group();
+  grp.scale.setScalar(1.22);
   const teamCol = m.side === 0 ? 0x3b82f6 : 0xef4444;
   const trimCol = m.side === 0 ? 0x93c5fd : 0xfca5a5;
   const bodyMat = new THREE.MeshStandardMaterial({ color: teamCol, roughness: 0.55 });
@@ -1339,22 +1444,22 @@ function getOrCreateMinionObj(m) {
     cart.position.y = 0.28;
     cart.castShadow = true;
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.72, 10), trimMat);
-    barrel.rotation.z = m.side === 0 ? -Math.PI / 2.6 : Math.PI / 2.6;
-    barrel.position.set(m.side === 0 ? 0.25 : -0.25, 0.56, 0);
+    barrel.rotation.z = -Math.PI / 2.6;
+    barrel.position.set(0.25, 0.56, 0);
     grp.add(cart, barrel);
   } else if (m.kind === "caster") {
     const robe = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.72, 8), bodyMat);
     robe.position.y = 0.36;
     robe.castShadow = true;
     const orb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), new THREE.MeshBasicMaterial({ color: trimCol }));
-    orb.position.set(m.side === 0 ? 0.22 : -0.22, 0.65, 0);
+    orb.position.set(0.22, 0.65, 0);
     grp.add(robe, orb);
   } else {
     const body = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.56, 8), bodyMat);
     body.position.y = 0.28;
     body.castShadow = true;
     const shield = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 0.32), trimMat);
-    shield.position.set(m.side === 0 ? 0.24 : -0.24, 0.32, 0);
+    shield.position.set(0.24, 0.32, 0);
     grp.add(body, shield);
   }
 
@@ -1367,25 +1472,25 @@ function getOrCreateMinionObj(m) {
   aggroRing.visible = false;
   grp.add(aggroRing);
 
-  // Minion overhead DOM bar
   const dom = document.createElement("div");
   dom.className = "minion-oh";
   dom.innerHTML = `<div class="minion-oh-fill" style="background:${m.side === 0 ? "#60a5fa" : "#f87171"}"></div>`;
   document.getElementById("overlay-layer").appendChild(dom);
 
+  const wp = laneToWorld(m.pos, m.lat || 0);
   scene.add(grp);
-  obj = { grp, aggroRing, dom, x: toWorldX(m.pos), z: toWorldZ(m.lat) };
+  obj = { grp, aggroRing, dom, x: wp.x, z: wp.z };
   minionPool.set(m.uid, obj);
   return obj;
 }
 
-// Temporary 3D VFX + Projectiles + Floating Combat Text
+// VFX & Projectiles
 const vfxList = [];
 function spawnRingVfx(x, z, colorHex, maxRadius, duration = 0.55) {
   const mat = new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.75 });
   const mesh = new THREE.Mesh(new THREE.RingGeometry(maxRadius * 0.45, maxRadius, 32), mat);
   mesh.rotation.x = -Math.PI / 2;
-  mesh.position.set(x, 0.08, z);
+  mesh.position.set(x, 0.1, z);
   mesh.scale.setScalar(0.25);
   scene.add(mesh);
   vfxList.push({
@@ -1399,12 +1504,12 @@ function spawnRingVfx(x, z, colorHex, maxRadius, duration = 0.55) {
   });
 }
 
-function spawnArcSlashVfx(x, z, facing, colorHex, radius = 3.8, duration = 0.48) {
+function spawnArcSlashVfx(x, z, worldYaw, colorHex, radius = 5.8, duration = 0.48) {
   const mat = new THREE.MeshBasicMaterial({ color: colorHex, side: THREE.DoubleSide, transparent: true, opacity: 0.82 });
   const mesh = new THREE.Mesh(new THREE.RingGeometry(radius * 0.52, radius, 28, 1, -1.1, 2.2), mat);
   mesh.rotation.x = -Math.PI / 2;
-  mesh.rotation.z = -facing;
-  mesh.position.set(x, 0.14, z);
+  mesh.rotation.z = worldYaw;
+  mesh.position.set(x, 0.16, z);
   scene.add(mesh);
   vfxList.push({
     mesh,
@@ -1417,12 +1522,12 @@ function spawnArcSlashVfx(x, z, facing, colorHex, radius = 3.8, duration = 0.48)
   });
 }
 
-function spawnQ2SlamVfx(x, z, facing, duration = 0.6) {
+function spawnQ2SlamVfx(x, z, worldDir, duration = 0.6) {
   const mat = new THREE.MeshBasicMaterial({ color: 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 1.3), mat);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 2.0), mat);
   mesh.rotation.x = -Math.PI / 2;
-  mesh.rotation.z = -facing;
-  mesh.position.set(x + Math.cos(facing) * 2.2, 0.12, z + Math.sin(facing) * 2.2);
+  mesh.rotation.z = worldDirToYaw(worldDir);
+  mesh.position.set(x + worldDir.x * 3.4, 0.14, z + worldDir.z * 3.4);
   scene.add(mesh);
   vfxList.push({
     mesh,
@@ -1435,13 +1540,13 @@ function spawnQ2SlamVfx(x, z, facing, duration = 0.6) {
 function spawnDemacianJusticeSword(tx, tz) {
   const grp = new THREE.Group();
   const bladeMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.92 });
-  const blade = new THREE.Mesh(new THREE.ConeGeometry(0.65, 5.2, 4), bladeMat);
+  const blade = new THREE.Mesh(new THREE.ConeGeometry(0.85, 6.4, 4), bladeMat);
   blade.rotation.x = Math.PI;
-  blade.position.y = 2.6;
-  const hilt = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.28, 0.35), bladeMat);
-  hilt.position.y = 5.1;
+  blade.position.y = 3.2;
+  const hilt = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.32, 0.42), bladeMat);
+  hilt.position.y = 6.3;
   grp.add(blade, hilt);
-  grp.position.set(tx, 9.0, tz);
+  grp.position.set(tx, 10.5, tz);
   scene.add(grp);
   vfxList.push({
     mesh: grp,
@@ -1449,40 +1554,41 @@ function spawnDemacianJusticeSword(tx, tz) {
     maxAge: 0.95,
     update: (dt, age, p) => {
       const fall = Math.min(1.0, p * 3.2);
-      grp.position.y = 9.0 * (1.0 - fall);
+      grp.position.y = 10.5 * (1.0 - fall);
       bladeMat.opacity = p < 0.55 ? 0.95 : 0.95 * (1.0 - (p - 0.55) / 0.45);
     },
   });
-  spawnRingVfx(tx, tz, 0xfacc15, 3.8, 0.8);
+  spawnRingVfx(tx, tz, 0xfacc15, 5.2, 0.8);
 }
 
 function spawnDashAfterimage(x0, z0, x1, z1, colorHex) {
-  const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.6 });
-  const line = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, Math.hypot(x1 - x0, z1 - z0) || 0.1, 8), mat);
-  line.position.set((x0 + x1) * 0.5, 0.85, (z0 + z1) * 0.5);
+  const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.65 });
+  const len = Math.hypot(x1 - x0, z1 - z0) || 0.1;
+  const line = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, len, 8), mat);
+  line.position.set((x0 + x1) * 0.5, 1.0, (z0 + z1) * 0.5);
   line.rotation.z = Math.PI / 2;
-  line.rotation.y = -Math.atan2(z1 - z0, x1 - x0);
+  line.rotation.y = Math.atan2(-(z1 - z0), x1 - x0);
   scene.add(line);
   vfxList.push({
     mesh: line,
     age: 0,
     maxAge: 0.5,
-    update: (dt, age, p) => { mat.opacity = 0.6 * (1.0 - p); },
+    update: (dt, age, p) => { mat.opacity = 0.65 * (1.0 - p); },
   });
 }
 
 function spawnTurretShot(x0, z0, x1, z1, side, targetChamp) {
   const col = targetChamp ? 0xfacc15 : (side === 0 ? 0x60a5fa : 0xf87171);
   const mat = new THREE.MeshBasicMaterial({ color: col });
-  const orb = new THREE.Mesh(new THREE.SphereGeometry(targetChamp ? 0.34 : 0.22, 10, 10), mat);
-  orb.position.set(x0, 4.15, z0);
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(targetChamp ? 0.42 : 0.28, 10, 10), mat);
+  orb.position.set(x0, 4.65, z0);
   scene.add(orb);
   vfxList.push({
     mesh: orb,
     age: 0,
     maxAge: 0.32,
     update: (dt, age, p) => {
-      orb.position.set(lerp(x0, x1, p), lerp(4.15, 0.7, p), lerp(z0, z1, p));
+      orb.position.set(lerp(x0, x1, p), lerp(4.65, 0.8, p), lerp(z0, z1, p));
     },
   });
 }
@@ -1498,8 +1604,8 @@ function spawnFloatText(wx, wy, wz, text, color, fontSize = 14, duration = 1.05)
   floatTexts.push({ el, wx, wy, wz, age: 0, maxAge: duration });
 }
 
-// Projected Champion Overhead DOM Bars
-const ohEls = [0, 1].map((side) => {
+// Projected Champion Overhead Bars
+const ohEls = [0, 1].map(() => {
   const el = document.createElement("div");
   el.className = "overhead-bar";
   el.innerHTML = `
@@ -1520,7 +1626,105 @@ const ohEls = [0, 1].map((side) => {
   return el;
 });
 
-// Key Events Log + Seek Markers
+// Minimap Renderer (Summoner's Rift Top-Left + River View)
+const mmCanvas = document.getElementById("minimapCanvas");
+const mmCtx = mmCanvas.getContext("2d");
+const worldToMM = (wx, wz) => [
+  ((wx / WORLD_SPAN) + 0.5) * mmCanvas.width,
+  ((wz / WORLD_SPAN) + 0.5) * mmCanvas.height,
+];
+const laneToMM = (pos, lat = 0.0) => {
+  const w = laneToWorld(pos, lat);
+  return worldToMM(w.x, w.z);
+};
+function drawMinimap(f) {
+  const W = mmCanvas.width, H = mmCanvas.height;
+  mmCtx.fillStyle = "#0a151d";
+  mmCtx.fillRect(0, 0, W, H);
+
+  // River diagonal
+  mmCtx.strokeStyle = "#165c7a";
+  mmCtx.lineWidth = 10;
+  mmCtx.lineCap = "round";
+  mmCtx.beginPath();
+  const [r0x, r0y] = worldToMM(rivStartX, rivStartZ);
+  const [r1x, r1y] = worldToMM(rivEndX, rivEndZ);
+  mmCtx.moveTo(r0x, r0y);
+  mmCtx.lineTo(r1x, r1y);
+  mmCtx.stroke();
+
+  // Mid & Bot subtle reference lines so Top Lane L-shape pops as Summoner's Rift
+  mmCtx.strokeStyle = "rgba(71, 85, 105, 0.35)";
+  mmCtx.lineWidth = 4;
+  mmCtx.beginPath();
+  mmCtx.moveTo(12, H - 12); mmCtx.lineTo(W - 12, 12);
+  mmCtx.moveTo(12, H - 12); mmCtx.lineTo(W - 12, H - 12); mmCtx.lineTo(W - 12, 12);
+  mmCtx.stroke();
+
+  // L-shaped Top Lane path
+  mmCtx.strokeStyle = "#3c493e";
+  mmCtx.lineWidth = 11;
+  mmCtx.lineJoin = "round";
+  mmCtx.beginPath();
+  for (let i = 0; i <= 40; i++) {
+    const [mx, my] = laneToMM(i / 40, 0);
+    if (i === 0) mmCtx.moveTo(mx, my);
+    else mmCtx.lineTo(mx, my);
+  }
+  mmCtx.stroke();
+
+  // 3 Top bushes on minimap
+  mmCtx.fillStyle = "#22c55e";
+  BUSH_DEFS.forEach(([p0, p1]) => {
+    const [bx, by] = laneToMM((p0 + p1) * 0.5, -0.8);
+    mmCtx.fillRect(bx - 2.5, by - 2.5, 5, 5);
+  });
+
+  // Turrets
+  (f.turrets || []).forEach((t) => {
+    const [tx, ty] = laneToMM(t.pos, t.lat || 0);
+    mmCtx.fillStyle = t.hp > 0 ? (t.side === 0 ? "#60a5fa" : "#f87171") : "#475569";
+    mmCtx.fillRect(tx - 3.5, ty - 3.5, 7, 7);
+  });
+
+  // Minions
+  (f.minions || []).forEach((m) => {
+    const [mx, my] = laneToMM(m.pos, m.lat || 0);
+    mmCtx.fillStyle = m.side === 0 ? "#93c5fd" : "#fca5a5";
+    mmCtx.beginPath();
+    mmCtx.arc(mx, my, m.kind === "cannon" ? 2.2 : 1.4, 0, Math.PI * 2);
+    mmCtx.fill();
+  });
+
+  // Champions
+  (f.champs || []).forEach((c, sIdx) => {
+    if (c.dead) return;
+    const [cx, cy] = laneToMM(c.pos, c.lat || 0);
+    mmCtx.fillStyle = sIdx === 0 ? "#2563eb" : "#dc2626";
+    mmCtx.beginPath();
+    mmCtx.arc(cx, cy, 4.8, 0, Math.PI * 2);
+    mmCtx.fill();
+    mmCtx.strokeStyle = "#f8fafc";
+    mmCtx.lineWidth = 1.4;
+    mmCtx.stroke();
+  });
+}
+
+// Click minimap to jump camera to clicked spot
+mmCanvas.onclick = (e) => {
+  const rect = mmCanvas.getBoundingClientRect();
+  const nx = (e.clientX - rect.left) / rect.width;
+  const ny = (e.clientY - rect.top) / rect.height;
+  const wx = (nx - 0.5) * WORLD_SPAN;
+  const wz = (ny - 0.5) * WORLD_SPAN;
+  camMode = "manual";
+  document.querySelectorAll(".cam-btn").forEach((b) => b.classList.remove("active"));
+  const delta = new THREE.Vector3(wx - controls.target.x, 0, wz - controls.target.z);
+  controls.target.set(wx, 0.5, wz);
+  camera.position.add(delta);
+};
+
+// Key Events & Seek Markers
 const seek = document.getElementById("seek");
 seek.max = Math.max(0, frames.length - 1);
 const markersEl = document.getElementById("markers");
@@ -1586,7 +1790,6 @@ frames.forEach((f, idx) => {
 });
 document.getElementById("ev-count").textContent = String(evCount);
 
-// HUD Rendering Helper
 function updateChampHud(domId, c, actionIdx, isBlue) {
   const el = document.getElementById(domId);
   const hpPct = Math.max(0, Math.min(100, (c.hp / Math.max(1, c.max_hp)) * 100));
@@ -1628,7 +1831,6 @@ function updateChampHud(domId, c, actionIdx, isBlue) {
   `;
 }
 
-// Playback & Camera State
 let frameFloat = 0;
 let playing = true;
 let speed = 2;
@@ -1682,56 +1884,62 @@ window.addEventListener("resize", () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-// Trigger 3D VFX from frame events
 function triggerFrameEvents(fIdx) {
   const f = frames[fIdx];
   if (!f || !f.events) return;
   for (const ev of f.events) {
     const ch = ev.side !== undefined && ev.side !== null ? champObjs[ev.side] : null;
-    const x = ev.pos !== undefined ? toWorldX(ev.pos) : 0;
-    const z = ev.lat !== undefined ? toWorldZ(ev.lat) : 0;
+    const pPos = ev.pos !== undefined ? ev.pos : 0.5;
+    const pLat = ev.lat !== undefined ? ev.lat : 0.0;
+    const wp = laneToWorld(pPos, pLat);
     if (ev.type === "cast") {
       if (ch) { ch.skillTimer = 0.45; ch.lastSkill = ev.skill; }
-      const tx = ev.tx !== undefined ? toWorldX(ev.tx) : x;
-      const tz = ev.tlat !== undefined ? toWorldZ(ev.tlat) : z;
+      const tw = ev.tx !== undefined ? laneToWorld(ev.tx, ev.tlat || 0.0) : wp;
+      const wDir = localFacingToWorldDir(pPos, ev.facing !== undefined ? ev.facing : (ev.side === 0 ? 0 : Math.PI));
+      const wYaw = worldDirToYaw(wDir);
       if (ev.skill === "Q" || ev.skill === "Q1") {
-        spawnArcSlashVfx(x, z, ev.facing || (ch ? ch.facing : 0), ev.side === 0 ? 0xfacc15 : 0xef4444, 3.8);
+        spawnArcSlashVfx(wp.x, wp.z, wYaw, ev.side === 0 ? 0xfacc15 : 0xef4444, 5.8);
       } else if (ev.skill === "Q2") {
-        spawnQ2SlamVfx(x, z, ev.facing || (ch ? ch.facing : 0));
+        spawnQ2SlamVfx(wp.x, wp.z, wDir);
       } else if (ev.skill === "W") {
-        spawnRingVfx(x, z, ev.side === 0 ? 0xfbbf24 : 0xdc2626, 2.0, 0.55);
+        spawnRingVfx(wp.x, wp.z, ev.side === 0 ? 0xfbbf24 : 0xdc2626, 2.8, 0.55);
       } else if (ev.skill === "E") {
-        spawnRingVfx(x, z, ev.side === 0 ? 0xfde047 : 0xf87171, 3.4, 0.55);
+        spawnRingVfx(wp.x, wp.z, ev.side === 0 ? 0xfde047 : 0xf87171, 5.2, 0.55);
       } else if (ev.skill === "R") {
         if (ev.side === 0 && metaBlue === "Garen") {
-          spawnDemacianJusticeSword(tx, tz);
+          spawnDemacianJusticeSword(tw.x, tw.z);
         } else {
-          spawnDashAfterimage(x, z, tx, tz, 0xdc2626);
-          spawnRingVfx(tx, tz, 0xef4444, 3.5, 0.7);
+          spawnDashAfterimage(wp.x, wp.z, tw.x, tw.z, 0xdc2626);
+          spawnRingVfx(tw.x, tw.z, 0xef4444, 5.2, 0.7);
         }
       }
     } else if (ev.type === "aa") {
       if (ch) ch.aaTimer = 0.28;
       if (ev.empowered && ev.tx !== undefined) {
-        spawnRingVfx(toWorldX(ev.tx), toWorldZ(ev.tlat), 0xf97316, 1.3, 0.35);
+        const tw = laneToWorld(ev.tx, ev.tlat || 0.0);
+        spawnRingVfx(tw.x, tw.z, 0xf97316, 1.8, 0.35);
       }
     } else if (ev.type === "dash") {
-      spawnDashAfterimage(toWorldX(ev.from), toWorldZ(ev.from_lat), toWorldX(ev.to), toWorldZ(ev.to_lat), 0xf97316);
+      const pFrom = laneToWorld(ev.from, ev.from_lat || 0.0);
+      const pTo = laneToWorld(ev.to, ev.to_lat || 0.0);
+      spawnDashAfterimage(pFrom.x, pFrom.z, pTo.x, pTo.z, 0xf97316);
     } else if (ev.type === "dmg") {
       const col = ev.dtype === "true" ? "#f8fafc" : (ev.turret ? "#facc15" : "#fb7185");
-      spawnFloatText(x, 2.8, z, `-${Math.round(ev.dmg)}`, col, ev.dmg >= 140 ? 17 : 13, 0.95);
+      spawnFloatText(wp.x, 3.2, wp.z, `-${Math.round(ev.dmg)}`, col, ev.dmg >= 140 ? 17 : 13, 0.95);
     } else if (ev.type === "cs") {
-      spawnFloatText(x, 1.4, z, `+${ev.gold}g`, "#facc15", 12, 0.85);
+      spawnFloatText(wp.x, 1.6, wp.z, `+${ev.gold}g`, "#facc15", 12, 0.85);
     } else if (ev.type === "plate") {
-      spawnFloatText(x, 4.5, z, `PLATE +${125 * ev.plates}g`, "#fbbf24", 16, 1.4);
-      spawnRingVfx(x, z, 0xfbbf24, 3.2, 0.7);
+      spawnFloatText(wp.x, 5.2, wp.z, `PLATE +${125 * ev.plates}g`, "#fbbf24", 16, 1.4);
+      spawnRingVfx(wp.x, wp.z, 0xfbbf24, 4.4, 0.7);
     } else if (ev.type === "bush_aggro_drop") {
-      spawnFloatText(x, 3.3, z, "AGGRO DROP", "#4ade80", 13, 1.2);
+      spawnFloatText(wp.x, 3.6, wp.z, "AGGRO DROP", "#4ade80", 13, 1.2);
     } else if (ev.type === "kill") {
-      spawnFloatText(x, 3.8, z, "SOLO KILL!", "#fde047", 19, 1.8);
-      spawnRingVfx(x, z, ev.side === 0 ? 0x3b82f6 : 0xef4444, 4.5, 1.0);
+      spawnFloatText(wp.x, 4.2, wp.z, "SOLO KILL!", "#fde047", 19, 1.8);
+      spawnRingVfx(wp.x, wp.z, ev.side === 0 ? 0x3b82f6 : 0xef4444, 6.0, 1.0);
     } else if (ev.type === "turret_shot") {
-      spawnTurretShot(toWorldX(ev.from), toWorldZ(ev.from_lat), toWorldX(ev.to), toWorldZ(ev.to_lat), ev.turret_side, ev.target_champ);
+      const pFrom = laneToWorld(ev.from, ev.from_lat || 0.0);
+      const pTo = laneToWorld(ev.to, ev.to_lat || 0.0);
+      spawnTurretShot(pFrom.x, pFrom.z, pTo.x, pTo.z, ev.turret_side, ev.target_champ);
       if (ev.target_champ && turretMeshes[ev.turret_side]) {
         turretMeshes[ev.turret_side].alertTimer = 1.2;
       }
@@ -1739,7 +1947,6 @@ function triggerFrameEvents(fIdx) {
   }
 }
 
-// 3D -> 2D Screen Projection helper
 const projVec = new THREE.Vector3();
 function projectToScreen(wx, wy, wz) {
   projVec.set(wx, wy, wz).project(camera);
@@ -1783,7 +1990,6 @@ function animate(now) {
     lastAppliedEventFrame = idx0;
   }
 
-  // Rotate Nexus Crystals & Turret Crystals
   blueObelisk.rotation.y += dt * 1.4;
   redObelisk.rotation.y -= dt * 1.4;
   turretMeshes.forEach((tm, sIdx) => {
@@ -1802,7 +2008,6 @@ function animate(now) {
     }
   });
 
-  // Update Top-Lane Bush Transparency when champions are hidden inside
   bushVisuals.forEach((bv, bi) => {
     const occupied = f0.champs.some((c) => {
       if (c.dead) return false;
@@ -1814,7 +2019,6 @@ function animate(now) {
     });
   });
 
-  // Interpolate Champions
   const f1MinionMap = new Map((f1.minions || []).map((m) => [m.uid, m]));
   [0, 1].forEach((side) => {
     const c0 = f0.champs[side];
@@ -1822,15 +2026,18 @@ function animate(now) {
     const ch = champObjs[side];
     const jumpReset = Math.abs(c1.pos - c0.pos) > 0.25;
     const tAlpha = jumpReset ? 0.0 : alpha;
-    const px = toWorldX(lerp(c0.pos, c1.pos, tAlpha));
-    const pz = toWorldZ(lerp(c0.lat || 0, c1.lat || 0, tAlpha));
-    const moved = Math.hypot(px - ch.worldX, pz - ch.worldZ) > 0.004;
-    ch.worldX = px;
-    ch.worldZ = pz;
-    ch.facing = lerpAngle(ch.facing, c0.facing !== undefined ? c0.facing : (side === 0 ? 0 : Math.PI), 0.28);
+    const iPos = lerp(c0.pos, c1.pos, tAlpha);
+    const iLat = lerp(c0.lat || 0, c1.lat || 0, tAlpha);
+    const wp = laneToWorld(iPos, iLat);
+    const moved = Math.hypot(wp.x - ch.worldX, wp.z - ch.worldZ) > 0.004;
+    ch.worldX = wp.x;
+    ch.worldZ = wp.z;
 
-    ch.root.position.set(px, c0.dead ? -0.8 : 0, pz);
-    ch.root.rotation.y = -ch.facing;
+    const targetDir = localFacingToWorldDir(iPos, c0.facing !== undefined ? c0.facing : (side === 0 ? 0 : Math.PI));
+    ch.worldYaw = lerpAngle(ch.worldYaw, worldDirToYaw(targetDir), 0.28);
+
+    ch.root.position.set(wp.x, c0.dead ? -0.9 : 0, wp.z);
+    ch.root.rotation.y = ch.worldYaw;
     ch.root.visible = !c0.dead;
     ch.shieldMesh.visible = !c0.dead && (c0.w_shield > 0 || c0.shield > 1);
     ch.spinGroup.visible = !c0.dead && c0.e_spin > 0;
@@ -1838,7 +2045,6 @@ function animate(now) {
     if (ch.aaTimer > 0) ch.aaTimer = Math.max(0, ch.aaTimer - dt);
     if (ch.skillTimer > 0) ch.skillTimer = Math.max(0, ch.skillTimer - dt);
 
-    // Built-in or GLB Animation
     if (ch.mixer) {
       ch.mixer.update(dt * Math.min(2.5, speed * 0.65));
       if (c0.dead) playGlbSlot(ch, "death");
@@ -1862,16 +2068,15 @@ function animate(now) {
         ch.weaponPivot.rotation.y = swing * 0.4;
       }
       if (c0.recall > 0) {
-        spawnRingVfx(px, pz, 0x38bdf8, 1.4, 0.15);
+        spawnRingVfx(wp.x, wp.z, 0x38bdf8, 1.8, 0.15);
       }
     }
 
-    // Update Overhead Bar
     const oh = ohEls[side];
     if (c0.dead) {
       oh.style.display = "none";
     } else {
-      const scr = projectToScreen(px, 2.85, pz);
+      const scr = projectToScreen(wp.x, 3.35, wp.z);
       oh.style.display = scr.visible ? "block" : "none";
       oh.style.left = `${scr.x}px`;
       oh.style.top = `${scr.y}px`;
@@ -1896,7 +2101,6 @@ function animate(now) {
       if (c0.tp > 0) st.push(`TP ${c0.tp.toFixed(1)}s`);
       oh.querySelector(".oh-status").textContent = st.join(" • ");
 
-      // Garen R execute threshold marker on enemy bar
       const execEl = oh.querySelector(".oh-exec-marker");
       if (side === 1 && f0.champs[0].lvl >= 6 && f0.champs[0].r_cd <= 0.1 && metaBlue === "Garen") {
         const g = f0.champs[0];
@@ -1913,18 +2117,22 @@ function animate(now) {
     }
   });
 
-  // Update Minions (Interpolated by uid)
+  // Update Minions along curved L-lane
   const activeUids = new Set();
   (f0.minions || []).forEach((m0) => {
     activeUids.add(m0.uid);
     const obj = getOrCreateMinionObj(m0);
     const m1 = f1MinionMap.get(m0.uid);
-    const mx = toWorldX(m1 ? lerp(m0.pos, m1.pos, alpha) : m0.pos);
-    const mz = toWorldZ(m1 ? lerp(m0.lat || 0, m1.lat || 0, alpha) : (m0.lat || 0));
-    obj.grp.position.set(mx, 0, mz);
+    const mp = m1 ? lerp(m0.pos, m1.pos, alpha) : m0.pos;
+    const ml = m1 ? lerp(m0.lat || 0, m1.lat || 0, alpha) : (m0.lat || 0);
+    const wp = laneToWorld(mp, ml);
+    const tan = curveTangentAt(mp);
+    const dir = m0.side === 0 ? tan : tan.clone().negate();
+    obj.grp.position.set(wp.x, 0, wp.z);
+    obj.grp.rotation.y = worldDirToYaw(dir);
     obj.aggroRing.visible = Boolean(m0.aggro);
 
-    const scr = projectToScreen(mx, 1.05, mz);
+    const scr = projectToScreen(wp.x, 1.3, wp.z);
     obj.dom.style.display = scr.visible ? "block" : "none";
     obj.dom.style.left = `${scr.x}px`;
     obj.dom.style.top = `${scr.y}px`;
@@ -1939,7 +2147,6 @@ function animate(now) {
     }
   }
 
-  // Step 3D VFX
   for (let i = vfxList.length - 1; i >= 0; i--) {
     const v = vfxList[i];
     v.age += dt;
@@ -1951,12 +2158,11 @@ function animate(now) {
     }
   }
 
-  // Step Floating Combat Texts
   for (let i = floatTexts.length - 1; i >= 0; i--) {
     const ft = floatTexts[i];
     ft.age += dt;
     const p = Math.min(1.0, ft.age / ft.maxAge);
-    const scr = projectToScreen(ft.wx, ft.wy + p * 1.4, ft.wz);
+    const scr = projectToScreen(ft.wx, ft.wy + p * 1.6, ft.wz);
     ft.el.style.display = scr.visible ? "block" : "none";
     ft.el.style.left = `${scr.x}px`;
     ft.el.style.top = `${scr.y}px`;
@@ -1967,10 +2173,10 @@ function animate(now) {
     }
   }
 
-  // Smart Camera Modes
+  // Camera tracking (LoL isometric view looking northwest at lane)
   let targetX = null;
-  let targetZ = 0;
-  let desiredOffset = new THREE.Vector3(-4.5, 20.5, 19.5);
+  let targetZ = null;
+  let desiredOffset = new THREE.Vector3(6.0, 27.0, 27.0);
   if (camMode === "blue") {
     targetX = champObjs[0].worldX;
     targetZ = champObjs[0].worldZ;
@@ -1978,11 +2184,10 @@ function animate(now) {
     targetX = champObjs[1].worldX;
     targetZ = champObjs[1].worldZ;
   } else if (camMode === "overview") {
-    targetX = 0;
-    targetZ = 0;
-    desiredOffset.set(0, 42, 34);
-  } else {
-    // Auto Duel: midpoint if close, else Blue Garen
+    targetX = centerWorld.x + 8.0;
+    targetZ = centerWorld.z + 18.0;
+    desiredOffset.set(16.0, 72.0, 56.0);
+  } else if (camMode === "auto") {
     const b0 = f0.champs[0], r0 = f0.champs[1];
     if (!b0.dead && !r0.dead && Math.abs(b0.pos - r0.pos) <= 0.24) {
       targetX = (champObjs[0].worldX + champObjs[1].worldX) * 0.5;
@@ -2008,7 +2213,6 @@ function animate(now) {
   }
   controls.update();
 
-  // Throttle HUD DOM text updates per keyframe change
   if (idx0 !== lastUiIdx) {
     lastUiIdx = idx0;
     const b = f0.champs[0], r = f0.champs[1];
@@ -2019,6 +2223,7 @@ function animate(now) {
     document.getElementById("sb-diff").textContent = `Gold Diff ${gd >= 0 ? "+" : ""}${gd}g`;
     updateChampHud("hud-blue", b, f0.actions[0], true);
     updateChampHud("hud-red", r, f0.actions[1], false);
+    drawMinimap(f0);
   }
 
   renderer.render(scene, camera);
@@ -2039,7 +2244,7 @@ def render_replay_3d_html(
     ddragon_version: str = "16.24.1",
     auto_load_assets_base: str | None = None,
 ) -> Path:
-    """Write a standalone Three.js 3D isometric LoL-style replay viewer HTML."""
+    """Write a standalone Three.js 3D isometric Summoner's Rift Top-Lane replay viewer HTML."""
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     meta = replay_data.get("meta") or {}

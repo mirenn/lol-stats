@@ -725,7 +725,20 @@ class TopLaneSimEngine:
             })
 
     def _target_enemy_minion(self, c: ChampionState, *, low_hp_first: bool = True) -> MinionEntity | None:
-        enemies = [m for m in self.minions if m.side != c.side and m.hp > 0.0]
+        enemy_turret = self.turrets[1 - c.side]
+        ally_minions = [am for am in self.minions if am.side == c.side and am.hp > 0.0]
+        enemies = [
+            m
+            for m in self.minions
+            if m.side != c.side
+            and m.hp > 0.0
+            and (
+                enemy_turret.hp <= 0.0
+                or (0.36 <= m.pos <= 0.64)
+                or dist_2d(m.pos, m.lat, c.pos, c.lat) <= 0.14
+                or any(dist_2d(m.pos, m.lat, am.pos, am.lat) <= 0.14 for am in ally_minions)
+            )
+        ]
         if not enemies:
             return None
         if low_hp_first:
@@ -1118,7 +1131,29 @@ class TopLaneSimEngine:
             key=lambda m: self._s_self(m.pos, c.side),
             default=None,
         )
+        front_ally_minion = max(
+            (m for m in self.minions if m.side == c.side and m.hp > 0.0),
+            key=lambda m: self._s_self(m.pos, c.side),
+            default=None,
+        )
         max_safe_under_turret = enemy_turret.pos - fwd * (TURRET_RANGE + 0.015)
+        lane_wait_pos = 0.45 if c.side == 0 else 0.55
+
+        def _clamp_lane_safe(pos_val: float) -> float:
+            if enemy_turret.hp <= 0.0:
+                return pos_val
+            if c.side == 0:
+                cap = max_safe_under_turret
+                if not opp.is_dead:
+                    wave_cap = max(lane_wait_pos, (front_ally_minion.pos + 0.03) if front_ally_minion is not None else lane_wait_pos)
+                    cap = min(cap, wave_cap)
+                return min(pos_val, cap)
+            else:
+                cap = max_safe_under_turret
+                if not opp.is_dead:
+                    wave_cap = min(lane_wait_pos, (front_ally_minion.pos - 0.03) if front_ally_minion is not None else lane_wait_pos)
+                    cap = max(cap, wave_cap)
+                return max(pos_val, cap)
 
         def _move_toward_2d(target_pos: float, target_lat: float = 0.0) -> None:
             dx = target_pos - c.pos
@@ -1151,34 +1186,35 @@ class TopLaneSimEngine:
             return
 
         if action == Action.HOLD_SPACE:
-            anchor = wave_enemy.pos - fwd * 0.08 if wave_enemy else LANE_CENTER_POS
-            if c.side == 0:
-                anchor = min(anchor, max_safe_under_turret)
+            if wave_enemy:
+                anchor = wave_enemy.pos - fwd * 0.08
+            elif nearest_ally_minion is not None:
+                anchor = max(lane_wait_pos, nearest_ally_minion.pos - fwd * 0.03) if c.side == 0 else min(lane_wait_pos, nearest_ally_minion.pos - fwd * 0.03)
             else:
-                anchor = max(anchor, max_safe_under_turret)
-            _move_toward_2d(anchor, 0.0)
+                anchor = lane_wait_pos
+            _move_toward_2d(_clamp_lane_safe(anchor), 0.0)
             return
 
         if action == Action.FREEZE_THIN:
-            anchor = wave_enemy.pos - fwd * 0.025 if wave_enemy else own_turret.pos + fwd * 0.12
+            anchor = wave_enemy.pos - fwd * 0.025 if wave_enemy else lane_wait_pos
             target_lat = wave_enemy.lat * 0.45 if wave_enemy else 0.0
-            _move_toward_2d(anchor, target_lat)
+            _move_toward_2d(_clamp_lane_safe(anchor), target_lat)
             if wave_enemy and wave_enemy.hp <= c.total_ad() * 1.15:
                 self._perform_aa(c, None, wave_enemy, dt)
             return
 
         if action == Action.LAST_HIT:
             if wave_enemy:
-                _move_toward_2d(wave_enemy.pos - fwd * 0.012, wave_enemy.lat)
+                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * 0.012), wave_enemy.lat)
                 if wave_enemy.hp <= c.total_ad() * 1.25:
                     self._perform_aa(c, None, wave_enemy, dt)
             else:
-                _move_toward_2d(LANE_CENTER_POS, 0.0)
+                _move_toward_2d(lane_wait_pos, 0.0)
             return
 
         if action == Action.PUSH_WAVE:
             if wave_enemy:
-                _move_toward_2d(wave_enemy.pos - fwd * 0.01, wave_enemy.lat)
+                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * 0.01), wave_enemy.lat)
                 self._perform_aa(c, None, wave_enemy, dt)
                 if c.champion_key == "Garen" and c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= ABILITY_RANGE:
                     self._cast_e(c, opp)
@@ -1205,7 +1241,7 @@ class TopLaneSimEngine:
                             "empowered": False,
                         })
                 else:
-                    _move_toward_2d(safe_anchor if nearest_ally_minion is None else max_safe_under_turret, 0.0)
+                    _move_toward_2d(lane_wait_pos if nearest_ally_minion is None else _clamp_lane_safe(safe_anchor if nearest_ally_minion is None else max_safe_under_turret), 0.0)
             return
 
         if action == Action.TRADE_Q:
@@ -1631,7 +1667,7 @@ class TopLaneSimEngine:
         if c.deaths > prev_deaths:
             reward -= 2.50
         if len(c.recalls) > prev_recalls and (c.item_gold_spent - prev_spent) >= 600:
-            reward += 0.25
+            reward += 0.45
 
         if terminated:
             # Terminal evaluation scaled to laning phase gold/xp advantage
