@@ -24,6 +24,7 @@ from .mechanics import (
     TurretState,
 )
 from .opponents import OpponentPoolPolicy, ScriptedPolicy, evaluate_policy
+from .replay import record_episode_replay, render_replay_gif, render_replay_html
 
 __all__ = [
     "ACTION_NAMES",
@@ -49,4 +50,7 @@ __all__ = [
     "evaluate_policy",
     "fetch_ddragon_champion_stats",
     "lol_stat_at_level",
+    "record_episode_replay",
+    "render_replay_gif",
+    "render_replay_html",
 ]

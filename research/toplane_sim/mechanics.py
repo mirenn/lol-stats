@@ -261,6 +261,7 @@ class TopLaneSimEngine:
         red_build_mode: str = "standard",
         champion_stats_override: dict[str, ChampionBaseStats] | None = None,
         calibration_weights: dict[str, float] | None = None,
+        record_replay: bool = False,
         seed: int = 42,
     ) -> None:
         self.blue_champ_key = blue_champ
@@ -284,6 +285,7 @@ class TopLaneSimEngine:
             red_build_mode, GAREN_BUILD_PATHS["standard"]
         )
         self.calibration_weights = calibration_weights or {}
+        self.record_replay = record_replay
         self.base_seed = seed
         self.rng = random.Random(seed)
 
@@ -298,6 +300,8 @@ class TopLaneSimEngine:
         self.minute_snapshots: list[dict[str, Any]] = []
         self._last_snapshot_minute: int = 0
         self.episode_id: int = 0
+        self.replay_frames: list[dict[str, Any]] = []
+        self._pending_events: list[dict[str, Any]] = []
 
         self.reset(seed=seed)
 
@@ -367,9 +371,15 @@ class TopLaneSimEngine:
         ]
         self.minute_snapshots = []
         self._last_snapshot_minute = 0
+        self.replay_frames = []
+        self._pending_events = []
         self._record_minute_snapshot(minute=1)
         self._last_snapshot_minute = 1
         return self.get_observation(0)
+
+    def _log_replay_event(self, ev: dict[str, Any]) -> None:
+        if self.record_replay:
+            self._pending_events.append(ev)
 
     def _apply_skill_point(self, c: ChampionState, skill: str) -> None:
         c.skill_history.append(skill)
@@ -582,6 +592,12 @@ class TopLaneSimEngine:
             killer.current_gold += 300.0
             killer.total_gold += 300.0
             self._grant_xp(killer, 140 + 40 * victim.level)
+        self._log_replay_event({
+            "type": "kill",
+            "side": killer_side,
+            "victim_side": victim.side,
+            "pos": round(victim.pos, 4),
+        })
 
     def _can_afford_any_item(self, c: ChampionState) -> bool:
         for target_id in c.build_path:
@@ -632,6 +648,11 @@ class TopLaneSimEngine:
 
         if record_recall and ((from_channel and not was_at_fountain) or bought):
             c.recalls.append({"t": round(self.t, 1), "items": bought})
+            self._log_replay_event({
+                "type": "recall_done",
+                "side": c.side,
+                "items": list(bought),
+            })
 
     def _target_enemy_minion(self, c: ChampionState, *, low_hp_first: bool = True) -> MinionEntity | None:
         enemies = [m for m in self.minions if m.side != c.side and m.hp > 0.0]
@@ -648,9 +669,13 @@ class TopLaneSimEngine:
             return
         fwd = self._dir_forward(c.side)
         if opp.e_spin_rem > 0.0 or (c.hp / max(1.0, c.max_hp)) < 0.55:
+            old_pos = c.pos
             c.pos = max(0.03, min(0.97, c.pos - 0.028 * fwd))
+            self._log_replay_event({"type": "dash", "side": c.side, "from": round(old_pos, 4), "to": round(c.pos, 4)})
         elif (opp.hp / max(1.0, opp.max_hp)) < 0.35:
+            old_pos = c.pos
             c.pos = max(0.03, min(0.97, c.pos + 0.022 * fwd))
+            self._log_replay_event({"type": "dash", "side": c.side, "from": round(old_pos, 4), "to": round(c.pos, 4)})
 
     def _cast_q(self, c: ChampionState, opp: ChampionState) -> None:
         if c.q_rank <= 0 or c.q_cd > 0.0 or c.silence_rem > 0.0:
@@ -666,6 +691,7 @@ class TopLaneSimEngine:
                 raw = 30.0 + 30.0 * (c.q_rank - 1) + 1.50 * c.total_ad()
                 self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical", is_aa=True)
                 opp.silence_rem = max(opp.silence_rem, 1.5)
+            self._log_replay_event({"type": "cast", "side": c.side, "skill": "Q", "pos": round(c.pos, 4)})
             return
 
         # Ambessa Q1 -> Q2
@@ -709,6 +735,12 @@ class TopLaneSimEngine:
         for m in self.minions:
             if m.side != c.side and abs(m.pos - c.pos) <= ABILITY_RANGE:
                 m.hp -= 45.0 + 20.0 * (c.q_rank - 1) + 0.45 * c.bonus_ad()
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "Q2" if is_q2 else "Q1",
+            "pos": round(c.pos, 4),
+        })
         self._ambessa_passive_dash(c, opp)
 
     def _cast_w(self, c: ChampionState) -> None:
@@ -723,11 +755,13 @@ class TopLaneSimEngine:
             c.w_dr_rem = 4.0
             c.w_shield_rem = 2.5
             c.shield = max(c.shield, 65.0 + 20.0 * (c.w_rank - 1) + 0.18 * c.bonus_hp())
+            self._log_replay_event({"type": "cast", "side": c.side, "skill": "W", "pos": round(c.pos, 4)})
         else:
             c.ambessa_empowered_aa = True
             c.w_shield_rem = 1.5
             c.w_counter_ready = True
             c.shield = max(c.shield, 60.0 + 25.0 * (c.w_rank - 1) + 1.20 * c.bonus_ad())
+            self._log_replay_event({"type": "cast", "side": c.side, "skill": "W", "pos": round(c.pos, 4)})
             self._ambessa_passive_dash(c, self.champs[1 - c.side])
 
     def _cast_e(self, c: ChampionState, opp: ChampionState) -> None:
@@ -740,6 +774,7 @@ class TopLaneSimEngine:
 
         if c.champion_key == "Garen":
             c.e_spin_rem = 3.0
+            self._log_replay_event({"type": "cast", "side": c.side, "skill": "E", "pos": round(c.pos, 4)})
         else:
             c.ambessa_empowered_aa = True
             if abs(c.pos - opp.pos) <= ABILITY_RANGE + 0.01 and not opp.is_dead:
@@ -757,6 +792,7 @@ class TopLaneSimEngine:
             for m in self.minions:
                 if m.side != c.side and abs(m.pos - c.pos) <= ABILITY_RANGE:
                     m.hp -= 45.0 + 20.0 * (c.e_rank - 1) + 0.45 * c.bonus_ad()
+            self._log_replay_event({"type": "cast", "side": c.side, "skill": "E", "pos": round(c.pos, 4)})
             self._ambessa_passive_dash(c, opp)
 
     def _cast_r(self, c: ChampionState, opp: ChampionState) -> None:
@@ -775,6 +811,7 @@ class TopLaneSimEngine:
                 opp.ignite_dot_rem = 5.0
                 opp.ignite_dps = (70.0 + 20.0 * c.level) / 5.0
                 opp.grievous_rem = 5.0
+            self._log_replay_event({"type": "cast", "side": c.side, "skill": "R", "pos": round(opp.pos, 4)})
         else:
             if dist > R_AMBESSA_RANGE:
                 return
@@ -793,6 +830,7 @@ class TopLaneSimEngine:
                 armor_pen_pct=0.10 * c.ambessa_r_passive,
             )
             c.hp = min(c.max_hp, c.hp + dealt * 0.15)
+            self._log_replay_event({"type": "cast", "side": c.side, "skill": "R", "pos": round(c.pos, 4)})
 
     def _perform_aa(self, c: ChampionState, target_champ: ChampionState | None, target_minion: MinionEntity | None, dt: float) -> None:
         if c.aa_cd > 0.0 or c.suppress_rem > 0.0:
@@ -995,6 +1033,12 @@ class TopLaneSimEngine:
                 plate_recipient.plates_taken += broken
                 plate_recipient.current_gold += gold
                 plate_recipient.total_gold += gold
+                self._log_replay_event({
+                    "type": "plate",
+                    "side": plate_recipient.side,
+                    "turret_side": turret.side,
+                    "plates": broken,
+                })
 
     def _step_minions_and_turrets(self, dt: float) -> None:
         # Step minions
@@ -1095,6 +1139,13 @@ class TopLaneSimEngine:
                     )
                     turret.heat_stacks = min(3, turret.heat_stacks + 1)
                     turret.attack_cd = 1.2
+                    self._log_replay_event({
+                        "type": "turret_shot",
+                        "turret_side": turret.side,
+                        "from": turret.pos,
+                        "to": round(enemy_champ.pos, 4),
+                        "target_champ": True,
+                    })
                 elif target_minion is not None:
                     # Turret kills cannon in ~8 hits, melee in ~2-3, caster in ~1-2
                     m_dmg = target_minion.max_hp * (
@@ -1104,6 +1155,13 @@ class TopLaneSimEngine:
                     if target_minion.hp <= 0.0:
                         self._award_minion_death(target_minion, killer_side=None)
                     turret.attack_cd = 1.2
+                    self._log_replay_event({
+                        "type": "turret_shot",
+                        "turret_side": turret.side,
+                        "from": turret.pos,
+                        "to": round(target_minion.pos, 4),
+                        "target_champ": False,
+                    })
 
         self.minions = [m for m in self.minions if m.hp > 0.0]
 
@@ -1300,6 +1358,9 @@ class TopLaneSimEngine:
             x_bonus = (c.xp - opp.xp) / 1000.0
             reward += 1.5 * g_bonus + 0.8 * x_bonus
 
+        if self.record_replay:
+            self._snapshot_replay_frame(int(action_blue), int(action_red))
+
         info = {
             "t": round(self.t, 1),
             "gold_diff": round(c.total_gold - opp.total_gold, 1),
@@ -1311,6 +1372,69 @@ class TopLaneSimEngine:
             "plates_lost": opp.plates_taken,
         }
         return self.get_observation(agent_side), float(reward), terminated, truncated, info
+
+    def _snapshot_replay_frame(self, action_blue: int, action_red: int) -> None:
+        self.replay_frames.append(
+            {
+                "t": round(self.t, 1),
+                "actions": [action_blue, action_red],
+                "champs": [
+                    {
+                        "side": c.side,
+                        "key": c.champion_key,
+                        "pos": round(c.pos, 4),
+                        "hp": round(c.hp, 1),
+                        "max_hp": round(c.max_hp, 1),
+                        "shield": round(c.shield, 1),
+                        "res": round(c.resource, 1),
+                        "max_res": round(c.max_resource, 1),
+                        "lvl": c.level,
+                        "cs": c.cs,
+                        "gold": int(round(c.total_gold)),
+                        "cur_gold": int(round(c.current_gold)),
+                        "kills": c.kills,
+                        "deaths": c.deaths,
+                        "dead": c.is_dead,
+                        "respawn": round(c.respawn_timer, 1),
+                        "recall": round(c.recall_channel, 1),
+                        "tp": round(c.tp_channel, 1),
+                        "e_spin": round(c.e_spin_rem, 1),
+                        "w_shield": round(c.w_shield_rem, 1),
+                        "silence": round(c.silence_rem, 1),
+                        "q_cd": round(c.q_cd, 1),
+                        "w_cd": round(c.w_cd, 1),
+                        "e_cd": round(c.e_cd, 1),
+                        "r_cd": round(c.r_cd, 1),
+                        "items": list(c.items),
+                    }
+                    for c in self.champs
+                ],
+                "turrets": [
+                    {
+                        "side": t.side,
+                        "pos": t.pos,
+                        "hp": round(t.hp, 1),
+                        "max_hp": t.max_hp,
+                        "plates": t.plates_remaining,
+                    }
+                    for t in self.turrets
+                ],
+                "minions": [
+                    {
+                        "side": m.side,
+                        "kind": m.kind,
+                        "pos": round(m.pos, 4),
+                        "hp": round(m.hp, 1),
+                        "max_hp": round(m.max_hp, 1),
+                        "aggro": m.aggro_target == "champ",
+                    }
+                    for m in self.minions
+                    if m.hp > 0.0
+                ],
+                "events": list(self._pending_events),
+            }
+        )
+        self._pending_events.clear()
 
     def get_action_mask(self, side: int) -> list[bool]:
         c = self.champs[side]

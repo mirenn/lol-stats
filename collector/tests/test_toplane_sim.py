@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import math
 
+from pathlib import Path
+
 from toplane_sim import (
     DEFAULT_CHAMPION_STATS,
     NUM_ACTIONS,
@@ -13,6 +15,8 @@ from toplane_sim import (
     TopLaneSimEngine,
     evaluate_policy,
     lol_stat_at_level,
+    record_episode_replay,
+    render_replay_html,
 )
 from toplane_sim.champions import parse_ddragon_champion_stats
 from toplane_sim.mechanics import BLUE_TURRET_POS, RED_TURRET_POS, MinionEntity
@@ -316,3 +320,29 @@ def test_ambessa_q2_passive_dash_and_opponent_pool() -> None:
         pool(eng.get_observation(1), eng.get_action_mask(1), eng, 1)
         eng.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
     assert set(calls) == {0, 1}
+
+
+def test_replay_recording_and_html_export(tmp_path: Path) -> None:
+    # Headless default must not accumulate replay frames
+    headless_eng = TopLaneSimEngine(seed=10)
+    headless_eng.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+    assert headless_eng.replay_frames == []
+
+    # Replay recording emits frames + events and renders standalone HTML
+    rec_eng = TopLaneSimEngine(seed=10)
+    replay_data = record_episode_replay(
+        rec_eng,
+        ScriptedPolicy("Garen", profile="standard", seed=1),
+        ScriptedPolicy("Ambessa", profile="standard", seed=2),
+        seed=10,
+    )
+    assert len(replay_data["frames"]) > 100
+    assert "champs" in replay_data["frames"][0]
+    assert "minions" in replay_data["frames"][0]
+
+    out_html = tmp_path / "replay.html"
+    render_replay_html(replay_data, out_html, title="Test Replay")
+    content = out_html.read_text(encoding="utf-8")
+    assert "Test Replay" in content
+    assert "<canvas id=\"laneCanvas\"" in content
+    assert "\"Garen\"" in content and "\"Ambessa\"" in content
