@@ -15,6 +15,8 @@ import pandas as pd
 from sb3_contrib import MaskablePPO
 from sb3_contrib.common.wrappers import ActionMasker
 from stable_baselines3.common.vec_env import DummyVecEnv
+import torch
+import torch.nn.functional as F
 
 RESEARCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = RESEARCH_DIR.parent
@@ -53,6 +55,79 @@ def parse_args() -> argparse.Namespace:
 
 def _mask_fn(env):
     return env.action_masks()
+
+
+def warmstart_ppo_from_scripted(
+    ppo_model: MaskablePPO,
+    *,
+    engine_factory,
+    agent_side: int,
+    champ_key: str,
+    opp_key: str,
+    n_episodes: int = 12,
+    epochs: int = 12,
+    batch_size: int = 256,
+    base_seed: int = 900,
+) -> float:
+    """Behavior-cloning warm-start from ScriptedPolicy so PPO starts with real CS/combo/recall habits."""
+    obs_rows: list[list[float]] = []
+    mask_rows: list[list[bool]] = []
+    act_rows: list[int] = []
+
+    for ep in range(n_episodes):
+        eng = engine_factory(base_seed + ep)
+        prof_self = "standard" if ep % 2 == 0 else "aggressive"
+        prof_opp = "standard" if (ep // 2) % 2 == 0 else "aggressive"
+        self_pol = ScriptedPolicy(champ_key, profile=prof_self, seed=base_seed + ep * 3 + 1)
+        opp_pol = ScriptedPolicy(opp_key, profile=prof_opp, seed=base_seed + ep * 3 + 2)
+        done = False
+        while not done:
+            ob_b, mb_b = eng.get_observation(0), eng.get_action_mask(0)
+            ob_r, mb_r = eng.get_observation(1), eng.get_action_mask(1)
+            if agent_side == 0:
+                ab = int(self_pol(ob_b, mb_b, eng, 0))
+                ar = int(opp_pol(ob_r, mb_r, eng, 1))
+                obs_rows.append(ob_b)
+                mask_rows.append(mb_b)
+                act_rows.append(ab)
+            else:
+                ab = int(opp_pol(ob_b, mb_b, eng, 0))
+                ar = int(self_pol(ob_r, mb_r, eng, 1))
+                obs_rows.append(ob_r)
+                mask_rows.append(mb_r)
+                act_rows.append(ar)
+            _, _, term, trunc, _ = eng.step(ab, ar, agent_side=agent_side)
+            done = term or trunc
+
+    device = ppo_model.device
+    obs_t = torch.tensor(obs_rows, dtype=torch.float32, device=device)
+    mask_t = torch.tensor(mask_rows, dtype=torch.bool, device=device)
+    act_t = torch.tensor(act_rows, dtype=torch.long, device=device)
+
+    actor_params = (
+        list(ppo_model.policy.pi_features_extractor.parameters())
+        + list(ppo_model.policy.mlp_extractor.policy_net.parameters())
+        + list(ppo_model.policy.action_net.parameters())
+    )
+    opt = torch.optim.Adam(actor_params, lr=1e-3)
+    ppo_model.policy.set_training_mode(True)
+    n_samples = obs_t.shape[0]
+    last_loss = 0.0
+    for _ in range(epochs):
+        perm = torch.randperm(n_samples, device=device)
+        for start in range(0, n_samples, batch_size):
+            idx = perm[start : start + batch_size]
+            feat = ppo_model.policy.extract_features(obs_t[idx], ppo_model.policy.pi_features_extractor)
+            lat_pi = ppo_model.policy.mlp_extractor.forward_actor(feat)
+            logits = ppo_model.policy.action_net(lat_pi).masked_fill(~mask_t[idx], -1e9)
+            loss = F.cross_entropy(logits, act_t[idx])
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+            last_loss = float(loss.item())
+    ppo_model.policy.set_training_mode(False)
+    print(f"  [BC Warm-Start {champ_key}] samples={n_samples} | epochs={epochs} | ce_loss={last_loss:.4f}")
+    return last_loss
 
 
 def main() -> int:
@@ -153,27 +228,76 @@ def main() -> int:
 
         return DummyVecEnv([_make(i) for i in range(args.n_envs)])
 
+    garen_stages = [
+        (
+            "passive_farmer+rookie",
+            0.030,
+            OpponentPoolPolicy(
+                [
+                    ScriptedPolicy("Ambessa", profile="passive_farmer", seed=args.seed + 1),
+                    ScriptedPolicy("Ambessa", profile="rookie", seed=args.seed + 2),
+                ],
+                weights=[0.35, 0.65],
+                seed=args.seed + 3,
+            ),
+        ),
+        (
+            "rookie+standard",
+            0.025,
+            OpponentPoolPolicy(
+                [
+                    ScriptedPolicy("Ambessa", profile="rookie", seed=args.seed + 4),
+                    ScriptedPolicy("Ambessa", profile="standard", seed=args.seed + 5),
+                ],
+                weights=[0.35, 0.65],
+                seed=args.seed + 6,
+            ),
+        ),
+        (
+            "standard+aggressive",
+            0.015,
+            OpponentPoolPolicy(
+                [
+                    ScriptedPolicy("Ambessa", profile="standard", seed=args.seed + 7),
+                    ScriptedPolicy("Ambessa", profile="aggressive", seed=args.seed + 8),
+                ],
+                weights=[0.50, 0.50],
+                seed=args.seed + 9,
+            ),
+        ),
+    ]
+
     model: MaskablePPO | None = None
-    for stage_idx, profile in enumerate(("passive_farmer", "standard", "aggressive"), start=1):
-        vec_env = build_vec_env(profile, agent_side=0)
+    for stage_idx, (stage_label, stage_ent, stage_opp) in enumerate(garen_stages, start=1):
+        vec_env = build_vec_env("standard", agent_side=0, opponent_policy=stage_opp)
         if model is None:
             model = MaskablePPO(
                 "MlpPolicy",
                 vec_env,
-                learning_rate=3e-4,
+                learning_rate=1.5e-4,
                 n_steps=min(512, max(128, args.steps_per_stage // max(1, args.n_envs))),
                 batch_size=128,
                 n_epochs=4,
                 gamma=0.995,
                 gae_lambda=0.95,
-                ent_coef=0.015,
+                clip_range=0.15,
+                ent_coef=0.012,
                 policy_kwargs={"net_arch": [128, 128]},
                 verbose=0,
                 seed=args.seed,
             )
+            warmstart_ppo_from_scripted(
+                model,
+                engine_factory=make_engine,
+                agent_side=0,
+                champ_key="Garen",
+                opp_key="Ambessa",
+                base_seed=args.seed + 900,
+            )
         else:
+            model.ent_coef = min(0.015, stage_ent)
             model.set_env(vec_env)
-        print(f"[Stage {stage_idx}] Training vs {profile} ({args.steps_per_stage:,} steps)...")
+        print(f"[Stage {stage_idx}] Training Garen vs {stage_label} ({args.steps_per_stage:,} steps)...")
         model.learn(total_timesteps=args.steps_per_stage, reset_num_timesteps=False)
         vec_env.close()
 
@@ -191,32 +315,80 @@ def main() -> int:
             return int(act)
 
         sp_n_steps = min(512, max(128, args.self_play_steps // max(1, args.n_envs)))
-        # Stage 4a-1: Ambessa foundation vs Scripted Garen (learns farming, combos & bush play)
-        amb_base_env = build_vec_env("standard", agent_side=1, opponent_policy=ScriptedPolicy("Garen", profile="standard", seed=args.seed + 9))
-        amb_model = MaskablePPO(
-            "MlpPolicy",
-            amb_base_env,
-            learning_rate=3e-4,
-            n_steps=sp_n_steps,
-            batch_size=128,
-            n_epochs=4,
-            gamma=0.995,
-            gae_lambda=0.95,
-            ent_coef=0.015,
-            policy_kwargs={"net_arch": [128, 128]},
-            verbose=0,
-            seed=args.seed + 10,
-        )
-        print(f"[Stage 4a] Training Ambessa foundation vs Scripted Garen ({args.self_play_steps:,} steps)...")
-        amb_model.learn(total_timesteps=args.self_play_steps)
-        amb_base_env.close()
+        amb_cur_steps = args.steps_per_stage
+        amb_stages = [
+            (
+                "passive_farmer+rookie",
+                0.030,
+                OpponentPoolPolicy(
+                    [
+                        ScriptedPolicy("Garen", profile="passive_farmer", seed=args.seed + 31),
+                        ScriptedPolicy("Garen", profile="rookie", seed=args.seed + 32),
+                    ],
+                    weights=[0.35, 0.65],
+                    seed=args.seed + 33,
+                ),
+            ),
+            (
+                "rookie+standard",
+                0.025,
+                OpponentPoolPolicy(
+                    [
+                        ScriptedPolicy("Garen", profile="rookie", seed=args.seed + 34),
+                        ScriptedPolicy("Garen", profile="standard", seed=args.seed + 35),
+                    ],
+                    weights=[0.35, 0.65],
+                    seed=args.seed + 36,
+                ),
+            ),
+            (
+                "standard+aggressive",
+                0.015,
+                OpponentPoolPolicy(
+                    [
+                        ScriptedPolicy("Garen", profile="standard", seed=args.seed + 37),
+                        ScriptedPolicy("Garen", profile="aggressive", seed=args.seed + 38),
+                    ],
+                    weights=[0.50, 0.50],
+                    seed=args.seed + 39,
+                ),
+            ),
+        ]
+        # Stage 4a: Ambessa mixed progressive 3-stage curriculum (BC warm-start + gentle PPO)
+        for cur_idx, (a_label, a_ent, a_opp) in enumerate(amb_stages, start=1):
+            amb_cur_env = build_vec_env("standard", agent_side=1, opponent_policy=a_opp)
+            if amb_model is None:
+                amb_model = MaskablePPO(
+                    "MlpPolicy",
+                    amb_cur_env,
+                    learning_rate=1.5e-4,
+                    n_steps=sp_n_steps,
+                    batch_size=128,
+                    n_epochs=4,
+                    gamma=0.995,
+                    gae_lambda=0.95,
+                    clip_range=0.15,
+                    ent_coef=0.012,
+                    policy_kwargs={"net_arch": [128, 128]},
+                    verbose=0,
+                    seed=args.seed + 10,
+                )
+                warmstart_ppo_from_scripted(
+                    amb_model,
+                    engine_factory=make_engine,
+                    agent_side=1,
+                    champ_key="Ambessa",
+                    opp_key="Garen",
+                    base_seed=args.seed + 1100,
+                )
+            else:
+                amb_model.ent_coef = min(0.015, a_ent)
+                amb_model.set_env(amb_cur_env)
+            print(f"[Stage 4a.{cur_idx}] Training Ambessa vs Garen ({a_label}, {amb_cur_steps:,} steps)...")
+            amb_model.learn(total_timesteps=amb_cur_steps, reset_num_timesteps=False)
+            amb_cur_env.close()
 
-        # Stage 4a-2: Ambessa counter-training vs trained Garen
-        amb_env = build_vec_env("standard", agent_side=1, opponent_policy=_frozen_garen)
-        amb_model.set_env(amb_env)
-        print(f"[Stage 4a] Fine-tuning Ambessa vs PPO Garen ({args.self_play_steps:,} steps)...")
-        amb_model.learn(total_timesteps=args.self_play_steps, reset_num_timesteps=False)
-        amb_env.close()
+        assert amb_model is not None
 
         def _learned_ambessa(obs, mask, engine, side):
             del engine, side
@@ -227,27 +399,73 @@ def main() -> int:
             )
             return int(act)
 
-        # Stage 4b: Garen League Self-Play vs pool weighted heavily toward learned Ambessa
+        amb_diag = evaluate_policy(
+            make_engine,
+            _learned_ambessa,
+            ScriptedPolicy("Garen", profile="standard", seed=args.seed + 12),
+            n_episodes=5,
+            agent_side=1,
+            base_seed=2500,
+        )
+        amb_cs_avg = round(sum(r["frames"][-1]["cs"] for r in amb_diag["records"] if r.get("frames")) / max(1, len(amb_diag["records"])), 1)
+        print(
+            f"  [Stage 4a Eval] PPO Ambessa vs Scripted Garen -> "
+            f"AmbCS={amb_cs_avg:.1f} | GoldDiff@14={amb_diag['mean_gold_diff_14']:+.1f} | CSDiff@14={amb_diag['mean_cs_diff_14']:+.1f} | "
+            f"Kills={amb_diag['mean_solo_kills_14']:.1f} | Deaths={amb_diag['mean_deaths_14']:.1f}"
+        )
+
+        # Gentle fine-tuning in Stage 4b/4c prevents mutual catastrophic forgetting
+        model.lr_schedule = lambda _: 1.5e-4
+        amb_model.lr_schedule = lambda _: 1.5e-4
+        model.ent_coef = 0.015
+        amb_model.ent_coef = 0.015
+
+        # Stage 4b-1: Co-evolution Ambessa vs balanced [Scripted Garen standard, aggressive, PPO Garen]
+        amb_pool = OpponentPoolPolicy(
+            [
+                ScriptedPolicy("Garen", profile="standard", seed=args.seed + 15),
+                ScriptedPolicy("Garen", profile="aggressive", seed=args.seed + 17),
+                _frozen_garen,
+            ],
+            weights=[0.35, 0.25, 0.40],
+            seed=args.seed + 16,
+        )
+        amb_env = build_vec_env("standard", agent_side=1, opponent_policy=amb_pool)
+        amb_model.set_env(amb_env)
+        print(f"[Stage 4b] Co-evolving Ambessa vs Garen Pool ({args.self_play_steps:,} steps)...")
+        amb_model.learn(total_timesteps=args.self_play_steps, reset_num_timesteps=False)
+        amb_env.close()
+
+        # Stage 4b-2: Garen League Self-Play vs balanced Ambessa pool
         garen_sp_pool = OpponentPoolPolicy(
             [
                 ScriptedPolicy("Ambessa", profile="standard", seed=args.seed + 20),
                 ScriptedPolicy("Ambessa", profile="aggressive", seed=args.seed + 21),
                 _learned_ambessa,
             ],
-            weights=[0.20, 0.20, 0.60],
+            weights=[0.25, 0.25, 0.50],
             seed=args.seed + 22,
         )
         garen_sp_env = build_vec_env("standard", agent_side=0, opponent_policy=garen_sp_pool)
         model.set_env(garen_sp_env)
-        print(f"[Stage 4b] League Self-Play Garen vs OpponentPool ({args.self_play_steps:,} steps)...")
+        print(f"[Stage 4b] League Self-Play Garen vs Ambessa Pool ({args.self_play_steps:,} steps)...")
         model.learn(total_timesteps=args.self_play_steps, reset_num_timesteps=False)
         garen_sp_env.close()
 
-        # Stage 4c: Final Ambessa counter-tune vs updated Garen so both sides remain sharp
+        # Stage 4c: Final Ambessa counter-tune vs Garen pool so both sides remain sharp
         final_amb_steps = max(5000, args.self_play_steps // 2)
-        amb_final_env = build_vec_env("standard", agent_side=1, opponent_policy=_frozen_garen)
+        amb_final_pool = OpponentPoolPolicy(
+            [
+                ScriptedPolicy("Garen", profile="standard", seed=args.seed + 25),
+                ScriptedPolicy("Garen", profile="aggressive", seed=args.seed + 27),
+                _frozen_garen,
+            ],
+            weights=[0.30, 0.20, 0.50],
+            seed=args.seed + 26,
+        )
+        amb_final_env = build_vec_env("standard", agent_side=1, opponent_policy=amb_final_pool)
         amb_model.set_env(amb_final_env)
-        print(f"[Stage 4c] Final counter-tuning Ambessa vs updated PPO Garen ({final_amb_steps:,} steps)...")
+        print(f"[Stage 4c] Final counter-tuning Ambessa vs Garen Pool ({final_amb_steps:,} steps)...")
         amb_model.learn(total_timesteps=final_amb_steps, reset_num_timesteps=False)
         amb_final_env.close()
 

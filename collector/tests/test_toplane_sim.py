@@ -86,6 +86,12 @@ def test_wave_spawning_and_level_progression() -> None:
     assert eng.champs[0].level >= 6
     assert eng.champs[0].r_rank >= 1
 
+    rec_blue = eng.export_timeline_record(side=0)
+    rec_red = eng.export_timeline_record(side=1)
+    assert rec_blue["gold_diff_14"] == -rec_red["gold_diff_14"]
+    assert rec_blue["cs_diff_14"] == -rec_red["cs_diff_14"]
+    assert rec_blue["xp_diff_14"] == -rec_red["xp_diff_14"]
+
 
 def test_minion_aggro_and_turret_priority_and_plates() -> None:
     eng = TopLaneSimEngine(seed=11)
@@ -259,6 +265,32 @@ def test_no_fountain_softlock_and_minion_plate_credit() -> None:
     pol_g = ScriptedPolicy("Garen", profile="standard", seed=2)
     act_g = pol_g(eng.get_observation(0), eng.get_action_mask(0), eng, 0)
     assert act_g != Action.RECALL
+
+    # 1c. In-lane Recall spam regression: full-HP champion with no affordable item cannot spam empty recall
+    eng_rec = TopLaneSimEngine(seed=80)
+    garen_rec = eng_rec.champs[0]
+    garen_rec.pos = 0.48
+    garen_rec.hp = garen_rec.max_hp
+    garen_rec.current_gold = 50.0  # cheapest remaining item (Boots) costs 300g
+    assert eng_rec.get_action_mask(0)[Action.RECALL] is False
+
+    # 1d. AFK turret-hug RETREAT regression: behind own T1 (pos=0.75, s_self=0.25) is never allowed to RETREAT;
+    # in lane (pos=0.60, s_self=0.40) allows RETREAT only when injured or closely threatened while under 85% HP
+    amb_afk = eng_rec.champs[1]
+    amb_afk.pos = 0.75
+    amb_afk.hp = amb_afk.max_hp
+    amb_afk.attacked_enemy_champ_timer = 0.0
+    garen_rec.pos = 0.65
+    assert eng_rec.get_action_mask(1)[Action.RETREAT] is False
+
+    amb_afk.pos = 0.60
+    garen_rec.pos = 0.40
+    assert eng_rec.get_action_mask(1)[Action.RETREAT] is False
+    amb_afk.hp = amb_afk.max_hp * 0.60
+    assert eng_rec.get_action_mask(1)[Action.RETREAT] is True
+    amb_afk.hp = amb_afk.max_hp * 0.80
+    garen_rec.pos = 0.52
+    assert eng_rec.get_action_mask(1)[Action.RETREAT] is True
 
     # 2. Pre-5:00 Fortification halves damage vs post-5:00
     eng_fort = TopLaneSimEngine(seed=78)

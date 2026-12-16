@@ -112,7 +112,7 @@ DEFAULT_CHAMPION_STATS: dict[str, ChampionBaseStats] = {
         attack_range=125.0,
         resource_type="Energy",
         max_resource=200.0,
-        resource_regen_per_sec=12.0,
+        resource_regen_per_sec=18.0,
     ),
 }
 
@@ -260,7 +260,7 @@ def parse_ddragon_champion_stats(
         attack_range=float(stats["attackrange"]),
         resource_type=partype,
         max_resource=base_energy,
-        resource_regen_per_sec=12.0 if partype == "Energy" else 0.0,
+        resource_regen_per_sec=18.0 if partype == "Energy" else 0.0,
     )
 
 

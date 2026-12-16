@@ -115,6 +115,24 @@ class ScriptedPolicy:
                 return _valid(Action.DEFENSIVE_W)
             return _valid(Action.HOLD_SPACE)
 
+        # Rookie: farms last hits and trades lightly with Q/E without R all-in chains
+        if self.profile == "rookie":
+            if not opp_dead and dist_opp <= 0.065 and self_hp >= 0.45:
+                if self.champion_key == "Ambessa":
+                    q2_open = engine is not None and engine.champs[side].ambessa_q2_window > 0.0
+                    if q_ready and q2_open:
+                        return _valid(Action.TRADE_Q)
+                    if self_res >= 0.35 and q_ready and self.rng.random() < 0.35:
+                        return _valid(Action.TRADE_Q)
+                else:
+                    if q_ready and self.rng.random() < 0.35:
+                        return _valid(Action.TRADE_Q)
+            if low_hp_minions >= 1.0:
+                return _valid(Action.LAST_HIT)
+            if enemy_minions > ally_minions + 2.0 and self_pos < 0.50:
+                return _valid(Action.FREEZE_THIN)
+            return _valid(Action.HOLD_SPACE)
+
         # Bush play: drop minion aggro or reset passive safely when uncontested
         if (
             0.36 <= self_pos <= 0.64
@@ -144,24 +162,24 @@ class ScriptedPolicy:
                 return _valid(Action.BUSH_STEP)
 
         # Lethal / All-in check
-        if not opp_dead and dist_opp <= 0.08:
-            if self_lvl >= 6.0 and r_ready and opp_hp < (0.48 if self.profile == "aggressive" else 0.38):
+        if not opp_dead and dist_opp <= 0.10:
+            if self_lvl >= 6.0 and r_ready and opp_hp < (0.50 if self.profile == "aggressive" else 0.42):
                 return _valid(Action.ALL_IN_R)
 
             if self.champion_key == "Ambessa":
-                # Ambessa fires Q2 immediately while q2_window is open, pokes with Q1/E, and shields counter-engage with W
+                # Ambessa fires Q2 immediately while q2_window is open, pokes/engages from 0.095 with Q1/E, and shields counter-engage with W
                 q2_open = engine is not None and engine.champs[side].ambessa_q2_window > 0.0
-                if q_ready and q2_open and dist_opp <= 0.06:
+                if q_ready and q2_open and dist_opp <= 0.085:
                     return _valid(Action.TRADE_Q)
-                if self_hp < 0.65 and w_ready and dist_opp <= 0.05:
+                if self_hp < 0.78 and w_ready and dist_opp <= 0.075:
                     return _valid(Action.DEFENSIVE_W)
-                if self_res >= 70.0 and dist_opp <= 0.055:
-                    if q_ready and (self.profile == "aggressive" or ally_minions >= enemy_minions - 1.0):
+                if self_res >= 0.35 and self_hp >= 0.35 and dist_opp <= 0.095:
+                    if q_ready and (self.profile == "aggressive" or ally_minions >= enemy_minions - 2.0):
                         return _valid(Action.TRADE_Q)
-                    if e_ready and (
+                    if e_ready and dist_opp <= 0.085 and (
                         self.profile == "aggressive"
                         or not q_ready
-                        or ally_minions >= enemy_minions - 1.0
+                        or ally_minions >= enemy_minions - 2.0
                     ):
                         return _valid(Action.EXTENDED_E)
             else:
