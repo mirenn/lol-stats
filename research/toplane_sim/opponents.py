@@ -53,6 +53,8 @@ class ScriptedPolicy:
         ally_minions = obs[36] * 10.0
         enemy_minions = obs[37] * 10.0
         low_hp_minions = obs[39] * 6.0
+        self_in_bush = len(obs) > 50 and obs[50] > 0.5
+        opp_in_bush = len(obs) > 51 and obs[51] > 0.5
 
         def _valid(act: Action) -> int:
             if mask is None or mask[int(act)]:
@@ -112,6 +114,34 @@ class ScriptedPolicy:
             if self_hp < 0.45 and dist_opp < 0.08 and w_ready:
                 return _valid(Action.DEFENSIVE_W)
             return _valid(Action.HOLD_SPACE)
+
+        # Bush play: drop minion aggro or reset passive safely when uncontested
+        if (
+            0.36 <= self_pos <= 0.64
+            and not self_in_bush
+            and not opp_in_bush
+            and (mask is None or mask[Action.BUSH_STEP])
+        ):
+            aggro_count = (
+                0
+                if engine is None
+                else sum(
+                    1
+                    for m in engine.minions
+                    if m.side != side and m.hp > 0.0 and m.aggro_target == "champ"
+                )
+            )
+            if aggro_count >= 2:
+                return _valid(Action.BUSH_STEP)
+            if (
+                self.champion_key == "Garen"
+                and self_hp < 0.55
+                and not opp_dead
+                and dist_opp > 0.045
+                and low_hp_minions < 1.0
+                and opp_hp > self_hp + 0.12
+            ):
+                return _valid(Action.BUSH_STEP)
 
         # Lethal / All-in check
         if not opp_dead and dist_opp <= 0.08:

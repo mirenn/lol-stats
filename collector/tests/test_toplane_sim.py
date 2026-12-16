@@ -16,10 +16,18 @@ from toplane_sim import (
     evaluate_policy,
     lol_stat_at_level,
     record_episode_replay,
+    render_replay_3d_html,
     render_replay_html,
 )
 from toplane_sim.champions import parse_ddragon_champion_stats
-from toplane_sim.mechanics import BLUE_TURRET_POS, RED_TURRET_POS, MinionEntity
+from toplane_sim.mechanics import (
+    BLUE_TURRET_POS,
+    RED_TURRET_POS,
+    TOP_BUSHES,
+    MinionEntity,
+    bush_index,
+    dist_2d,
+)
 
 
 def test_lol_stat_growth_formula() -> None:
@@ -346,3 +354,79 @@ def test_replay_recording_and_html_export(tmp_path: Path) -> None:
     assert "Test Replay" in content
     assert "<canvas id=\"laneCanvas\"" in content
     assert "\"Garen\"" in content and "\"Ambessa\"" in content
+
+
+def test_2d_bush_aggro_drop_and_3d_replay(tmp_path: Path) -> None:
+    assert OBS_DIM == 52
+    assert NUM_ACTIONS == 12
+    assert Action.BUSH_STEP == 11
+    assert len(TOP_BUSHES) == 3
+
+    assert math.isclose(dist_2d(0.4, 0.0, 0.5, 0.0), 0.1, rel_tol=1e-6)
+    assert bush_index(0.50, -0.75) == 1
+    assert bush_index(0.50, 0.0) == -1
+
+    # Uncontested bush drops enemy minion aggro onto champ
+    eng = TopLaneSimEngine(record_replay=True, seed=99)
+    garen = eng.champs[0]
+    ambessa = eng.champs[1]
+    garen.pos = 0.50
+    garen.lat = -0.78
+    garen.attacked_enemy_champ_timer = 0.5
+    ambessa.pos = 0.52
+    ambessa.lat = 0.0
+    enemy_m = MinionEntity(
+        uid=5001,
+        side=1,
+        kind="melee",
+        pos=0.51,
+        lat=0.0,
+        hp=400.0,
+        max_hp=400.0,
+        ad=12.0,
+        attack_range=0.018,
+        gold_value=21,
+        xp_value=60,
+        aggro_target="champ",
+        aggro_timer=2.5,
+    )
+    eng.minions = [enemy_m]
+    eng._step_minions_and_turrets(0.5)
+    assert garen.in_bush is True
+    assert enemy_m.aggro_target == "minion"
+    assert any(ev.get("type") == "bush_aggro_drop" for ev in eng._pending_events)
+
+    # Contested same bush does NOT drop minion aggro
+    ambessa.pos = 0.51
+    ambessa.lat = -0.78
+    enemy_m.aggro_target = "champ"
+    enemy_m.aggro_timer = 2.5
+    eng._step_minions_and_turrets(0.5)
+    assert enemy_m.aggro_target == "champ"
+
+    # BUSH_STEP moves lane champ into top bush
+    eng2 = TopLaneSimEngine(seed=100)
+    eng2.champs[0].pos = 0.50
+    eng2.champs[0].lat = 0.0
+    for _ in range(3):
+        eng2.step(Action.BUSH_STEP, Action.HOLD_SPACE)
+    assert eng2.champs[0].lat < -0.58
+    assert eng2.champs[0].in_bush is True
+
+    # 3D Replay rendering includes 2D frame fields, Three.js, GLTFLoader, and .glb UI
+    rec_eng = TopLaneSimEngine(seed=10)
+    replay_data = record_episode_replay(
+        rec_eng,
+        ScriptedPolicy("Garen", profile="standard", seed=1),
+        ScriptedPolicy("Ambessa", profile="standard", seed=2),
+        seed=10,
+    )
+    f0 = replay_data["frames"][0]
+    assert "lat" in f0["champs"][0] and "facing" in f0["champs"][0] and "in_bush" in f0["champs"][0]
+    out_3d = tmp_path / "replay_3d.html"
+    render_replay_3d_html(replay_data, out_3d, title="Test 3D Replay")
+    html_3d = out_3d.read_text(encoding="utf-8")
+    assert "Test 3D Replay" in html_3d
+    assert "GLTFLoader" in html_3d
+    assert "0.405" in html_3d
+    assert "file-blue" in html_3d and "file-red" in html_3d

@@ -477,11 +477,14 @@ function drawFrame(idxFloat) {
   renderChampCard("card-red", r, f0.actions[1], "#f87171");
 }
 
+const frameDt = frames.length > 1 ? Math.max(0.1, frames[1].t - frames[0].t) : 1.0;
+const framesPerSec = 1.0 / frameDt;
+
 function tick(now) {
   const dt = Math.min(0.1, (now - lastTs) / 1000);
   lastTs = now;
   if (playing && frames.length > 1) {
-    frameFloat += dt * speed;
+    frameFloat += dt * speed * framesPerSec;
     if (frameFloat >= frames.length - 1) {
       frameFloat = frames.length - 1;
       playing = false;
@@ -498,8 +501,8 @@ document.getElementById("btn-play").onclick = () => {
   playing = !playing;
   document.getElementById("btn-play").textContent = playing ? "Pause" : "Play";
 };
-document.getElementById("btn-prev").onclick = () => { playing = false; frameFloat = Math.max(0, Math.floor(frameFloat) - 1); seek.value = frameFloat; document.getElementById("btn-play").textContent = "Play"; };
-document.getElementById("btn-next").onclick = () => { playing = false; frameFloat = Math.min(frames.length - 1, Math.floor(frameFloat) + 1); seek.value = frameFloat; document.getElementById("btn-play").textContent = "Play"; };
+document.getElementById("btn-prev").onclick = () => { playing = false; frameFloat = Math.max(0, Math.floor(frameFloat) - Math.max(1, Math.round(framesPerSec))); seek.value = frameFloat; document.getElementById("btn-play").textContent = "Play"; };
+document.getElementById("btn-next").onclick = () => { playing = false; frameFloat = Math.min(frames.length - 1, Math.floor(frameFloat) + Math.max(1, Math.round(framesPerSec))); seek.value = frameFloat; document.getElementById("btn-play").textContent = "Play"; };
 seek.oninput = () => { frameFloat = Number(seek.value); };
 document.querySelectorAll(".speed-btn").forEach(btn => {
   btn.onclick = () => {

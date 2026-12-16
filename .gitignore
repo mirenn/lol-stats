@@ -13,6 +13,14 @@ collector/data/
 research/.venv/
 research/outputs/
 research/checkpoints/
+research/local_assets/*.glb
+research/local_assets/*.gltf
+research/local_assets/*.bin
+research/local_assets/*.png
+research/local_assets/*.jpg
+research/local_assets/*.webp
+research/local_assets/*.fbx
+research/local_assets/*.obj
 *.db
 *.db-wal
 *.db-shm

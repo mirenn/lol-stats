@@ -32,6 +32,7 @@ from toplane_sim import (  # noqa: E402
     evaluate_policy,
     fetch_ddragon_champion_stats,
     record_episode_replay,
+    render_replay_3d_html,
     render_replay_html,
 )
 
@@ -355,13 +356,20 @@ def main() -> int:
 
     replay_eng = make_engine(2000)
     replay_data = record_episode_replay(replay_eng, ppo_garen_policy, opp_eval, seed=2000)
+    replay_3d_path = out_dir / "05_replay_3d_ppo_vs_ambessa.html"
+    render_replay_3d_html(
+        replay_data,
+        replay_3d_path,
+        title="MaskablePPO Garen vs Scripted Ambessa (3D Replay)",
+    )
     replay_path = out_dir / "05_replay_ppo_vs_ambessa.html"
     render_replay_html(
         replay_data,
         replay_path,
         title="MaskablePPO Garen vs Scripted Ambessa (Quick RL Replay)",
     )
-    print("Saved interactive replay ->", replay_path)
+    print("Saved 3D interactive replay ->", replay_3d_path)
+    print("Saved 2D interactive replay ->", replay_path)
 
     summary_path = out_dir / "summary.json"
     summary_path.write_text(

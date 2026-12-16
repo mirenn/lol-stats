@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
+import webbrowser
 
 import numpy as np
 from sb3_contrib import MaskablePPO
@@ -20,6 +23,7 @@ from toplane_sim import (  # noqa: E402
     TopLaneMatchupEnv,
     fetch_ddragon_champion_stats,
     record_episode_replay,
+    render_replay_3d_html,
     render_replay_gif,
     render_replay_html,
 )
@@ -27,7 +31,7 @@ from toplane_sim import (  # noqa: E402
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Render an interactive 2D HTML5 Canvas (and optional GIF) replay of a 1v1 top-lane match."
+        description="Render an interactive Three.js 3D (and/or 2D) replay of a 1v1 top-lane match."
     )
     parser.add_argument(
         "--model",
@@ -54,9 +58,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--seed", type=int, default=2000)
     parser.add_argument(
+        "--view",
+        choices=["3d", "2d", "both"],
+        default="3d",
+        help="Replay renderer view mode (default: 3d)",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
-        default=RESEARCH_DIR / "outputs" / "quick_rl" / "05_replay_ppo_vs_ambessa.html",
+        default=None,
+        help="Output HTML path (default: outputs/quick_rl/05_replay_3d_ppo_vs_ambessa.html for 3d)",
     )
     parser.add_argument(
         "--gif",
@@ -64,6 +75,12 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional animated GIF output path",
     )
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="Serve the generated replay and research/local_assets over local HTTP and open the browser",
+    )
+    parser.add_argument("--port", type=int, default=8765, help="Port for --serve (default: 8765)")
     return parser.parse_args()
 
 
@@ -80,6 +97,18 @@ def _load_ppo_policy(model_path: Path):
         return int(act)
 
     return _policy
+
+
+def _make_replay_handler(output_dir: Path, assets_dir: Path):
+    class _Handler(SimpleHTTPRequestHandler):
+        def translate_path(self, path: str) -> str:
+            clean = path.split("?", 1)[0].split("#", 1)[0]
+            if clean.startswith("/local_assets/"):
+                rel = clean[len("/local_assets/"):].lstrip("/")
+                return str((assets_dir / rel).resolve())
+            return super().translate_path(path)
+
+    return partial(_Handler, directory=str(output_dir))
 
 
 def main() -> int:
@@ -114,21 +143,62 @@ def main() -> int:
         red_label = f"Scripted Ambessa ({args.opponent_profile})"
 
     replay_data = record_episode_replay(env.engine, blue_policy, red_policy, seed=args.seed)
-    html_path = render_replay_html(
-        replay_data,
-        args.output,
-        title=f"{blue_label} vs {red_label} (seed={args.seed})",
-    )
     summary = replay_data["meta"]["summary"]
-    print(
-        f"Saved HTML replay -> {html_path} "
-        f"(frames={len(replay_data['frames'])}, duration={replay_data['meta']['duration_sec']}s, "
-        f"gold_diff_14={summary.get('gold_diff_14')})"
-    )
+    match_title = f"{blue_label} vs {red_label} (seed={args.seed})"
+    assets_base = "/local_assets" if args.serve else None
+
+    default_dir = RESEARCH_DIR / "outputs" / "quick_rl"
+    primary_html: Path | None = None
+
+    if args.view in ("3d", "both"):
+        out_3d = args.output or (default_dir / "05_replay_3d_ppo_vs_ambessa.html")
+        primary_html = render_replay_3d_html(
+            replay_data,
+            out_3d,
+            title=match_title,
+            auto_load_assets_base=assets_base,
+        )
+        print(
+            f"Saved 3D HTML replay -> {primary_html} "
+            f"(frames={len(replay_data['frames'])}, duration={replay_data['meta']['duration_sec']}s, "
+            f"gold_diff_14={summary.get('gold_diff_14')})"
+        )
+
+    if args.view in ("2d", "both"):
+        out_2d = (
+            args.output
+            if (args.view == "2d" and args.output is not None)
+            else (
+                args.output.with_name(args.output.stem + "_2d" + args.output.suffix)
+                if args.output is not None
+                else (default_dir / "05_replay_ppo_vs_ambessa.html")
+            )
+        )
+        html_2d = render_replay_html(replay_data, out_2d, title=match_title)
+        if primary_html is None:
+            primary_html = html_2d
+        print(
+            f"Saved 2D HTML replay -> {html_2d} "
+            f"(frames={len(replay_data['frames'])}, duration={replay_data['meta']['duration_sec']}s, "
+            f"gold_diff_14={summary.get('gold_diff_14')})"
+        )
 
     if args.gif is not None:
         gif_path = render_replay_gif(replay_data, args.gif)
         print(f"Saved GIF replay -> {gif_path}")
+
+    if args.serve and primary_html is not None:
+        assets_dir = RESEARCH_DIR / "local_assets"
+        handler = _make_replay_handler(primary_html.parent.resolve(), assets_dir.resolve())
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
+        url = f"http://127.0.0.1:{args.port}/{primary_html.name}"
+        print(f"Serving replay at {url} (local_assets mounted at /local_assets). Press Ctrl+C to stop.")
+        webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\nServer stopped.")
+            server.server_close()
 
     return 0
 

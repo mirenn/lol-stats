@@ -17,8 +17,9 @@ from .champions import (
     lol_stat_at_level,
 )
 
-# Normalized 1D Summoner's Rift Top-Lane axis:
-# 0.00 = Blue Fountain, 0.28 = Blue T1, 0.50 = Center, 0.72 = Red T1, 1.00 = Red Fountain
+# Normalized 2D Summoner's Rift Top-Lane coordinates:
+# Longitudinal pos: 0.00 = Blue Fountain, 0.28 = Blue T1, 0.50 = Center, 0.72 = Red T1, 1.00 = Red Fountain
+# Lateral lat: -1.0 = outer wall / bushes, 0.0 = lane center, +1.0 = river / alcove edge
 BLUE_FOUNTAIN_POS = 0.04
 BLUE_TURRET_POS = 0.28
 LANE_CENTER_POS = 0.50
@@ -26,6 +27,13 @@ RED_TURRET_POS = 0.72
 RED_FOUNTAIN_POS = 0.96
 
 LANE_UNITS_PER_NORM = 12000.0
+LANE_WIDTH_NORM = 0.095
+# Three classic top-lane wall bushes: (pos_min, pos_max, lat_min, lat_max)
+TOP_BUSHES: tuple[tuple[float, float, float, float], ...] = (
+    (0.405, 0.455, -1.0, -0.58),  # Blue-side top bush
+    (0.475, 0.525, -1.0, -0.58),  # Center top bush
+    (0.545, 0.595, -1.0, -0.58),  # Red-side top bush
+)
 TURRET_RANGE = 0.065
 XP_RANGE = 0.150
 MINION_AGGRO_RANGE = 0.070
@@ -47,8 +55,8 @@ XP_THRESHOLDS: tuple[int, ...] = (
     7300,  # Lv 11
 )
 
-OBS_DIM = 48
-NUM_ACTIONS = 11
+OBS_DIM = 52
+NUM_ACTIONS = 12
 
 
 class Action(IntEnum):
@@ -63,6 +71,7 @@ class Action(IntEnum):
     RETREAT = 8
     RECALL = 9
     TELEPORT_LANE = 10
+    BUSH_STEP = 11
 
 
 ACTION_NAMES: tuple[str, ...] = (
@@ -77,6 +86,7 @@ ACTION_NAMES: tuple[str, ...] = (
     "RETREAT",
     "RECALL",
     "TELEPORT_LANE",
+    "BUSH_STEP",
 )
 
 
@@ -92,6 +102,7 @@ class MinionEntity:
     attack_range: float
     gold_value: int
     xp_value: int
+    lat: float = 0.0
     attack_cd: float = 0.0
     aggro_target: str = "minion"  # "minion" | "champ"
     aggro_timer: float = 0.0
@@ -101,6 +112,7 @@ class MinionEntity:
 class TurretState:
     side: int
     pos: float
+    lat: float = 0.0
     hp: float = 5000.0
     max_hp: float = 5000.0
     plates_remaining: int = 5
@@ -124,6 +136,9 @@ class ChampionState:
     pos: float
     hp: float
     max_hp: float
+    lat: float = 0.0
+    facing: float = 0.0
+    in_bush: bool = False
     shield: float = 0.0
     resource: float = 0.0
     max_resource: float = 0.0
@@ -245,6 +260,21 @@ def physical_damage_multiplier(armor: float, armor_pen_pct: float = 0.0) -> floa
     return 100.0 / (100.0 + eff_armor)
 
 
+def dist_2d(pos1: float, lat1: float, pos2: float, lat2: float) -> float:
+    """Euclidean distance in normalized lane-length units (lat scaled by half lane width)."""
+    dx = pos1 - pos2
+    dy = (lat1 - lat2) * (LANE_WIDTH_NORM * 0.5)
+    return math.hypot(dx, dy)
+
+
+def bush_index(pos: float, lat: float) -> int:
+    """Return 0..2 if (pos, lat) lies inside one of the 3 top-lane bushes, else -1."""
+    for idx, (p0, p1, l0, l1) in enumerate(TOP_BUSHES):
+        if p0 <= pos <= p1 and l0 <= lat <= l1:
+            return idx
+    return -1
+
+
 class TopLaneSimEngine:
     """LeagueSandbox-inspired 1v1 Top Lane headless simulation (1:00 -> 14:00)."""
 
@@ -302,6 +332,7 @@ class TopLaneSimEngine:
         self.episode_id: int = 0
         self.replay_frames: list[dict[str, Any]] = []
         self._pending_events: list[dict[str, Any]] = []
+        self._subtick_start_pos: list[tuple[float, float]] | None = None
 
         self.reset(seed=seed)
 
@@ -317,6 +348,7 @@ class TopLaneSimEngine:
         kit = CHAMPION_KITS[champ_key]
         starter = ITEMS[starting_item]
         start_pos = 0.27 if side == 0 else 0.73  # Walking to lane at 1:00
+        start_facing = 0.0 if side == 0 else math.pi
         max_hp = stats.hp + starter.hp
         c = ChampionState(
             side=side,
@@ -327,6 +359,9 @@ class TopLaneSimEngine:
             skill_order=skill_order,
             starting_item=starting_item,
             pos=start_pos,
+            lat=0.0,
+            facing=start_facing,
+            in_bush=False,
             hp=max_hp,
             max_hp=max_hp,
             resource=stats.max_resource,
@@ -373,6 +408,7 @@ class TopLaneSimEngine:
         self._last_snapshot_minute = 0
         self.replay_frames = []
         self._pending_events = []
+        self._subtick_start_pos = None
         self._record_minute_snapshot(minute=1)
         self._last_snapshot_minute = 1
         return self.get_observation(0)
@@ -396,6 +432,8 @@ class TopLaneSimEngine:
         self.wave_index += 1
         is_cannon = (self.wave_index % 3) == 0
         hp_scale = max(0, self.wave_index - 1)
+        melee_lats = (-0.28, 0.0, 0.28)
+        caster_lats = (-0.34, 0.0, 0.34)
         for side in (0, 1):
             base_pos = 0.08 if side == 0 else 0.92
             step_dir = 1.0 if side == 0 else -1.0
@@ -406,6 +444,7 @@ class TopLaneSimEngine:
                         side=side,
                         kind="melee",
                         pos=base_pos - step_dir * 0.004 * m_idx,
+                        lat=melee_lats[m_idx],
                         hp=477.0 + 15.0 * hp_scale,
                         max_hp=477.0 + 15.0 * hp_scale,
                         ad=12.0,
@@ -422,6 +461,7 @@ class TopLaneSimEngine:
                         side=side,
                         kind="caster",
                         pos=base_pos - step_dir * (0.022 + 0.004 * c_idx),
+                        lat=caster_lats[c_idx],
                         hp=296.0 + 10.0 * hp_scale,
                         max_hp=296.0 + 10.0 * hp_scale,
                         ad=24.0,
@@ -438,6 +478,7 @@ class TopLaneSimEngine:
                         side=side,
                         kind="cannon",
                         pos=base_pos - step_dir * 0.016,
+                        lat=0.0,
                         hp=912.0 + 50.0 * hp_scale,
                         max_hp=912.0 + 50.0 * hp_scale,
                         ad=41.0,
@@ -472,12 +513,20 @@ class TopLaneSimEngine:
     def _award_minion_death(self, minion: MinionEntity, killer_side: int | None) -> None:
         enemy_side = 1 - minion.side
         opp_champ = self.champs[enemy_side]
-        if not opp_champ.is_dead and abs(opp_champ.pos - minion.pos) <= XP_RANGE:
+        if not opp_champ.is_dead and dist_2d(opp_champ.pos, opp_champ.lat, minion.pos, minion.lat) <= XP_RANGE:
             self._grant_xp(opp_champ, minion.xp_value)
         if killer_side == enemy_side and not opp_champ.is_dead:
             opp_champ.cs += 1
             opp_champ.current_gold += minion.gold_value
             opp_champ.total_gold += minion.gold_value
+            self._log_replay_event({
+                "type": "cs",
+                "side": enemy_side,
+                "gold": minion.gold_value,
+                "kind": minion.kind,
+                "pos": round(minion.pos, 4),
+                "lat": round(minion.lat, 3),
+            })
 
     def _deal_damage_to_champ(
         self,
@@ -554,12 +603,24 @@ class TopLaneSimEngine:
         if attacker_side is not None:
             self.champs[attacker_side].damage_dealt += dmg
 
+        if dmg >= 15.0 and not from_minion:
+            self._log_replay_event({
+                "type": "dmg",
+                "side": target.side,
+                "attacker_side": attacker_side,
+                "dmg": round(dmg, 1),
+                "dtype": damage_type,
+                "pos": round(target.pos, 4),
+                "lat": round(target.lat, 3),
+                "turret": from_turret,
+            })
+
         if not from_minion and not from_turret and attacker_side is not None:
             attacker = self.champs[attacker_side]
             attacker.attacked_enemy_champ_timer = 2.0
-            # Trigger nearby enemy minion aggro
+            # Trigger nearby enemy minion aggro (unless enemy is isolated in a bush)
             for m in self.minions:
-                if m.side == target.side and abs(m.pos - attacker.pos) <= MINION_AGGRO_RANGE:
+                if m.side == target.side and dist_2d(m.pos, m.lat, attacker.pos, attacker.lat) <= MINION_AGGRO_RANGE:
                     m.aggro_target = "champ"
                     m.aggro_timer = 2.5
 
@@ -575,6 +636,8 @@ class TopLaneSimEngine:
     ) -> None:
         if victim.is_dead:
             return
+        death_pos = victim.pos
+        death_lat = victim.lat
         victim.hp = 0.0
         victim.shield = 0.0
         victim.recall_channel = 0.0
@@ -584,6 +647,9 @@ class TopLaneSimEngine:
         victim.deaths += 1
         victim.respawn_timer = 12.0 + 2.5 * victim.level
         victim.pos = BLUE_FOUNTAIN_POS if victim.side == 0 else RED_FOUNTAIN_POS
+        victim.lat = 0.0
+        victim.in_bush = False
+        victim.facing = 0.0 if victim.side == 0 else math.pi
 
         if killer_side is not None:
             killer = self.champs[killer_side]
@@ -596,7 +662,8 @@ class TopLaneSimEngine:
             "type": "kill",
             "side": killer_side,
             "victim_side": victim.side,
-            "pos": round(victim.pos, 4),
+            "pos": round(death_pos, 4),
+            "lat": round(death_lat, 3),
         })
 
     def _can_afford_any_item(self, c: ChampionState) -> bool:
@@ -619,6 +686,9 @@ class TopLaneSimEngine:
     ) -> None:
         was_at_fountain = c.at_fountain()
         c.pos = BLUE_FOUNTAIN_POS if c.side == 0 else RED_FOUNTAIN_POS
+        c.lat = 0.0
+        c.in_bush = False
+        c.facing = 0.0 if c.side == 0 else math.pi
         c.hp = c.max_hp
         c.resource = c.max_resource
         c.recall_channel = 0.0
@@ -659,23 +729,49 @@ class TopLaneSimEngine:
         if not enemies:
             return None
         if low_hp_first:
-            in_zone = [m for m in enemies if abs(m.pos - c.pos) <= 0.12]
+            in_zone = [m for m in enemies if dist_2d(m.pos, m.lat, c.pos, c.lat) <= 0.12]
             pool = in_zone if in_zone else enemies
-            return min(pool, key=lambda m: (m.hp, abs(m.pos - c.pos)))
-        return min(enemies, key=lambda m: abs(m.pos - c.pos))
+            return min(pool, key=lambda m: (m.hp, dist_2d(m.pos, m.lat, c.pos, c.lat)))
+        return min(enemies, key=lambda m: dist_2d(m.pos, m.lat, c.pos, c.lat))
+
+    def _face_target(self, c: ChampionState, tx: float, tlat: float) -> None:
+        dx = tx - c.pos
+        dy = (tlat - c.lat) * (LANE_WIDTH_NORM * 0.5)
+        if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+            c.facing = math.atan2(dy, dx)
 
     def _ambessa_passive_dash(self, c: ChampionState, opp: ChampionState) -> None:
         if c.champion_key != "Ambessa" or c.is_dead or c.suppress_rem > 0.0 or opp.is_dead:
             return
         fwd = self._dir_forward(c.side)
+        old_pos, old_lat = c.pos, c.lat
+        lat_sign = -1.0 if opp.lat >= c.lat else 1.0
         if opp.e_spin_rem > 0.0 or (c.hp / max(1.0, c.max_hp)) < 0.55:
-            old_pos = c.pos
-            c.pos = max(0.03, min(0.97, c.pos - 0.028 * fwd))
-            self._log_replay_event({"type": "dash", "side": c.side, "from": round(old_pos, 4), "to": round(c.pos, 4)})
+            c.pos = max(0.03, min(0.97, c.pos - 0.024 * fwd))
+            c.lat = max(-0.90, min(0.90, c.lat + 0.36 * lat_sign))
+            c.in_bush = bush_index(c.pos, c.lat) >= 0
+            self._face_target(c, opp.pos, opp.lat)
+            self._log_replay_event({
+                "type": "dash",
+                "side": c.side,
+                "from": round(old_pos, 4),
+                "from_lat": round(old_lat, 3),
+                "to": round(c.pos, 4),
+                "to_lat": round(c.lat, 3),
+            })
         elif (opp.hp / max(1.0, opp.max_hp)) < 0.35:
-            old_pos = c.pos
-            c.pos = max(0.03, min(0.97, c.pos + 0.022 * fwd))
-            self._log_replay_event({"type": "dash", "side": c.side, "from": round(old_pos, 4), "to": round(c.pos, 4)})
+            c.pos = max(0.03, min(0.97, c.pos + 0.020 * fwd))
+            c.lat = max(-0.90, min(0.90, c.lat + 0.28 * (-lat_sign if abs(c.lat) > 0.65 else lat_sign)))
+            c.in_bush = bush_index(c.pos, c.lat) >= 0
+            self._face_target(c, opp.pos, opp.lat)
+            self._log_replay_event({
+                "type": "dash",
+                "side": c.side,
+                "from": round(old_pos, 4),
+                "from_lat": round(old_lat, 3),
+                "to": round(c.pos, 4),
+                "to_lat": round(c.lat, 3),
+            })
 
     def _cast_q(self, c: ChampionState, opp: ChampionState) -> None:
         if c.q_rank <= 0 or c.q_cd > 0.0 or c.silence_rem > 0.0:
@@ -685,13 +781,26 @@ class TopLaneSimEngine:
                 return
             c.resource -= c.kit.q_cost
             c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
-            dist = abs(c.pos - opp.pos)
+            dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
             c.slow_rem = 0.0
+            hit = False
+            if not opp.is_dead:
+                self._face_target(c, opp.pos, opp.lat)
             if dist <= ABILITY_RANGE and not opp.is_dead:
+                hit = True
                 raw = 30.0 + 30.0 * (c.q_rank - 1) + 1.50 * c.total_ad()
                 self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical", is_aa=True)
                 opp.silence_rem = max(opp.silence_rem, 1.5)
-            self._log_replay_event({"type": "cast", "side": c.side, "skill": "Q", "pos": round(c.pos, 4)})
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "Q",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+                "tx": round(opp.pos, 4),
+                "tlat": round(opp.lat, 3),
+                "hit": hit,
+            })
             return
 
         # Ambessa Q1 -> Q2
@@ -707,8 +816,28 @@ class TopLaneSimEngine:
             c.ambessa_q2_window = 3.5
 
         c.ambessa_empowered_aa = True
-        dist = abs(c.pos - opp.pos)
-        if dist <= ABILITY_RANGE + 0.01 and not opp.is_dead:
+        dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+        ref_pos, ref_lat = opp.pos, opp.lat
+        if is_q2 and getattr(self, "_subtick_start_pos", None):
+            ref_pos, ref_lat = self._subtick_start_pos[1 - c.side]
+        if not opp.is_dead:
+            self._face_target(c, ref_pos, ref_lat)
+
+        hit = False
+        sweet_spot = False
+        if is_q2 and not opp.is_dead:
+            dx = opp.pos - c.pos
+            dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
+            cos_f = math.cos(c.facing)
+            sin_f = math.sin(c.facing)
+            fwd_proj = dx * cos_f + dy * sin_f
+            perp_dist = abs(-dx * sin_f + dy * cos_f)
+            q2_hit = (-0.006 <= fwd_proj <= ABILITY_RANGE + 0.015) and (perp_dist <= 0.018)
+        else:
+            q2_hit = False
+
+        if not opp.is_dead and ((is_q2 and q2_hit) or (not is_q2 and dist <= ABILITY_RANGE + 0.01)):
+            hit = True
             if is_q2:
                 raw = (
                     55.0
@@ -717,12 +846,13 @@ class TopLaneSimEngine:
                     + (0.04 + 0.01 * c.q_rank) * opp.max_hp
                 )
             else:
+                sweet_spot = dist >= 0.025
                 raw = (
                     40.0
                     + 20.0 * (c.q_rank - 1)
                     + 0.50 * c.bonus_ad()
                     + 0.03 * opp.max_hp
-                )
+                ) * (1.15 if sweet_spot else 1.0)
             dealt = self._deal_damage_to_champ(
                 c.side,
                 opp,
@@ -733,13 +863,19 @@ class TopLaneSimEngine:
             if c.ambessa_r_passive > 0:
                 c.hp = min(c.max_hp, c.hp + dealt * 0.10)
         for m in self.minions:
-            if m.side != c.side and abs(m.pos - c.pos) <= ABILITY_RANGE:
+            if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= ABILITY_RANGE:
                 m.hp -= 45.0 + 20.0 * (c.q_rank - 1) + 0.45 * c.bonus_ad()
         self._log_replay_event({
             "type": "cast",
             "side": c.side,
             "skill": "Q2" if is_q2 else "Q1",
             "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "tx": round(ref_pos, 4),
+            "tlat": round(ref_lat, 3),
+            "facing": round(c.facing, 3),
+            "hit": hit,
+            "sweet_spot": sweet_spot,
         })
         self._ambessa_passive_dash(c, opp)
 
@@ -755,13 +891,25 @@ class TopLaneSimEngine:
             c.w_dr_rem = 4.0
             c.w_shield_rem = 2.5
             c.shield = max(c.shield, 65.0 + 20.0 * (c.w_rank - 1) + 0.18 * c.bonus_hp())
-            self._log_replay_event({"type": "cast", "side": c.side, "skill": "W", "pos": round(c.pos, 4)})
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "W",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+            })
         else:
             c.ambessa_empowered_aa = True
             c.w_shield_rem = 1.5
             c.w_counter_ready = True
             c.shield = max(c.shield, 60.0 + 25.0 * (c.w_rank - 1) + 1.20 * c.bonus_ad())
-            self._log_replay_event({"type": "cast", "side": c.side, "skill": "W", "pos": round(c.pos, 4)})
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "W",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+            })
             self._ambessa_passive_dash(c, self.champs[1 - c.side])
 
     def _cast_e(self, c: ChampionState, opp: ChampionState) -> None:
@@ -774,10 +922,18 @@ class TopLaneSimEngine:
 
         if c.champion_key == "Garen":
             c.e_spin_rem = 3.0
-            self._log_replay_event({"type": "cast", "side": c.side, "skill": "E", "pos": round(c.pos, 4)})
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "E",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+            })
         else:
             c.ambessa_empowered_aa = True
-            if abs(c.pos - opp.pos) <= ABILITY_RANGE + 0.01 and not opp.is_dead:
+            hit = False
+            if dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= ABILITY_RANGE + 0.01 and not opp.is_dead:
+                hit = True
                 raw = 45.0 + 25.0 * (c.e_rank - 1) + 0.55 * c.bonus_ad()
                 dealt = self._deal_damage_to_champ(
                     c.side,
@@ -790,36 +946,58 @@ class TopLaneSimEngine:
                 if c.ambessa_r_passive > 0:
                     c.hp = min(c.max_hp, c.hp + dealt * 0.10)
             for m in self.minions:
-                if m.side != c.side and abs(m.pos - c.pos) <= ABILITY_RANGE:
+                if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= ABILITY_RANGE:
                     m.hp -= 45.0 + 20.0 * (c.e_rank - 1) + 0.45 * c.bonus_ad()
-            self._log_replay_event({"type": "cast", "side": c.side, "skill": "E", "pos": round(c.pos, 4)})
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "E",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+                "hit": hit,
+            })
             self._ambessa_passive_dash(c, opp)
 
     def _cast_r(self, c: ChampionState, opp: ChampionState) -> None:
         if c.r_rank <= 0 or c.r_cd > 0.0 or c.silence_rem > 0.0 or opp.is_dead:
             return
-        dist = abs(c.pos - opp.pos)
+        dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
         if c.champion_key == "Garen":
             if dist > ABILITY_RANGE:
                 return
+            self._face_target(c, opp.pos, opp.lat)
             c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
             missing_hp = max(0.0, opp.max_hp - opp.hp)
             raw = 150.0 + 150.0 * (c.r_rank - 1) + (0.25 + 0.05 * (c.r_rank - 1)) * missing_hp
+            tx, tlat = opp.pos, opp.lat
             self._deal_damage_to_champ(c.side, opp, raw, damage_type="true")
             if c.ignite_cd <= 0.0 and not opp.is_dead and (opp.hp / max(1.0, opp.max_hp)) < 0.45:
                 c.ignite_cd = 180.0
                 opp.ignite_dot_rem = 5.0
                 opp.ignite_dps = (70.0 + 20.0 * c.level) / 5.0
                 opp.grievous_rem = 5.0
-            self._log_replay_event({"type": "cast", "side": c.side, "skill": "R", "pos": round(opp.pos, 4)})
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "R",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+                "tx": round(tx, 4),
+                "tlat": round(tlat, 3),
+                "hit": True,
+            })
         else:
             if dist > R_AMBESSA_RANGE:
                 return
+            self._face_target(c, opp.pos, opp.lat)
             c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
             c.ambessa_r_passive = max(c.ambessa_r_passive, c.r_rank)
             c.ambessa_empowered_aa = True
-            # Dash right onto opponent
+            from_pos, from_lat = c.pos, c.lat
+            # Dash right behind/onto opponent in 2D
             c.pos = opp.pos - 0.01 * self._dir_forward(c.side)
+            c.lat = opp.lat
+            c.in_bush = bush_index(c.pos, c.lat) >= 0
             opp.suppress_rem = max(opp.suppress_rem, 0.75)
             raw = 125.0 + 100.0 * (c.r_rank - 1) + 0.80 * c.bonus_ad()
             dealt = self._deal_damage_to_champ(
@@ -830,18 +1008,30 @@ class TopLaneSimEngine:
                 armor_pen_pct=0.10 * c.ambessa_r_passive,
             )
             c.hp = min(c.max_hp, c.hp + dealt * 0.15)
-            self._log_replay_event({"type": "cast", "side": c.side, "skill": "R", "pos": round(c.pos, 4)})
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "R",
+                "pos": round(from_pos, 4),
+                "lat": round(from_lat, 3),
+                "tx": round(c.pos, 4),
+                "tlat": round(c.lat, 3),
+                "hit": True,
+            })
 
     def _perform_aa(self, c: ChampionState, target_champ: ChampionState | None, target_minion: MinionEntity | None, dt: float) -> None:
         if c.aa_cd > 0.0 or c.suppress_rem > 0.0:
             return
         if target_champ is not None and not target_champ.is_dead:
-            if abs(c.pos - target_champ.pos) <= (MELEE_RANGE + (0.012 if c.ambessa_empowered_aa else 0.0)):
+            if dist_2d(c.pos, c.lat, target_champ.pos, target_champ.lat) <= (MELEE_RANGE + (0.012 if c.ambessa_empowered_aa else 0.0)):
+                self._face_target(c, target_champ.pos, target_champ.lat)
+                emp = c.ambessa_empowered_aa
                 raw = c.total_ad()
-                if c.champion_key == "Ambessa" and c.ambessa_empowered_aa:
+                if c.champion_key == "Ambessa" and emp:
                     raw += 15.0 + 4.0 * c.level + 0.30 * c.bonus_ad()
                     c.ambessa_empowered_aa = False
                     c.resource = min(c.max_resource, c.resource + 40.0)
+                tx, tlat = target_champ.pos, target_champ.lat
                 dealt = self._deal_damage_to_champ(
                     c.side,
                     target_champ,
@@ -855,17 +1045,37 @@ class TopLaneSimEngine:
                     heal = dealt * lifesteal * (0.6 if c.grievous_rem > 0.0 else 1.0)
                     c.hp = min(c.max_hp, c.hp + heal)
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                self._log_replay_event({
+                    "type": "aa",
+                    "side": c.side,
+                    "pos": round(c.pos, 4),
+                    "lat": round(c.lat, 3),
+                    "tx": round(tx, 4),
+                    "tlat": round(tlat, 3),
+                    "empowered": emp,
+                })
                 return
 
         if target_minion is not None and target_minion.hp > 0.0:
-            if abs(c.pos - target_minion.pos) <= MELEE_RANGE + 0.008:
+            if dist_2d(c.pos, c.lat, target_minion.pos, target_minion.lat) <= MELEE_RANGE + 0.008:
+                self._face_target(c, target_minion.pos, target_minion.lat)
+                emp = c.ambessa_empowered_aa
                 dmg = c.total_ad()
-                if c.champion_key == "Ambessa" and c.ambessa_empowered_aa:
+                if c.champion_key == "Ambessa" and emp:
                     dmg += 15.0 + 4.0 * c.level
                     c.ambessa_empowered_aa = False
                     c.resource = min(c.max_resource, c.resource + 40.0)
                 target_minion.hp -= dmg
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                self._log_replay_event({
+                    "type": "aa",
+                    "side": c.side,
+                    "pos": round(c.pos, 4),
+                    "lat": round(c.lat, 3),
+                    "tx": round(target_minion.pos, 4),
+                    "tlat": round(target_minion.lat, 3),
+                    "empowered": emp,
+                })
                 if target_minion.hp <= 0.0:
                     self._award_minion_death(target_minion, killer_side=c.side)
 
@@ -910,16 +1120,34 @@ class TopLaneSimEngine:
         )
         max_safe_under_turret = enemy_turret.pos - fwd * (TURRET_RANGE + 0.015)
 
-        def _move_toward(target_pos: float) -> None:
-            delta = target_pos - c.pos
-            if abs(delta) <= move_step:
-                c.pos = target_pos
-            else:
-                c.pos += math.copysign(move_step, delta)
+        def _move_toward_2d(target_pos: float, target_lat: float = 0.0) -> None:
+            dx = target_pos - c.pos
+            dy = (target_lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
+            dist = math.hypot(dx, dy)
+            if dist > 1e-6:
+                c.facing = math.atan2(dy, dx)
+                if dist <= move_step:
+                    c.pos = target_pos
+                    c.lat = target_lat
+                else:
+                    scale = move_step / dist
+                    c.pos += dx * scale
+                    c.lat += (dy * scale) / (LANE_WIDTH_NORM * 0.5)
             c.pos = max(0.03, min(0.97, c.pos))
+            c.lat = max(-0.95, min(0.95, c.lat))
+            c.in_bush = bush_index(c.pos, c.lat) >= 0
+
+        if action == Action.BUSH_STEP:
+            nearest_bush = min(
+                TOP_BUSHES,
+                key=lambda b: dist_2d(c.pos, c.lat, (b[0] + b[1]) * 0.5, -0.78),
+            )
+            bush_pos = (nearest_bush[0] + nearest_bush[1]) * 0.5
+            _move_toward_2d(bush_pos, -0.78)
+            return
 
         if action == Action.RETREAT:
-            _move_toward(own_turret.pos - fwd * 0.03)
+            _move_toward_2d(own_turret.pos - fwd * 0.03, 0.0)
             return
 
         if action == Action.HOLD_SPACE:
@@ -928,84 +1156,97 @@ class TopLaneSimEngine:
                 anchor = min(anchor, max_safe_under_turret)
             else:
                 anchor = max(anchor, max_safe_under_turret)
-            _move_toward(anchor)
+            _move_toward_2d(anchor, 0.0)
             return
 
         if action == Action.FREEZE_THIN:
             anchor = wave_enemy.pos - fwd * 0.025 if wave_enemy else own_turret.pos + fwd * 0.12
-            _move_toward(anchor)
+            target_lat = wave_enemy.lat * 0.45 if wave_enemy else 0.0
+            _move_toward_2d(anchor, target_lat)
             if wave_enemy and wave_enemy.hp <= c.total_ad() * 1.15:
                 self._perform_aa(c, None, wave_enemy, dt)
             return
 
         if action == Action.LAST_HIT:
             if wave_enemy:
-                _move_toward(wave_enemy.pos - fwd * 0.012)
+                _move_toward_2d(wave_enemy.pos - fwd * 0.012, wave_enemy.lat)
                 if wave_enemy.hp <= c.total_ad() * 1.25:
                     self._perform_aa(c, None, wave_enemy, dt)
             else:
-                _move_toward(LANE_CENTER_POS)
+                _move_toward_2d(LANE_CENTER_POS, 0.0)
             return
 
         if action == Action.PUSH_WAVE:
             if wave_enemy:
-                _move_toward(wave_enemy.pos - fwd * 0.01)
+                _move_toward_2d(wave_enemy.pos - fwd * 0.01, wave_enemy.lat)
                 self._perform_aa(c, None, wave_enemy, dt)
-                if c.champion_key == "Garen" and c.e_cd <= 0.0 and abs(c.pos - wave_enemy.pos) <= ABILITY_RANGE:
+                if c.champion_key == "Garen" and c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= ABILITY_RANGE:
                     self._cast_e(c, opp)
-                elif c.champion_key == "Ambessa" and c.e_cd <= 0.0 and abs(c.pos - wave_enemy.pos) <= ABILITY_RANGE:
+                elif c.champion_key == "Ambessa" and c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= ABILITY_RANGE:
                     self._cast_e(c, opp)
             else:
                 # Hit enemy turret only if allied minions are tanking inside turret range
                 ally_tanking = any(
-                    m.side == c.side and m.hp > 0.0 and abs(m.pos - enemy_turret.pos) <= TURRET_RANGE
+                    m.side == c.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, enemy_turret.pos, enemy_turret.lat) <= TURRET_RANGE
                     for m in self.minions
                 )
                 if ally_tanking:
-                    _move_toward(enemy_turret.pos - fwd * 0.03)
-                    if abs(c.pos - enemy_turret.pos) <= MELEE_RANGE + 0.02 and c.aa_cd <= 0.0:
+                    _move_toward_2d(enemy_turret.pos - fwd * 0.03, 0.0)
+                    if dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= MELEE_RANGE + 0.02 and c.aa_cd <= 0.0:
                         self._damage_turret(enemy_turret, c.total_ad() * 0.75, c)
                         c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                        self._log_replay_event({
+                            "type": "aa",
+                            "side": c.side,
+                            "pos": round(c.pos, 4),
+                            "lat": round(c.lat, 3),
+                            "tx": round(enemy_turret.pos, 4),
+                            "tlat": round(enemy_turret.lat, 3),
+                            "empowered": False,
+                        })
                 else:
-                    _move_toward(safe_anchor if nearest_ally_minion is None else max_safe_under_turret)
+                    _move_toward_2d(safe_anchor if nearest_ally_minion is None else max_safe_under_turret, 0.0)
             return
 
         if action == Action.TRADE_Q:
             if not opp.is_dead:
-                _move_toward(opp.pos - fwd * 0.012)
-                if c.q_cd <= 0.0 and abs(c.pos - opp.pos) <= ABILITY_RANGE:
+                if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > MELEE_RANGE * 0.9:
+                    _move_toward_2d(opp.pos, opp.lat)
+                if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= ABILITY_RANGE + 0.01:
                     self._cast_q(c, opp)
                 self._perform_aa(c, opp, None, dt)
             return
 
         if action == Action.DEFENSIVE_W:
             self._cast_w(c)
-            _move_toward(own_turret.pos + fwd * 0.05)
+            _move_toward_2d(own_turret.pos + fwd * 0.05, 0.0)
             return
 
         if action == Action.EXTENDED_E:
             if not opp.is_dead:
-                _move_toward(opp.pos - fwd * 0.012)
-                if c.e_cd <= 0.0 and abs(c.pos - opp.pos) <= ABILITY_RANGE:
+                if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > MELEE_RANGE * 0.9:
+                    _move_toward_2d(opp.pos, opp.lat)
+                if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= ABILITY_RANGE:
                     self._cast_e(c, opp)
-                if c.q_cd <= 0.0 and abs(c.pos - opp.pos) <= ABILITY_RANGE:
+                if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= ABILITY_RANGE:
                     self._cast_q(c, opp)
                 self._perform_aa(c, opp, wave_enemy, dt)
             elif wave_enemy:
-                _move_toward(wave_enemy.pos)
+                _move_toward_2d(wave_enemy.pos, wave_enemy.lat)
                 self._perform_aa(c, None, wave_enemy, dt)
             return
 
         if action == Action.ALL_IN_R:
             if not opp.is_dead:
-                _move_toward(opp.pos - fwd * 0.01)
+                if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > MELEE_RANGE * 0.85:
+                    _move_toward_2d(opp.pos, opp.lat)
                 if c.r_rank > 0 and c.r_cd <= 0.0:
                     self._cast_r(c, opp)
-                if c.q_cd <= 0.0 and abs(c.pos - opp.pos) <= ABILITY_RANGE:
+                if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= ABILITY_RANGE:
                     self._cast_q(c, opp)
-                if c.e_cd <= 0.0 and abs(c.pos - opp.pos) <= ABILITY_RANGE:
+                if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= ABILITY_RANGE:
                     self._cast_e(c, opp)
-                if c.w_cd <= 0.0 and abs(c.pos - opp.pos) <= ABILITY_RANGE:
+                if c.w_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= ABILITY_RANGE:
                     self._cast_w(c)
                 self._perform_aa(c, opp, None, dt)
             return
@@ -1026,7 +1267,7 @@ class TopLaneSimEngine:
             plate_recipient = attacker
             if plate_recipient is None:
                 opp = self.champs[1 - turret.side]
-                if not opp.is_dead and abs(opp.pos - turret.pos) <= 0.12:
+                if not opp.is_dead and dist_2d(opp.pos, opp.lat, turret.pos, turret.lat) <= 0.12:
                     plate_recipient = opp
             if plate_recipient is not None:
                 gold = 125.0 * broken
@@ -1038,9 +1279,35 @@ class TopLaneSimEngine:
                     "side": plate_recipient.side,
                     "turret_side": turret.side,
                     "plates": broken,
+                    "pos": round(turret.pos, 4),
+                    "lat": round(turret.lat, 3),
                 })
 
     def _step_minions_and_turrets(self, dt: float) -> None:
+        # Bush aggro drop check before stepping minions
+        for c in self.champs:
+            c.in_bush = bush_index(c.pos, c.lat) >= 0
+        for c in self.champs:
+            if c.is_dead or not c.in_bush:
+                continue
+            opp = self.champs[1 - c.side]
+            opp_b = -1 if opp.is_dead else bush_index(opp.pos, opp.lat)
+            c_b = bush_index(c.pos, c.lat)
+            if c.attacked_enemy_champ_timer <= 1.2 and c_b >= 0 and opp_b != c_b:
+                dropped = False
+                for m in self.minions:
+                    if m.side != c.side and m.aggro_target == "champ":
+                        m.aggro_target = "minion"
+                        m.aggro_timer = 0.0
+                        dropped = True
+                if dropped:
+                    self._log_replay_event({
+                        "type": "bush_aggro_drop",
+                        "side": c.side,
+                        "pos": round(c.pos, 4),
+                        "lat": round(c.lat, 3),
+                    })
+
         # Step minions
         for m in self.minions:
             if m.hp <= 0.0:
@@ -1058,7 +1325,7 @@ class TopLaneSimEngine:
             if (
                 m.aggro_target == "champ"
                 and not enemy_champ.is_dead
-                and abs(m.pos - enemy_champ.pos) <= m.attack_range + 0.025
+                and dist_2d(m.pos, m.lat, enemy_champ.pos, enemy_champ.lat) <= m.attack_range + 0.025
             ):
                 if m.attack_cd <= 0.0:
                     self._deal_damage_to_champ(
@@ -1071,24 +1338,27 @@ class TopLaneSimEngine:
                     m.attack_cd = 0.85
                 continue
 
-            # Nearest enemy minion
+            # Nearest enemy minion (2D)
             target_m = min(
                 (em for em in self.minions if em.side != m.side and em.hp > 0.0),
-                key=lambda em: abs(em.pos - m.pos),
+                key=lambda em: dist_2d(em.pos, em.lat, m.pos, m.lat),
                 default=None,
             )
-            if target_m is not None and abs(target_m.pos - m.pos) <= m.attack_range:
+            if target_m is not None and dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) <= m.attack_range:
                 if m.attack_cd <= 0.0:
                     target_m.hp -= m.ad
                     m.attack_cd = 0.85
                     if target_m.hp <= 0.0:
                         self._award_minion_death(target_m, killer_side=None)
-            elif enemy_turret.hp > 0.0 and abs(enemy_turret.pos - m.pos) <= m.attack_range + 0.015:
+            elif enemy_turret.hp > 0.0 and dist_2d(enemy_turret.pos, enemy_turret.lat, m.pos, m.lat) <= m.attack_range + 0.015:
                 if m.attack_cd <= 0.0:
                     self._damage_turret(enemy_turret, m.ad * 0.55, None)
                     m.attack_cd = 0.85
             else:
                 m.pos = max(0.05, min(0.95, m.pos + fwd * 0.017 * dt))
+                if target_m is not None and dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) <= 0.14:
+                    lat_diff = target_m.lat - m.lat
+                    m.lat = max(-0.55, min(0.55, m.lat + max(-0.25, min(0.25, lat_diff)) * dt * 1.4))
 
         # Prune dead minions
         self.minions = [m for m in self.minions if m.hp > 0.0]
@@ -1100,12 +1370,12 @@ class TopLaneSimEngine:
             turret.attack_cd = max(0.0, turret.attack_cd - dt)
             enemy_champ = self.champs[1 - turret.side]
             in_range_champ = (
-                not enemy_champ.is_dead and abs(enemy_champ.pos - turret.pos) <= TURRET_RANGE
+                not enemy_champ.is_dead and dist_2d(enemy_champ.pos, enemy_champ.lat, turret.pos, turret.lat) <= TURRET_RANGE
             )
             in_range_minions = [
                 m
                 for m in self.minions
-                if m.side != turret.side and m.hp > 0.0 and abs(m.pos - turret.pos) <= TURRET_RANGE
+                if m.side != turret.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, turret.pos, turret.lat) <= TURRET_RANGE
             ]
 
             target_is_champ = False
@@ -1118,7 +1388,7 @@ class TopLaneSimEngine:
                 prio_order = {"cannon": 0, "melee": 1, "caster": 2}
                 target_minion = min(
                     in_range_minions,
-                    key=lambda m: (prio_order.get(m.kind, 3), abs(m.pos - turret.pos)),
+                    key=lambda m: (prio_order.get(m.kind, 3), dist_2d(m.pos, m.lat, turret.pos, turret.lat)),
                 )
             elif in_range_champ:
                 target_is_champ = True
@@ -1143,7 +1413,9 @@ class TopLaneSimEngine:
                         "type": "turret_shot",
                         "turret_side": turret.side,
                         "from": turret.pos,
+                        "from_lat": turret.lat,
                         "to": round(enemy_champ.pos, 4),
+                        "to_lat": round(enemy_champ.lat, 3),
                         "target_champ": True,
                     })
                 elif target_minion is not None:
@@ -1159,7 +1431,9 @@ class TopLaneSimEngine:
                         "type": "turret_shot",
                         "turret_side": turret.side,
                         "from": turret.pos,
+                        "from_lat": turret.lat,
                         "to": round(target_minion.pos, 4),
+                        "to_lat": round(target_minion.lat, 3),
                         "target_champ": False,
                     })
 
@@ -1217,17 +1491,20 @@ class TopLaneSimEngine:
             c.tp_channel = max(0.0, c.tp_channel - dt)
             if c.tp_channel <= 0.0:
                 c.pos = BLUE_TURRET_POS if c.side == 0 else RED_TURRET_POS
+                c.lat = 0.0
+                c.in_bush = False
+                c.facing = 0.0 if c.side == 0 else math.pi
 
         # Garen E spin ticks every sub-tick
         if c.e_spin_rem > 0.0:
             c.e_spin_rem = max(0.0, c.e_spin_rem - dt)
             tick_raw = (4.0 + 4.0 * max(0, c.e_rank - 1) + (0.36 + 0.02 * max(0, c.e_rank - 1)) * c.total_ad()) * (dt / 0.5)
-            if not opp.is_dead and abs(c.pos - opp.pos) <= ABILITY_RANGE + 0.006:
+            if not opp.is_dead and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= ABILITY_RANGE + 0.006:
                 self._deal_damage_to_champ(c.side, opp, tick_raw * 1.15, damage_type="physical")
                 if c.e_spin_rem <= 1.2:
                     opp.armor_shred_rem = 4.0
             for m in self.minions:
-                if m.side != c.side and abs(m.pos - c.pos) <= ABILITY_RANGE:
+                if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= ABILITY_RANGE:
                     m.hp -= tick_raw * 0.90
                     if m.hp <= 0.0:
                         self._award_minion_death(m, killer_side=c.side)
@@ -1320,12 +1597,16 @@ class TopLaneSimEngine:
                 self._spawn_wave()
                 self.next_wave_time += 30.0
 
+            self._subtick_start_pos = [(ch.pos, ch.lat) for ch in self.champs]
             self._execute_champ_intent(self.champs[0], self.champs[1], int(action_blue), sub_dt)
             self._execute_champ_intent(self.champs[1], self.champs[0], int(action_red), sub_dt)
+            self._subtick_start_pos = None
             self._step_minions_and_turrets(sub_dt)
             self._step_champ_timers_and_dots(self.champs[0], self.champs[1], sub_dt)
             self._step_champ_timers_and_dots(self.champs[1], self.champs[0], sub_dt)
             self.t += sub_dt
+            if self.record_replay:
+                self._snapshot_replay_frame(int(action_blue), int(action_red))
 
         curr_minute = int(round(self.t / 60.0))
         if curr_minute > self._last_snapshot_minute and curr_minute <= 14:
@@ -1358,9 +1639,6 @@ class TopLaneSimEngine:
             x_bonus = (c.xp - opp.xp) / 1000.0
             reward += 1.5 * g_bonus + 0.8 * x_bonus
 
-        if self.record_replay:
-            self._snapshot_replay_frame(int(action_blue), int(action_red))
-
         info = {
             "t": round(self.t, 1),
             "gold_diff": round(c.total_gold - opp.total_gold, 1),
@@ -1383,6 +1661,9 @@ class TopLaneSimEngine:
                         "side": c.side,
                         "key": c.champion_key,
                         "pos": round(c.pos, 4),
+                        "lat": round(c.lat, 3),
+                        "facing": round(c.facing, 3),
+                        "in_bush": c.in_bush,
                         "hp": round(c.hp, 1),
                         "max_hp": round(c.max_hp, 1),
                         "shield": round(c.shield, 1),
@@ -1413,6 +1694,7 @@ class TopLaneSimEngine:
                     {
                         "side": t.side,
                         "pos": t.pos,
+                        "lat": t.lat,
                         "hp": round(t.hp, 1),
                         "max_hp": t.max_hp,
                         "plates": t.plates_remaining,
@@ -1421,9 +1703,11 @@ class TopLaneSimEngine:
                 ],
                 "minions": [
                     {
+                        "uid": m.uid,
                         "side": m.side,
                         "kind": m.kind,
                         "pos": round(m.pos, 4),
+                        "lat": round(m.lat, 3),
                         "hp": round(m.hp, 1),
                         "max_hp": round(m.max_hp, 1),
                         "aggro": m.aggro_target == "champ",
@@ -1449,7 +1733,7 @@ class TopLaneSimEngine:
             mask[Action.HOLD_SPACE] = True
             return mask
 
-        dist_opp = abs(c.pos - opp.pos) if not opp.is_dead else 1.0
+        dist_opp = dist_2d(c.pos, c.lat, opp.pos, opp.lat) if not opp.is_dead else 1.0
         at_fountain = c.at_fountain()
         has_energy_q = (
             (c.champion_key == "Ambessa" and c.ambessa_q2_window > 0.0)
@@ -1491,6 +1775,7 @@ class TopLaneSimEngine:
         s_self = self._s_self(c.pos, side)
         mask[Action.RECALL] = (s_self >= 0.20) or (at_fountain and self._can_afford_any_item(c))
         mask[Action.TELEPORT_LANE] = at_fountain and c.tp_cd <= 0.0
+        mask[Action.BUSH_STEP] = 0.26 <= c.pos <= 0.74
         if at_fountain and c.hp < c.max_hp * 0.92:
             mask[Action.HOLD_SPACE] = True
         return mask
@@ -1509,8 +1794,8 @@ class TopLaneSimEngine:
         xp_span = max(1, next_xp - prev_xp)
         xp_prog = min(1.0, max(0.0, (c.xp - prev_xp) / xp_span))
 
-        ally_near = [m for m in self.minions if m.side == side and abs(m.pos - c.pos) <= 0.14]
-        enemy_near = [m for m in self.minions if m.side != side and abs(m.pos - c.pos) <= 0.14]
+        ally_near = [m for m in self.minions if m.side == side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= 0.14]
+        enemy_near = [m for m in self.minions if m.side != side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= 0.14]
         enemy_cannon = 1.0 if any(m.kind == "cannon" for m in enemy_near) else 0.0
         low_hp_enemies = sum(1 for m in enemy_near if m.hp <= c.total_ad() * 1.4)
         if enemy_near:
@@ -1560,7 +1845,7 @@ class TopLaneSimEngine:
             1.0 if (opp.r_rank > 0 and opp.r_cd <= 0.0) else 0.0,
             1.0 if opp.recall_channel > 0.0 else 0.0,
             1.0 if opp.is_dead else 0.0,
-            _clip(abs(s_self - s_opp), 0.0, 1.0),
+            _clip(dist_2d(c.pos, c.lat, opp.pos, opp.lat), 0.0, 1.0),
             _clip(s_self - BLUE_TURRET_POS, -1.0, 1.0),
             _clip(RED_TURRET_POS - s_self, -1.0, 1.0),
             _clip(len(ally_near) / 10.0, 0.0, 2.0),
@@ -1580,6 +1865,10 @@ class TopLaneSimEngine:
             )
             else 0.0,
             1.0 if c.champion_key == "Garen" else 0.0,
+            _clip(c.lat, -1.0, 1.0),
+            _clip(opp.lat, -1.0, 1.0),
+            1.0 if c.in_bush else 0.0,
+            1.0 if opp.in_bush else 0.0,
         ]
         assert len(obs) == OBS_DIM
         return obs
