@@ -71,6 +71,58 @@ class ChampionKit:
     default_skill_order: tuple[str, ...]
 
 
+_VALID_KEYSTONES = frozenset({"conqueror", "phase_rush", "grasp", "electrocute", "none"})
+_VALID_SECONDARY_DEFENSE = frozenset({"second_wind", "bone_plating", "none"})
+_VALID_SHARD_OFFENSE = frozenset({"adaptive", "attack_speed", "ability_haste"})
+_VALID_SHARD_FLEX = frozenset({"adaptive", "move_speed", "scaling_hp"})
+_VALID_SHARD_DEFENSE = frozenset({"flat_hp", "scaling_hp", "tenacity"})
+
+
+@dataclass(frozen=True, slots=True)
+class RuneConfig:
+    """Champion keystone, secondary defense rune, and 3-row stat shards."""
+
+    keystone: str = "conqueror"
+    secondary_defense: str = "second_wind"
+    shard_offense: str = "adaptive"
+    shard_flex: str = "adaptive"
+    shard_defense: str = "flat_hp"
+
+    def __post_init__(self) -> None:
+        checks = (
+            ("keystone", self.keystone, _VALID_KEYSTONES),
+            ("secondary_defense", self.secondary_defense, _VALID_SECONDARY_DEFENSE),
+            ("shard_offense", self.shard_offense, _VALID_SHARD_OFFENSE),
+            ("shard_flex", self.shard_flex, _VALID_SHARD_FLEX),
+            ("shard_defense", self.shard_defense, _VALID_SHARD_DEFENSE),
+        )
+        for field_name, val, allowed in checks:
+            if val not in allowed:
+                raise ValueError(f"Invalid {field_name} {val!r}; expected one of {sorted(allowed)}")
+
+    def summary(self) -> str:
+        return (
+            f"{self.keystone} + {self.secondary_defense} "
+            f"[{self.shard_offense} / {self.shard_flex} / {self.shard_defense}]"
+        )
+
+
+DEFAULT_RUNES: dict[str, RuneConfig] = {
+    "Garen": RuneConfig("phase_rush", "second_wind", "attack_speed", "move_speed", "flat_hp"),
+    "Ambessa": RuneConfig("conqueror", "bone_plating", "adaptive", "adaptive", "flat_hp"),
+}
+
+RUNE_PRESETS: dict[str, RuneConfig] = {
+    "garen_phase_rush": DEFAULT_RUNES["Garen"],
+    "garen_conqueror": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
+    "garen_grasp": RuneConfig("grasp", "second_wind", "attack_speed", "scaling_hp", "scaling_hp"),
+    "ambessa_conqueror": DEFAULT_RUNES["Ambessa"],
+    "ambessa_grasp": RuneConfig("grasp", "second_wind", "adaptive", "scaling_hp", "flat_hp"),
+    "ambessa_electrocute": RuneConfig("electrocute", "bone_plating", "adaptive", "adaptive", "flat_hp"),
+    "none": RuneConfig("none", "none", "adaptive", "adaptive", "flat_hp"),
+}
+
+
 DEFAULT_CHAMPION_STATS: dict[str, ChampionBaseStats] = {
     "Garen": ChampionBaseStats(
         champion_id=86,

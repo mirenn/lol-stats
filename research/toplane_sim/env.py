@@ -14,7 +14,7 @@ except ImportError:  # pragma: no cover - tested in environments without gymnasi
     np = None  # type: ignore[assignment]
     HAS_GYMNASIUM = False
 
-from .champions import CHAMPION_KITS, ChampionBaseStats
+from .champions import CHAMPION_KITS, ChampionBaseStats, RuneConfig
 from .mechanics import NUM_ACTIONS, OBS_DIM, TopLaneSimEngine
 from .opponents import ScriptedPolicy
 
@@ -40,6 +40,10 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         red_starting_item: int = 1055,
         blue_build_mode: str = "standard",
         red_build_mode: str = "standard",
+        blue_runes: RuneConfig | None = None,
+        red_runes: RuneConfig | None = None,
+        blue_spell: str = "tp",
+        red_spell: str = "tp",
         champion_stats_override: dict[str, ChampionBaseStats] | None = None,
         calibration_weights: dict[str, Any] | None = None,
         seed: int = 42,
@@ -89,6 +93,10 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
             red_starting_item=red_starting_item,
             blue_build_mode=blue_build_mode,
             red_build_mode=red_build_mode,
+            blue_runes=blue_runes,
+            red_runes=red_runes,
+            blue_spell=blue_spell,
+            red_spell=red_spell,
             champion_stats_override=champion_stats_override,
             calibration_weights=cal,
             seed=seed,

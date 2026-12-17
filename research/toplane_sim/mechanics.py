@@ -10,10 +10,12 @@ from .champions import (
     AMBESSA_BUILD_PATHS,
     CHAMPION_KITS,
     DEFAULT_CHAMPION_STATS,
+    DEFAULT_RUNES,
     GAREN_BUILD_PATHS,
     ITEMS,
     ChampionBaseStats,
     ChampionKit,
+    RuneConfig,
     lol_stat_at_level,
 )
 
@@ -198,6 +200,25 @@ class ChampionState:
     ignite_dot_rem: float = 0.0
     ignite_dps: float = 0.0
 
+    # Runes & Summoner Spell
+    runes: RuneConfig = field(default_factory=RuneConfig)
+    summoner_spell: str = "tp"
+    conq_stacks: int = 0
+    conq_rem: float = 0.0
+    pr_hits: int = 0
+    pr_window_rem: float = 0.0
+    pr_active_rem: float = 0.0
+    pr_cd: float = 0.0
+    grasp_combat_sec: float = 0.0
+    grasp_bonus_hp: float = 0.0
+    elec_hits: int = 0
+    elec_window_rem: float = 0.0
+    elec_cd: float = 0.0
+    sw_regen_rem: float = 0.0
+    bp_cd: float = 0.0
+    bp_active_rem: float = 0.0
+    bp_procs_rem: int = 0
+
     # Analytics / logging
     damage_dealt: float = 0.0
     damage_taken: float = 0.0
@@ -213,13 +234,28 @@ class ChampionState:
         return self.pos <= 0.10 if self.side == 0 else self.pos >= 0.90
 
     def bonus_ad(self) -> float:
-        return sum(ITEMS[iid].ad for iid in self.items if iid in ITEMS)
+        ad = sum(ITEMS[iid].ad for iid in self.items if iid in ITEMS)
+        if self.runes.shard_offense == "adaptive":
+            ad += 5.4
+        if self.runes.shard_flex == "adaptive":
+            ad += 5.4
+        if self.conq_stacks > 0:
+            ad += (1.08 + 0.12 * (self.level - 1)) * self.conq_stacks
+        return ad
 
     def total_ad(self) -> float:
         return lol_stat_at_level(self.stats.ad, self.stats.ad_per_level, self.level) + self.bonus_ad()
 
     def bonus_hp(self) -> float:
-        return sum(ITEMS[iid].hp for iid in self.items if iid in ITEMS)
+        hp = sum(ITEMS[iid].hp for iid in self.items if iid in ITEMS)
+        if self.runes.shard_defense == "flat_hp":
+            hp += 65.0
+        if self.runes.shard_flex == "scaling_hp":
+            hp += 10.0 * self.level
+        if self.runes.shard_defense == "scaling_hp":
+            hp += 10.0 * self.level
+        hp += self.grasp_bonus_hp
+        return hp
 
     def computed_max_hp(self) -> float:
         return lol_stat_at_level(self.stats.hp, self.stats.hp_per_level, self.level) + self.bonus_hp()
@@ -233,7 +269,10 @@ class ChampionState:
         return total
 
     def ability_haste(self) -> float:
-        return sum(ITEMS[iid].ability_haste for iid in self.items if iid in ITEMS)
+        ah = sum(ITEMS[iid].ability_haste for iid in self.items if iid in ITEMS)
+        if self.runes.shard_offense == "ability_haste":
+            ah += 8.0
+        return ah
 
     def cdr_mult(self) -> float:
         ah = self.ability_haste()
@@ -242,15 +281,25 @@ class ChampionState:
     def attack_speed(self) -> float:
         lvl_bonus = (self.level - 1) * (self.stats.attack_speed_per_level * 0.75)
         item_bonus = sum(ITEMS[iid].attack_speed_pct for iid in self.items if iid in ITEMS)
-        return self.stats.attack_speed * (1.0 + (lvl_bonus + item_bonus) / 100.0)
+        shard_bonus = 10.0 if self.runes.shard_offense == "attack_speed" else 0.0
+        return self.stats.attack_speed * (1.0 + (lvl_bonus + item_bonus + shard_bonus) / 100.0)
 
     def move_speed_norm(self) -> float:
         item_ms = sum(ITEMS[iid].move_speed for iid in self.items if iid in ITEMS)
         ms = self.stats.move_speed + item_ms
+        if self.runes.shard_flex == "move_speed":
+            ms *= 1.02
         if self.champion_key == "Garen" and self.q_cd > (self.kit.q_cd[max(0, self.q_rank - 1)] - 1.5):
             ms *= 1.35
+        if self.pr_active_rem > 0.0:
+            ms *= 1.0 + (0.25 + 0.012 * (self.level - 1))
         if self.slow_rem > 0.0:
-            ms *= 0.72
+            if self.pr_active_rem > 0.0:
+                ms *= 0.93
+            elif self.runes.shard_defense == "tenacity":
+                ms *= 0.75
+            else:
+                ms *= 0.72
         return ms / LANE_UNITS_PER_NORM
 
     def has_item(self, item_id: int) -> bool:
@@ -295,13 +344,23 @@ class TopLaneSimEngine:
         red_starting_item: int = 1055,
         blue_build_mode: str = "standard",
         red_build_mode: str = "standard",
+        blue_runes: RuneConfig | None = None,
+        red_runes: RuneConfig | None = None,
+        blue_spell: str = "tp",
+        red_spell: str = "tp",
         champion_stats_override: dict[str, ChampionBaseStats] | None = None,
         calibration_weights: dict[str, float] | None = None,
         record_replay: bool = False,
         seed: int = 42,
     ) -> None:
+        if blue_spell not in {"tp", "ignite"} or red_spell not in {"tp", "ignite"}:
+            raise ValueError(f"Spells must be 'tp' or 'ignite', got {blue_spell!r}, {red_spell!r}")
         self.blue_champ_key = blue_champ
         self.red_champ_key = red_champ
+        self.blue_runes = blue_runes or DEFAULT_RUNES.get(blue_champ, RuneConfig())
+        self.red_runes = red_runes or DEFAULT_RUNES.get(red_champ, RuneConfig())
+        self.blue_spell = blue_spell
+        self.red_spell = red_spell
         self.stats_catalog = dict(DEFAULT_CHAMPION_STATS)
         if champion_stats_override:
             self.stats_catalog.update(champion_stats_override)
@@ -349,13 +408,14 @@ class TopLaneSimEngine:
         skill_order: tuple[str, ...],
         starting_item: int,
         build_path: tuple[int, ...],
+        runes: RuneConfig,
+        summoner_spell: str,
     ) -> ChampionState:
         stats = self.stats_catalog[champ_key]
         kit = CHAMPION_KITS[champ_key]
         starter = ITEMS[starting_item]
         start_pos = 0.27 if side == 0 else 0.73  # Walking to lane at 1:00
         start_facing = 0.0 if side == 0 else math.pi
-        max_hp = stats.hp + starter.hp
         c = ChampionState(
             side=side,
             champion_key=champ_key,
@@ -368,15 +428,19 @@ class TopLaneSimEngine:
             lat=0.0,
             facing=start_facing,
             in_bush=False,
-            hp=max_hp,
-            max_hp=max_hp,
+            hp=stats.hp,
+            max_hp=stats.hp,
             resource=stats.max_resource,
             max_resource=stats.max_resource,
             items=[starting_item],
             item_gold_spent=starter.cost,
             current_gold=500.0 - starter.cost,
             total_gold=500.0,
+            runes=runes,
+            summoner_spell=summoner_spell,
         )
+        c.max_hp = c.computed_max_hp()
+        c.hp = c.max_hp
         self._apply_skill_point(c, c.skill_order[0])
         return c
 
@@ -401,6 +465,8 @@ class TopLaneSimEngine:
                 self.blue_skill_order,
                 self.blue_starting_item,
                 self.blue_build_path,
+                self.blue_runes,
+                self.blue_spell,
             ),
             self._make_champ(
                 1,
@@ -408,6 +474,8 @@ class TopLaneSimEngine:
                 self.red_skill_order,
                 self.red_starting_item,
                 self.red_build_path,
+                self.red_runes,
+                self.red_spell,
             ),
         ]
         self.minute_snapshots = []
@@ -534,6 +602,63 @@ class TopLaneSimEngine:
                 "lat": round(minion.lat, 3),
             })
 
+    def _on_champ_hit_runes(
+        self,
+        attacker: ChampionState,
+        target: ChampionState,
+        dealt: float,
+        *,
+        is_aa: bool,
+    ) -> None:
+        heal_mult = 0.6 if attacker.grievous_rem > 0.0 else 1.0
+        ks = attacker.runes.keystone
+        if ks == "conqueror":
+            attacker.conq_stacks = min(12, attacker.conq_stacks + 2)
+            attacker.conq_rem = 5.0
+            if attacker.conq_stacks >= 12 and dealt > 0.0:
+                attacker.hp = min(attacker.max_hp, attacker.hp + dealt * 0.08 * heal_mult)
+        elif ks == "phase_rush":
+            if attacker.pr_cd <= 0.0 and attacker.pr_active_rem <= 0.0:
+                attacker.pr_hits += 1
+                attacker.pr_window_rem = 4.0
+                if attacker.pr_hits >= 3:
+                    attacker.pr_active_rem = 3.0
+                    attacker.pr_cd = max(15.0, 30.0 - 1.2 * (attacker.level - 1))
+                    attacker.pr_hits = 0
+                    attacker.pr_window_rem = 0.0
+        elif ks == "electrocute":
+            if attacker.elec_cd <= 0.0:
+                attacker.elec_hits += 1
+                attacker.elec_window_rem = 3.0
+                if attacker.elec_hits >= 3:
+                    attacker.elec_cd = 20.0
+                    attacker.elec_hits = 0
+                    attacker.elec_window_rem = 0.0
+                    burst = 50.0 + 12.0 * (attacker.level - 1) + 0.10 * attacker.bonus_ad()
+                    self._deal_damage_to_champ(
+                        attacker.side,
+                        target,
+                        burst,
+                        damage_type="physical",
+                        trigger_runes=False,
+                    )
+        elif ks == "grasp" and is_aa and attacker.grasp_combat_sec >= 4.0:
+            attacker.grasp_combat_sec = 0.0
+            self._deal_damage_to_champ(
+                attacker.side,
+                target,
+                0.035 * attacker.max_hp,
+                damage_type="magic",
+                trigger_runes=False,
+            )
+            old_max = attacker.max_hp
+            attacker.grasp_bonus_hp += 7.0
+            attacker.max_hp = attacker.computed_max_hp()
+            attacker.hp = min(
+                attacker.max_hp,
+                attacker.hp + attacker.max_hp * 0.013 * heal_mult + max(0.0, attacker.max_hp - old_max),
+            )
+
     def _deal_damage_to_champ(
         self,
         attacker_side: int | None,
@@ -545,6 +670,7 @@ class TopLaneSimEngine:
         armor_pen_pct: float = 0.0,
         from_turret: bool = False,
         from_minion: bool = False,
+        trigger_runes: bool = True,
     ) -> float:
         if target.is_dead or raw_amount <= 0.0:
             return 0.0
@@ -560,6 +686,17 @@ class TopLaneSimEngine:
             dmg *= target.aa_mitigation_mult()
         if target.w_dr_rem > 0.0:
             dmg *= 0.70
+
+        if attacker_side is not None and not from_minion and not from_turret and trigger_runes:
+            if target.bp_active_rem > 0.0 and target.bp_procs_rem > 0:
+                dmg = max(0.0, dmg - (30.0 + 2.0 * (target.level - 1)))
+                target.bp_procs_rem -= 1
+            elif target.runes.secondary_defense == "bone_plating" and target.bp_cd <= 0.0 and target.bp_active_rem <= 0.0:
+                target.bp_active_rem = 1.5
+                target.bp_procs_rem = 3
+                target.bp_cd = max(30.0, 55.0 - 1.5 * (target.level - 1))
+            if target.runes.secondary_defense == "second_wind":
+                target.sw_regen_rem = 10.0
 
         if not from_minion:
             target.passive_ooc_timer = 0.0
@@ -629,6 +766,8 @@ class TopLaneSimEngine:
                 if m.side == target.side and dist_2d(m.pos, m.lat, attacker.pos, attacker.lat) <= MINION_AGGRO_RANGE:
                     m.aggro_target = "champ"
                     m.aggro_timer = 2.5
+            if trigger_runes:
+                self._on_champ_hit_runes(attacker, target, dmg, is_aa=is_aa)
 
         if target.hp <= 0.0:
             self._handle_champ_death(target, killer_side=attacker_side)
@@ -821,7 +960,8 @@ class TopLaneSimEngine:
                 hit = True
                 raw = 30.0 + 30.0 * (c.q_rank - 1) + 1.50 * c.total_ad()
                 self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical", is_aa=True)
-                opp.silence_rem = max(opp.silence_rem, 1.5)
+                ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+                opp.silence_rem = max(opp.silence_rem, 1.5 * ten)
             self._log_replay_event({
                 "type": "cast",
                 "side": c.side,
@@ -975,7 +1115,7 @@ class TopLaneSimEngine:
                     damage_type="physical",
                     armor_pen_pct=0.12 * c.ambessa_r_passive,
                 )
-                opp.slow_rem = max(opp.slow_rem, 1.5)
+                opp.slow_rem = max(opp.slow_rem, 1.5 * (0.90 if opp.runes.shard_defense == "tenacity" else 1.0))
                 if c.ambessa_r_passive > 0:
                     c.hp = min(c.max_hp, c.hp + dealt * 0.10)
                 self._apply_eclipse_proc(c, opp)
@@ -992,6 +1132,19 @@ class TopLaneSimEngine:
             })
             self._ambessa_passive_dash(c, opp)
 
+    def _try_cast_ignite(self, c: ChampionState, opp: ChampionState) -> None:
+        if (
+            c.summoner_spell == "ignite"
+            and c.ignite_cd <= 0.0
+            and not opp.is_dead
+            and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= 0.065
+            and (opp.hp / max(1.0, opp.max_hp)) < 0.45
+        ):
+            c.ignite_cd = 180.0
+            opp.ignite_dot_rem = 5.0
+            opp.ignite_dps = (70.0 + 20.0 * c.level) / 5.0
+            opp.grievous_rem = 5.0
+
     def _cast_r(self, c: ChampionState, opp: ChampionState) -> None:
         if c.r_rank <= 0 or c.r_cd > 0.0 or c.silence_rem > 0.0 or opp.is_dead:
             return
@@ -1005,11 +1158,7 @@ class TopLaneSimEngine:
             raw = 150.0 + 150.0 * (c.r_rank - 1) + (0.25 + 0.05 * (c.r_rank - 1)) * missing_hp
             tx, tlat = opp.pos, opp.lat
             self._deal_damage_to_champ(c.side, opp, raw, damage_type="true")
-            if c.ignite_cd <= 0.0 and not opp.is_dead and (opp.hp / max(1.0, opp.max_hp)) < 0.45:
-                c.ignite_cd = 180.0
-                opp.ignite_dot_rem = 5.0
-                opp.ignite_dps = (70.0 + 20.0 * c.level) / 5.0
-                opp.grievous_rem = 5.0
+            self._try_cast_ignite(c, opp)
             self._log_replay_event({
                 "type": "cast",
                 "side": c.side,
@@ -1042,6 +1191,7 @@ class TopLaneSimEngine:
                 armor_pen_pct=0.12 * c.ambessa_r_passive,
             )
             c.hp = min(c.max_hp, c.hp + dealt * 0.15)
+            self._try_cast_ignite(c, opp)
             self._apply_eclipse_proc(c, opp)
             self._log_replay_event({
                 "type": "cast",
@@ -1148,7 +1298,7 @@ class TopLaneSimEngine:
             c.recall_channel = 0.0
 
         if action == Action.TELEPORT_LANE:
-            if c.at_fountain() and c.tp_cd <= 0.0:
+            if c.summoner_spell == "tp" and c.at_fountain() and c.tp_cd <= 0.0:
                 c.tp_cd = 300.0
                 c.tp_channel = 4.0
                 return
@@ -1291,6 +1441,7 @@ class TopLaneSimEngine:
                 if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
                     self._cast_q(c, opp)
                 self._perform_aa(c, opp, None, dt)
+                self._try_cast_ignite(c, opp)
             return
 
         if action == Action.DEFENSIVE_W:
@@ -1310,6 +1461,7 @@ class TopLaneSimEngine:
                 if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
                     self._cast_q(c, opp)
                 self._perform_aa(c, opp, wave_enemy, dt)
+                self._try_cast_ignite(c, opp)
             elif wave_enemy:
                 _move_toward_2d(wave_enemy.pos, wave_enemy.lat)
                 self._perform_aa(c, None, wave_enemy, dt)
@@ -1330,6 +1482,7 @@ class TopLaneSimEngine:
                 if c.w_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
                     self._cast_w(c)
                 self._perform_aa(c, opp, None, dt)
+                self._try_cast_ignite(c, opp)
             return
 
     def _damage_turret(self, turret: TurretState, dmg: float, attacker: ChampionState | None) -> None:
@@ -1552,6 +1705,32 @@ class TopLaneSimEngine:
         c.grievous_rem = max(0.0, c.grievous_rem - dt)
         c.passive_ooc_timer += dt
 
+        if c.conq_rem > 0.0:
+            c.conq_rem = max(0.0, c.conq_rem - dt)
+            if c.conq_rem <= 0.0:
+                c.conq_stacks = 0
+        if c.pr_window_rem > 0.0:
+            c.pr_window_rem = max(0.0, c.pr_window_rem - dt)
+            if c.pr_window_rem <= 0.0:
+                c.pr_hits = 0
+        c.pr_active_rem = max(0.0, c.pr_active_rem - dt)
+        c.pr_cd = max(0.0, c.pr_cd - dt)
+        if c.elec_window_rem > 0.0:
+            c.elec_window_rem = max(0.0, c.elec_window_rem - dt)
+            if c.elec_window_rem <= 0.0:
+                c.elec_hits = 0
+        c.elec_cd = max(0.0, c.elec_cd - dt)
+        c.sw_regen_rem = max(0.0, c.sw_regen_rem - dt)
+        c.bp_cd = max(0.0, c.bp_cd - dt)
+        if c.bp_active_rem > 0.0:
+            c.bp_active_rem = max(0.0, c.bp_active_rem - dt)
+            if c.bp_active_rem <= 0.0:
+                c.bp_procs_rem = 0
+        if c.passive_ooc_timer < 4.5:
+            c.grasp_combat_sec = min(4.0, c.grasp_combat_sec + dt)
+        else:
+            c.grasp_combat_sec = 0.0
+
         if c.ambessa_q2_window > 0.0:
             c.ambessa_q2_window = max(0.0, c.ambessa_q2_window - dt)
             if c.ambessa_q2_window <= 0.0 and c.q_rank > 0:
@@ -1608,6 +1787,9 @@ class TopLaneSimEngine:
         if c.dshield_regen_rem > 0.0:
             missing_frac = (c.max_hp - c.hp) / max(1.0, c.max_hp)
             hp_regen_sec += 2.5 + 3.0 * missing_frac
+        if c.sw_regen_rem > 0.0:
+            missing_hp = max(0.0, c.max_hp - c.hp)
+            hp_regen_sec += (3.0 + 0.04 * missing_hp) / 10.0
         if c.champion_key == "Garen" and c.passive_ooc_timer >= 8.0:
             # Authentic LoL Perseverance: ~1.5%-4% maxHP / 5s at Lv1-10, scaling up at Lv11
             per_5s = 0.10 if c.level >= 11 else (0.015 + 0.0025 * max(0, c.level - 1))
@@ -1675,6 +1857,7 @@ class TopLaneSimEngine:
         prev_dmg_dealt = self.champs[agent_side].damage_dealt
         prev_recalls = len(self.champs[agent_side].recalls)
         prev_spent = self.champs[agent_side].item_gold_spent
+        prev_recall_ch = self.champs[agent_side].recall_channel
 
         sub_dt = 0.5
         for _ in range(2):
@@ -1718,6 +1901,8 @@ class TopLaneSimEngine:
             reward -= 2.20
         if len(c.recalls) > prev_recalls and (c.item_gold_spent - prev_spent) >= 650:
             reward += 0.55
+        if prev_recall_ch > 0.0 and c.recall_channel <= 0.0 and len(c.recalls) == prev_recalls and not c.at_fountain() and not c.is_dead:
+            reward -= 0.08
 
         if terminated:
             # Terminal evaluation scaled to laning phase gold/xp advantage
@@ -1860,14 +2045,25 @@ class TopLaneSimEngine:
         )
         s_self = self._s_self(c.pos, side)
         can_buy = self._can_afford_any_item(c)
-        needs_heal = c.hp < c.max_hp * 0.65
+        needs_heal = c.hp < c.max_hp * 0.45
+        opp_b = -1 if opp.is_dead else bush_index(opp.pos, opp.lat)
+        c_b = bush_index(c.pos, c.lat)
+        safe_recall_spot = (
+            opp.is_dead
+            or (dist_opp >= 0.14 and c.passive_ooc_timer >= 2.0)
+            or (s_self <= 0.30 and dist_opp >= 0.09 and c.passive_ooc_timer >= 2.0)
+            or (c.in_bush and opp_b != c_b and dist_opp >= 0.08 and c.passive_ooc_timer >= 2.0)
+        )
+        can_continue_recall = c.recall_channel > 0.0 and (opp.is_dead or dist_opp >= 0.10)
         mask[Action.RETREAT] = (s_self > 0.34) and (
             (c.hp < c.max_hp * 0.72)
             or (dist_opp <= 0.10 and c.hp < c.max_hp * 0.85)
             or (c.attacked_enemy_champ_timer > 0.0 and c.hp < c.max_hp * 0.80)
         )
-        mask[Action.RECALL] = (s_self >= 0.20 and (can_buy or needs_heal)) or (at_fountain and can_buy)
-        mask[Action.TELEPORT_LANE] = at_fountain and c.tp_cd <= 0.0
+        mask[Action.RECALL] = (at_fountain and can_buy) or (
+            s_self >= 0.20 and (can_buy or needs_heal) and (safe_recall_spot or can_continue_recall)
+        )
+        mask[Action.TELEPORT_LANE] = (c.summoner_spell == "tp") and at_fountain and c.tp_cd <= 0.0
         mask[Action.BUSH_STEP] = 0.26 <= c.pos <= 0.74
         if at_fountain and c.hp < c.max_hp * 0.92:
             mask[Action.HOLD_SPACE] = True
@@ -1918,8 +2114,8 @@ class TopLaneSimEngine:
             _clip(c.w_cd / max(1.0, w_max), 0.0, 1.0) if c.w_rank > 0 else 1.0,
             _clip(c.e_cd / max(1.0, e_max), 0.0, 1.0) if c.e_rank > 0 else 1.0,
             _clip(c.r_cd / max(1.0, r_max), 0.0, 1.0) if c.r_rank > 0 else 1.0,
-            1.0 if c.ignite_cd <= 0.0 else 0.0,
-            1.0 if c.tp_cd <= 0.0 else 0.0,
+            1.0 if (c.summoner_spell == "ignite" and c.ignite_cd <= 0.0) else 0.0,
+            1.0 if (c.summoner_spell == "tp" and c.tp_cd <= 0.0) else 0.0,
             1.0 if c.flash_cd <= 0.0 else 0.0,
             1.0 if c.recall_channel > 0.0 else 0.0,
             1.0 if c.is_dead else 0.0,

@@ -27,6 +27,7 @@ for p in (RESEARCH_DIR, COLLECTOR_SRC):
 
 from toplane_sim import (  # noqa: E402
     ACTION_NAMES,
+    RUNE_PRESETS,
     OpponentPoolPolicy,
     ScriptedPolicy,
     TopLaneMatchupEnv,
@@ -51,6 +52,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calibration", type=Path, default=None, help="Optional matchup_calibration.json")
     parser.add_argument("--output-dir", type=Path, default=RESEARCH_DIR / "outputs" / "quick_rl")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--blue-rune-preset", default="garen_phase_rush", choices=sorted(RUNE_PRESETS))
+    parser.add_argument("--red-rune-preset", default="ambessa_conqueror", choices=sorted(RUNE_PRESETS))
+    parser.add_argument("--blue-spell", default="tp", choices=["tp", "ignite"])
+    parser.add_argument("--red-spell", default="tp", choices=["tp", "ignite"])
     return parser.parse_args()
 
 
@@ -147,12 +152,19 @@ def main() -> int:
     garen_stats = fetch_ddragon_champion_stats("Garen")
     ambessa_stats = fetch_ddragon_champion_stats("Ambessa")
     stats_override = {"Garen": garen_stats, "Ambessa": ambessa_stats}
+    blue_runes = RUNE_PRESETS[args.blue_rune_preset]
+    red_runes = RUNE_PRESETS[args.red_rune_preset]
     print(f"Garen AD/lvl={garen_stats.ad_per_level} | Ambessa AD/lvl={ambessa_stats.ad_per_level}")
+    print(f"Blue: {args.blue_spell.upper()} | {blue_runes.summary()} || Red: {args.red_spell.upper()} | {red_runes.summary()}")
 
     def make_engine(s: int) -> TopLaneSimEngine:
         return TopLaneMatchupEnv(
             blue_champ="Garen",
             red_champ="Ambessa",
+            blue_runes=blue_runes,
+            red_runes=red_runes,
+            blue_spell=args.blue_spell,
+            red_spell=args.red_spell,
             champion_stats_override=stats_override,
             calibration_weights=calibration_data,
             seed=s,
@@ -217,6 +229,10 @@ def main() -> int:
                     agent_side=agent_side,
                     blue_champ="Garen",
                     red_champ="Ambessa",
+                    blue_runes=blue_runes,
+                    red_runes=red_runes,
+                    blue_spell=args.blue_spell,
+                    red_spell=args.red_spell,
                     opponent_profile=opponent_profile,
                     opponent_policy=opponent_policy,
                     champion_stats_override=stats_override,

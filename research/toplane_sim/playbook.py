@@ -184,6 +184,9 @@ def generate_matchup_playbook(
                     col.all_bought_items[name] += 1
 
     b_col, r_col = collectors
+    eng0 = engine_factory(base_seed)
+    blue_setup = f"{eng0.champs[0].summoner_spell.upper()} | {eng0.champs[0].runes.summary()}"
+    red_setup = f"{eng0.champs[1].summoner_spell.upper()} | {eng0.champs[1].runes.summary()}"
     b_t1_pct = b_col.behind_t1_steps / max(1, b_col.active_steps) * 100.0
     r_t1_pct = r_col.behind_t1_steps / max(1, r_col.active_steps) * 100.0
     b_first_shop_str = f"{mean(b_col.first_shop_secs):.1f}s (中央値 {median(b_col.first_shop_secs):.1f}s)" if b_col.first_shop_secs else "N/A"
@@ -196,6 +199,9 @@ def generate_matchup_playbook(
         f"# {heading}",
         "",
         f"シミュレーション評価 **{n_episodes} 試合**（Seed `{base_seed}..{base_seed + n_episodes - 1}`、1:00〜14:00 純粋 1v1）から自動生成したマッチアップ攻略レポートです。",
+        "",
+        f"- **青設定 ({blue_label})**: `{blue_setup}`",
+        f"- **赤設定 ({red_label})**: `{red_setup}`",
         "",
         "## 1. 14分間マッチアップ総合指標 & 実戦基準チェック",
         "",

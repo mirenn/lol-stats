@@ -10,6 +10,8 @@ from toplane_sim import (
     OBS_DIM,
     Action,
     OpponentPoolPolicy,
+    RUNE_PRESETS,
+    RuneConfig,
     ScriptedPolicy,
     TopLaneMatchupEnv,
     TopLaneSimEngine,
@@ -519,3 +521,128 @@ def test_generate_matchup_playbook_produces_structured_report(tmp_path: Path) ->
         "Lv6-8",
     ):
         assert section in md
+
+
+def test_enemy_presence_recall_mask_prevents_combat_recall_loop() -> None:
+    eng = TopLaneSimEngine(seed=91)
+    garen = eng.champs[0]
+    ambessa = eng.champs[1]
+    ambessa.pos = 0.68  # s_self = 0.32 (under T1 area)
+    ambessa.hp = ambessa.max_hp * 0.30
+    ambessa.passive_ooc_timer = 5.0
+    garen.pos = 0.58  # dist = 0.10 < 0.14 (threat range)
+    assert eng.get_action_mask(1)[Action.RECALL] is False
+
+    # Even far away right after taking damage (passive_ooc_timer < 2.0) -> blocked
+    garen.pos = 0.45  # dist = 0.23 >= 0.14
+    ambessa.passive_ooc_timer = 0.5
+    assert eng.get_action_mask(1)[Action.RECALL] is False
+
+    # Once OOC >= 2.0s and dist >= 0.14 -> allowed
+    ambessa.passive_ooc_timer = 2.5
+    assert eng.get_action_mask(1)[Action.RECALL] is True
+
+    # Near own turret (s_self <= 0.30, pos >= 0.70) allows safe recall with dist >= 0.09 & OOC >= 2s
+    ambessa.pos = 0.73  # s_self = 0.27
+    garen.pos = 0.63    # dist = 0.10 >= 0.09
+    assert eng.get_action_mask(1)[Action.RECALL] is True
+
+    # Uncontested bush (center top bush 0.475..0.525, lat <= -0.58) with dist >= 0.08 & OOC >= 2s
+    ambessa.pos = 0.50
+    ambessa.lat = -0.78
+    ambessa.in_bush = True
+    garen.pos = 0.40
+    garen.lat = 0.0
+    garen.in_bush = False
+    assert eng.get_action_mask(1)[Action.RECALL] is True
+
+    # Dead opponent always allows recall
+    garen.pos = 0.50
+    garen.lat = 0.0
+    garen.respawn_timer = 10.0
+    ambessa.lat = 0.0
+    ambessa.in_bush = False
+    ambessa.passive_ooc_timer = 0.0
+    assert eng.get_action_mask(1)[Action.RECALL] is True
+
+
+def test_runes_shards_and_exclusive_summoner_spells() -> None:
+    # 1. Stat shards verification
+    r_stats = RuneConfig("none", "none", "adaptive", "adaptive", "flat_hp")
+    r_as_ms_scale = RuneConfig("none", "none", "attack_speed", "move_speed", "scaling_hp")
+    r_ah = RuneConfig("none", "none", "ability_haste", "scaling_hp", "tenacity")
+
+    eng_shards = TopLaneSimEngine(blue_runes=r_stats, red_runes=r_as_ms_scale, seed=92)
+    b, r = eng_shards.champs[0], eng_shards.champs[1]
+    # Blue gets +10.8 adaptive AD and +65 flat HP (plus DShield 110 HP = +175 bonus HP)
+    assert math.isclose(b.bonus_ad(), 10.8, rel_tol=1e-6)
+    assert math.isclose(b.bonus_hp(), 175.0, rel_tol=1e-6)
+    # Red gets +10% AS shard, +2% MS shard, and +10*level scaling HP shard
+    eng_base = TopLaneSimEngine(blue_runes=RUNE_PRESETS["none"], red_runes=RUNE_PRESETS["none"], seed=92)
+    assert r.attack_speed() > eng_base.champs[1].attack_speed()
+    assert r.move_speed_norm() > eng_base.champs[1].move_speed_norm()
+    assert math.isclose(r.bonus_hp(), 80.0 + 10.0 * r.level, rel_tol=1e-6)
+
+    eng_ah = TopLaneSimEngine(blue_runes=r_ah, seed=92)
+    assert math.isclose(eng_ah.champs[0].ability_haste(), 8.0, rel_tol=1e-6)
+
+    # 2. Keystones + secondary defense
+    # Phase Rush triggers on 3 hits -> grants huge MS boost; Conqueror stacks AD up to 12; Bone Plating reduces hit 2+
+    eng_k = TopLaneSimEngine(
+        blue_runes=RuneConfig("phase_rush", "second_wind", "adaptive", "adaptive", "flat_hp"),
+        red_runes=RuneConfig("conqueror", "bone_plating", "adaptive", "adaptive", "flat_hp"),
+        seed=93,
+    )
+    gb, ar = eng_k.champs[0], eng_k.champs[1]
+    ms_before = gb.move_speed_norm()
+    eng_k._deal_damage_to_champ(0, ar, 40.0)  # Hit 1 -> activates Bone Plating, doesn't reduce hit 1
+    assert ar.bp_active_rem > 0.0
+    assert gb.pr_hits == 1
+    hp_before_h2 = ar.hp
+    eng_k._deal_damage_to_champ(0, ar, 50.0)  # Hit 2 -> mitigated by Bone Plating (-30 raw!)
+    dmg_h2 = hp_before_h2 - ar.hp
+    assert dmg_h2 < 25.0
+    assert gb.pr_hits == 2
+    eng_k._deal_damage_to_champ(0, ar, 40.0)  # Hit 3 -> triggers Phase Rush!
+    assert gb.pr_active_rem > 0.0
+    assert gb.move_speed_norm() > ms_before * 1.15
+
+    # Conqueror stacks on Ambessa hit -> increases bonus_ad
+    ad_before = ar.bonus_ad()
+    eng_k._deal_damage_to_champ(1, gb, 50.0)
+    assert ar.conq_stacks == 2
+    assert ar.bonus_ad() > ad_before
+    assert gb.sw_regen_rem > 0.0  # Second Wind activated on Garen
+
+    # Grasp adds permanent max HP on AA after 4s combat
+    eng_grasp = TopLaneSimEngine(
+        blue_runes=RuneConfig("grasp", "none", "adaptive", "adaptive", "flat_hp"),
+        seed=94,
+    )
+    gg, ga = eng_grasp.champs[0], eng_grasp.champs[1]
+    gg.pos = 0.50
+    ga.pos = 0.515
+    gg.grasp_combat_sec = 4.0
+    max_hp_before = gg.max_hp
+    eng_grasp._perform_aa(gg, ga, None, 0.5)
+    assert gg.grasp_bonus_hp == 7.0
+    assert gg.max_hp == max_hp_before + 7.0
+
+    # 3. Exclusive Summoner Spells: TP vs Ignite
+    eng_sp = TopLaneSimEngine(blue_spell="tp", red_spell="ignite", seed=95)
+    sb, sr = eng_sp.champs[0], eng_sp.champs[1]
+    sb.pos = 0.04  # at fountain
+    sr.pos = 0.96
+    assert eng_sp.get_action_mask(0)[Action.TELEPORT_LANE] is True
+    assert eng_sp.get_action_mask(1)[Action.TELEPORT_LANE] is False
+    # Low HP Garen in ignite range: Ignite Ambessa ignites Garen; TP Garen does NOT ignite Ambessa
+    sb.pos = 0.50
+    sr.pos = 0.52
+    eng_sp._grant_xp(sb, 2500)
+    eng_sp._grant_xp(sr, 2500)
+    sb.hp = sb.max_hp * 0.30
+    sr.hp = sr.max_hp * 0.30
+    eng_sp._cast_r(sb, sr)
+    assert sr.ignite_dot_rem == 0.0  # TP Garen has no Ignite!
+    eng_sp._cast_r(sr, sb)
+    assert sb.ignite_dot_rem > 0.0  # Ignite Ambessa applies Ignite DoT!
