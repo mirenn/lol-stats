@@ -94,7 +94,7 @@ uv run lol-stats aggregate --output ../web/public/data
   - `CF_PAGES_PROJECT`（デフォルト: `lol-stats-jp`）
   - `RIOT_RATE_LIMITS`（開発キー: `18:1,95:120`、Production Key 取得後: `450:10,28000:600` など）
 
-設定後、GitHub Actions の **Collect JP1 Stats & Deploy Pages** を手動実行（`workflow_dispatch`）または4時間ごとの定期実行で自動更新されます。
+設定後、GitHub Actions の **Collect JP1 Stats & Deploy Pages** を手動実行（`workflow_dispatch`）または6時間ごとの定期実行で自動更新されます。
 
 ### Production Key 申請時のチェックリスト
 - 動作するプロトタイプ（ローカル収集 + Cloudflare Pages 公開 URL）を用意する

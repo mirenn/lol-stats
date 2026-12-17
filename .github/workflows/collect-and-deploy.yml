@@ -2,7 +2,7 @@ name: Collect JP1 Stats & Deploy Pages
 
 on:
   schedule:
-    - cron: "15 */4 * * *"
+    - cron: "15 */6 * * *"
   workflow_dispatch:
     inputs:
       max_minutes:
