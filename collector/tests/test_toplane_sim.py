@@ -392,7 +392,7 @@ def test_replay_recording_and_html_export(tmp_path: Path) -> None:
 
 
 def test_2d_bush_aggro_drop_and_3d_replay(tmp_path: Path) -> None:
-    assert OBS_DIM == 52
+    assert OBS_DIM == 56
     assert NUM_ACTIONS == 12
     assert Action.BUSH_STEP == 11
     assert len(TOP_BUSHES) == 3
@@ -516,6 +516,7 @@ def test_generate_matchup_playbook_produces_structured_report(tmp_path: Path) ->
         "3. 状況別の判断マトリクス",
         "4. リコール＆コア装備購入パターン",
         "5. データから抽出した実戦ポイント",
+        "6. スキル駆け引き・温存ルール",
         "CS @ 14m",
         "Lv1-2",
         "Lv6-8",
@@ -646,3 +647,72 @@ def test_runes_shards_and_exclusive_summoner_spells() -> None:
     assert sr.ignite_dot_rem == 0.0  # TP Garen has no Ignite!
     eng_sp._cast_r(sr, sb)
     assert sb.ignite_dot_rem > 0.0  # Ignite Ambessa applies Ignite DoT!
+
+
+def test_subpassives_minion_block_and_garen_e_ghosting() -> None:
+    # 1. Garen W CS armor/MR stacking (+0.2/CS up to +30, plus 10% bonus resist at 150 CS)
+    eng = TopLaneSimEngine(seed=96)
+    garen = eng.champs[0]
+    ambessa = eng.champs[1]
+    garen.w_rank = 1
+    ar_0 = garen.total_armor()
+    mr_0 = garen.total_mr()
+    garen.cs = 50  # +10 armor & +10 MR
+    assert math.isclose(garen.total_armor(), ar_0 + 10.0, rel_tol=1e-6)
+    assert math.isclose(garen.total_mr(), mr_0 + 10.0, rel_tol=1e-6)
+
+    # 2. Ambessa passive charges stack up to 3, grant +50% AS, and decrement by 1 per AA
+    as_base = ambessa.attack_speed()
+    ambessa.q_rank = 1
+    ambessa.w_rank = 1
+    ambessa.e_rank = 1
+    ambessa.resource = 200.0
+    garen.pos = 0.50
+    ambessa.pos = 0.515
+    eng._cast_w(ambessa)
+    eng._cast_q(ambessa, garen)
+    ambessa.q_cd = 0.0
+    eng._cast_q(ambessa, garen)  # Q2 costs 0 energy -> 3rd charge!
+    assert ambessa.ambessa_passive_charges == 3
+    assert ambessa.attack_speed() > as_base * 1.35
+    ambessa.aa_cd = 0.0
+    eng._perform_aa(ambessa, garen, None, 0.5)
+    assert ambessa.ambessa_passive_charges == 2
+
+    # 3. Ambessa R passive unlocks immediately upon leveling R at Lv6
+    eng_r = TopLaneSimEngine(seed=97)
+    amb_r = eng_r.champs[1]
+    assert amb_r.ambessa_r_passive == 0
+    eng_r._grant_xp(amb_r, 2500)
+    assert amb_r.r_rank >= 1
+    assert amb_r.ambessa_r_passive == amb_r.r_rank
+
+    # 4. 2D Minion Block slows/deflects normal walking vs Garen E Ghosting ignores minion block
+    eng_blk = TopLaneSimEngine(seed=98)
+    gb = eng_blk.champs[0]
+    gb.pos = 0.49
+    gb.lat = 0.0
+    eng_blk.champs[1].pos = 0.80
+    eng_blk.minions = [
+        MinionEntity(
+            uid=900 + i,
+            side=1,
+            kind="melee",
+            pos=0.505,
+            lat=0.0,
+            hp=400.0,
+            max_hp=400.0,
+            ad=12.0,
+            attack_range=0.018,
+            gold_value=21,
+            xp_value=60,
+        )
+        for i in range(3)
+    ]
+    adj_pos, adj_lat = eng_blk._resolve_minion_block(gb, 0.49, 0.0, 0.508, 0.0)
+    assert adj_pos < 0.508  # blocked/slowed
+    assert abs(adj_lat) > 0.1  # deflected laterally
+
+    gb.e_spin_rem = 2.0  # Judgment active -> Ghosting!
+    ghost_pos, ghost_lat = eng_blk._resolve_minion_block(gb, 0.49, 0.0, 0.508, 0.0)
+    assert ghost_pos == 0.508 and ghost_lat == 0.0

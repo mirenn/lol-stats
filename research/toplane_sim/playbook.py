@@ -6,9 +6,10 @@ from statistics import mean, median
 from typing import Any, Callable
 
 from .champions import ITEMS
-from .mechanics import ACTION_NAMES, TopLaneSimEngine, dist_2d
+from .mechanics import ACTION_NAMES, Action, TopLaneSimEngine, dist_2d
 
 PolicyFn = Callable[[list[float], list[bool], TopLaneSimEngine, int], int]
+ValueFn = Callable[[list[float]], float]
 
 LEVEL_BANDS = ("Lv1-2", "Lv3-5", "Lv6-8", "Lv9+")
 HP_BUCKETS = ("HP有利 (+15%以上)", "HP互角 (±15%)", "HP不利 (-15%以下)")
@@ -81,6 +82,194 @@ class _SideCollector:
         self.first_shop_bundles: Counter[str] = Counter()
         self.all_bought_items: Counter[str] = Counter()
         self.second_recall_secs: list[float] = []
+        self.cond_trials: dict[str, int] = defaultdict(int)
+        self.cond_commits: dict[str, int] = defaultdict(int)
+
+
+def _setup_probe_engine(
+    engine_factory: Callable[[int], TopLaneSimEngine],
+    seed: int,
+    *,
+    level: int = 4,
+    setup_fn: Callable[[TopLaneSimEngine], None],
+) -> TopLaneSimEngine:
+    eng = engine_factory(seed)
+    eng.t = 360.0 if level >= 6 else 210.0
+    eng.next_wave_time = eng.t + 30.0
+    eng.minions = []
+    for side in (0, 1):
+        c = eng.champs[side]
+        c.pos = 0.495 if side == 0 else 0.518
+        c.lat = 0.0
+        c.in_bush = False
+        xp_target = {1: 0, 2: 280, 3: 660, 4: 1140, 5: 1720, 6: 2400}.get(level, 2400)
+        if xp_target > c.xp:
+            eng._grant_xp(c, xp_target - c.xp)
+        c.hp = c.max_hp
+        c.shield = 0.0
+        c.resource = c.max_resource
+        c.q_cd = 0.0
+        c.w_cd = 0.0
+        c.e_cd = 0.0
+        c.r_cd = 0.0
+        c.bp_cd = 40.0
+        c.bp_active_rem = 0.0
+        c.bp_procs_rem = 0
+        c.w_shield_rem = 0.0
+        c.w_dr_rem = 0.0
+        c.w_counter_ready = False
+        c.e_spin_rem = 0.0
+    setup_fn(eng)
+    return eng
+
+
+def _eval_3s_branch(
+    engine_factory: Callable[[int], TopLaneSimEngine],
+    blue_policy: PolicyFn,
+    red_policy: PolicyFn,
+    blue_value_fn: ValueFn | None,
+    red_value_fn: ValueFn | None,
+    *,
+    seed: int,
+    side: int,
+    commit_action: int,
+    level: int,
+    setup_fn: Callable[[TopLaneSimEngine], None],
+) -> tuple[float, float]:
+    eng = _setup_probe_engine(engine_factory, seed, level=level, setup_fn=setup_fn)
+    c0, opp0 = eng.champs[side], eng.champs[1 - side]
+    init_self_hp = c0.hp / max(1.0, c0.max_hp)
+    init_opp_hp = opp0.hp / max(1.0, opp0.max_hp)
+    total_rew = 0.0
+    for step_idx in range(3):
+        ob_b, mb_b = eng.get_observation(0), eng.get_action_mask(0)
+        ob_r, mb_r = eng.get_observation(1), eng.get_action_mask(1)
+        if step_idx == 0:
+            if side == 0:
+                ab = int(commit_action) if mb_b[int(commit_action)] else int(Action.HOLD_SPACE)
+                ar = int(red_policy(ob_r, mb_r, eng, 1))
+            else:
+                ab = int(blue_policy(ob_b, mb_b, eng, 0))
+                ar = int(commit_action) if mb_r[int(commit_action)] else int(Action.HOLD_SPACE)
+        else:
+            ab = int(blue_policy(ob_b, mb_b, eng, 0))
+            ar = int(red_policy(ob_r, mb_r, eng, 1))
+        _, r, term, trunc, _ = eng.step(ab, ar, agent_side=side)
+        total_rew += r
+        if term or trunc:
+            break
+    val_fn = blue_value_fn if side == 0 else red_value_fn
+    if val_fn is not None:
+        total_rew += 0.5 * float(val_fn(eng.get_observation(side)))
+    c1, opp1 = eng.champs[side], eng.champs[1 - side]
+    end_self_hp = 0.0 if c1.is_dead else (c1.hp / max(1.0, c1.max_hp))
+    end_opp_hp = 0.0 if opp1.is_dead else (opp1.hp / max(1.0, opp1.max_hp))
+    hp_edge = ((end_self_hp - init_self_hp) - (end_opp_hp - init_opp_hp)) * 100.0
+    return total_rew, hp_edge
+
+
+def _probe_counterfactual_micro_rules(
+    engine_factory: Callable[[int], TopLaneSimEngine],
+    blue_policy: PolicyFn,
+    red_policy: PolicyFn,
+    blue_value_fn: ValueFn | None,
+    red_value_fn: ValueFn | None,
+    base_seed: int,
+) -> list[dict[str, Any]]:
+    def _s_amb_w_up(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.w_shield_rem = 1.5
+        r.w_counter_ready = True
+        r.shield = 95.0
+
+    def _s_amb_w_down(e: TopLaneSimEngine) -> None:
+        e.champs[1].w_cd = 14.0
+
+    def _s_amb_bp_up(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.bp_active_rem = 1.5
+        r.bp_procs_rem = 3
+        r.bp_cd = 45.0
+
+    def _s_amb_bp_down(e: TopLaneSimEngine) -> None:
+        e.champs[1].bp_cd = 45.0
+        e.champs[1].bp_active_rem = 0.0
+
+    def _s_garen_q_up(e: TopLaneSimEngine) -> None:
+        e.champs[0].q_cd = 0.0
+
+    def _s_garen_q_down(e: TopLaneSimEngine) -> None:
+        e.champs[0].q_cd = 7.5
+
+    def _s_garen_e_spin(e: TopLaneSimEngine) -> None:
+        e.champs[0].e_spin_rem = 2.5
+        e.champs[0].e_cd = 8.0
+
+    def _s_garen_e_down(e: TopLaneSimEngine) -> None:
+        e.champs[0].e_spin_rem = 0.0
+        e.champs[0].e_cd = 7.5
+
+    def _s_low_amb_w_up(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.hp = r.max_hp * 0.42
+        r.w_shield_rem = 1.5
+        r.w_counter_ready = True
+        r.shield = 110.0
+
+    def _s_low_amb_w_down(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.hp = r.max_hp * 0.42
+        r.w_cd = 14.0
+
+    scenarios = [
+        (0, int(Action.TRADE_Q), 4, "ガレン Q vs アンベッサ W展開中", "相手W有効/構え中", "相手W CD中", _s_amb_w_up, _s_amb_w_down,
+         "アンベッサが `W`（カウンターシールド）構え中・温存時は `TRADE_Q` を振らず、`W` が切れるまで `HOLD_SPACE`/`LAST_HIT` で待つ"),
+        (0, int(Action.EXTENDED_E), 4, "ガレン E vs アンベッサ ボーンアーマー", "相手ボーンアーマー有効", "ボーンアーマーCD中", _s_amb_bp_up, _s_amb_bp_down,
+         "アンベッサのボーンアーマー（1.5秒・3回軽減）が残っている間は主力 `E` を温存し、切れた直後に回転を合わせる"),
+        (1, int(Action.EXTENDED_E), 4, "アンベッサ E仕掛け vs ガレン Q温存", "相手Q(サイレンス)可能", "相手Q CD中", _s_garen_q_up, _s_garen_q_down,
+         "ガレンが `Q`（サイレンス）を温存している間は近接オールインを控え、`Q` を消費させた直後の CD 窓に `E`/`Q` コンボを差し込む"),
+        (1, int(Action.EXTENDED_E), 4, "アンベッサ 近接仕掛け vs ガレン E回転中", "相手E回転中", "相手E CD中", _s_garen_e_spin, _s_garen_e_down,
+         "ガレンが `E`（ジャッジメント）回転中は接近戦を避けてパッシブダッシュや距離維持でやり過ごし、回転終了後に反撃する"),
+        (0, int(Action.ALL_IN_R), 6, "Lv6 ガレン R(敵HP42%) vs 相手Wシールド", "相手Wシールド展開中", "相手W CD中", _s_low_amb_w_up, _s_low_amb_w_down,
+         "相手HP 40%台の `R` 確殺狙いはシールド（アンベッサ `W`）を吐かせてから切ると、無効化リスクなく安定して仕留められる"),
+    ]
+
+    results: list[dict[str, Any]] = []
+    for idx, (side, act_id, lvl, label, state_a_name, state_b_name, fn_a, fn_b, rule_text) in enumerate(scenarios):
+        q_a_commit, hp_a_commit = _eval_3s_branch(
+            engine_factory, blue_policy, red_policy, blue_value_fn, red_value_fn,
+            seed=base_seed + 500 + idx, side=side, commit_action=act_id, level=lvl, setup_fn=fn_a,
+        )
+        q_a_hold, hp_a_hold = _eval_3s_branch(
+            engine_factory, blue_policy, red_policy, blue_value_fn, red_value_fn,
+            seed=base_seed + 500 + idx, side=side, commit_action=int(Action.HOLD_SPACE), level=lvl, setup_fn=fn_a,
+        )
+        q_b_commit, hp_b_commit = _eval_3s_branch(
+            engine_factory, blue_policy, red_policy, blue_value_fn, red_value_fn,
+            seed=base_seed + 600 + idx, side=side, commit_action=act_id, level=lvl, setup_fn=fn_b,
+        )
+        q_b_hold, hp_b_hold = _eval_3s_branch(
+            engine_factory, blue_policy, red_policy, blue_value_fn, red_value_fn,
+            seed=base_seed + 600 + idx, side=side, commit_action=int(Action.HOLD_SPACE), level=lvl, setup_fn=fn_b,
+        )
+        dq_a = q_a_commit - q_a_hold
+        dq_b = q_b_commit - q_b_hold
+        dhp_a = hp_a_commit - hp_a_hold
+        dhp_b = hp_b_commit - hp_b_hold
+        results.append({
+            "side": side,
+            "label": label,
+            "state_a": state_a_name,
+            "state_b": state_b_name,
+            "dq_a": dq_a,
+            "dq_b": dq_b,
+            "dhp_a": dhp_a,
+            "dhp_b": dhp_b,
+            "wait_gain": dq_b - dq_a,
+            "hp_gain": dhp_b - dhp_a,
+            "rule": rule_text,
+        })
+    return results
 
 
 def generate_matchup_playbook(
@@ -93,6 +282,8 @@ def generate_matchup_playbook(
     title: str | None = None,
     blue_label: str = "PPO Garen",
     red_label: str = "PPO Ambessa",
+    blue_value_fn: ValueFn | None = None,
+    red_value_fn: ValueFn | None = None,
     output_path: str | Path | None = None,
 ) -> str:
     """Evaluate a 1v1 matchup across seeds and synthesize a Japanese strategy playbook."""
@@ -152,6 +343,31 @@ def generate_matchup_playbook(
                     col.by_hp[_hp_bucket(c_hp_frac, opp_hp_frac)][act_name] += 1
                     col.by_wave[_wave_bucket(ally_near, enemy_near)][act_name] += 1
                     col.by_zone[_zone_bucket(s_self)][act_name] += 1
+
+                    if not opp.is_dead and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= 0.10:
+                        is_commit = act in (int(Action.TRADE_Q), int(Action.EXTENDED_E), int(Action.ALL_IN_R))
+                        w_up = (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0) or (opp.w_rank > 0 and opp.w_cd <= 0.0)
+                        w_down = opp.w_rank > 0 and opp.w_cd > 0.0 and opp.w_shield_rem <= 0.0 and opp.w_dr_rem <= 0.0
+                        q_up = opp.q_rank > 0 and opp.q_cd <= 0.0
+                        q_down = opp.q_rank > 0 and opp.q_cd > 0.0
+                        e_up = opp.e_spin_rem > 0.0 or (opp.e_rank > 0 and opp.e_cd <= 0.0)
+                        e_down = opp.e_rank > 0 and opp.e_cd > 0.0 and opp.e_spin_rem <= 0.0
+                        bp_up = opp.bp_active_rem > 0.0
+                        bp_down = opp.runes.secondary_defense == "bone_plating" and opp.bp_active_rem <= 0.0 and opp.bp_cd > 0.0
+                        for key, flag in (
+                            ("opp_w_up", w_up),
+                            ("opp_w_down", w_down),
+                            ("opp_q_up", q_up),
+                            ("opp_q_down", q_down),
+                            ("opp_e_up", e_up),
+                            ("opp_e_down", e_down),
+                            ("opp_bp_up", bp_up),
+                            ("opp_bp_down", bp_down),
+                        ):
+                            if flag:
+                                col.cond_trials[key] += 1
+                                if is_commit:
+                                    col.cond_commits[key] += 1
 
             _, _, terminated, truncated, _ = eng.step(act_b, act_r, agent_side=0)
 
@@ -317,6 +533,51 @@ def generate_matchup_playbook(
             f"- **不利状況・リコール基準**: HP 不利時は {hp_dis_desc} で安全に凌ぎ、**約 {first_t}** 前後での初回購入（代表例: {shop_desc}）を目標にリセットするとテンポを維持できます。",
             "",
         ])
+
+    probes = _probe_counterfactual_micro_rules(
+        engine_factory,
+        blue_policy,
+        red_policy,
+        blue_value_fn,
+        red_value_fn,
+        base_seed,
+    )
+
+    def _cond_pct(col: _SideCollector, k: str) -> str:
+        t = col.cond_trials.get(k, 0)
+        if t <= 0:
+            return "N/A"
+        return f"{col.cond_commits.get(k, 0) / t * 100:.1f}% ({col.cond_commits.get(k, 0)}/{t})"
+
+    lines.extend([
+        "---",
+        "",
+        "## 6. スキル駆け引き・温存ルール（評価値＆反事実プローブ解析）",
+        "",
+        "### 6-A. 同一盤面での反事実評価値比較（「今すぐ切る」vs「相手スキル消化後まで待つ」）",
+        "",
+        "| 駆け引きシナリオ | 相手温存/発動中 `ΔQ(3s)` (HP交換差) | 相手CD中 `ΔQ(3s)` (HP交換差) | 待つ価値 (`ΔQ差` / HP利得) |",
+        "| :--- | :---: | :---: | :---: |",
+    ])
+    for pr in probes:
+        lines.append(
+            f"| **{pr['label']}** | `{pr['dq_a']:+.3f}` ({pr['dhp_a']:+.1f}%) | `{pr['dq_b']:+.3f}` ({pr['dhp_b']:+.1f}%) | **`{pr['wait_gain']:+.3f}`** ({pr['hp_gain']:+.1f}%) |"
+        )
+
+    lines.extend([
+        "",
+        "### 6-B. 実戦アクション選択率の相手CD感度 & ミクロセオリー",
+        "",
+        f"- **青 ({blue_label}) 交戦距離内の仕掛け率**: 相手 `W` あり `{_cond_pct(b_col, 'opp_w_up')}` → 相手 `W` CD中 `{_cond_pct(b_col, 'opp_w_down')}` ／ 相手 `E` あり `{_cond_pct(b_col, 'opp_e_up')}` → CD中 `{_cond_pct(b_col, 'opp_e_down')}`",
+        f"- **赤 ({red_label}) 交戦距離内の仕掛け率**: 相手 `Q` あり `{_cond_pct(r_col, 'opp_q_up')}` → 相手 `Q` CD中 `{_cond_pct(r_col, 'opp_q_down')}` ／ 相手 `E` あり `{_cond_pct(r_col, 'opp_e_up')}` → CD中 `{_cond_pct(r_col, 'opp_e_down')}`",
+        "",
+    ])
+    for pr in sorted(probes, key=lambda x: (x["wait_gain"], x["hp_gain"]), reverse=True):
+        side_lbl = blue_label if pr["side"] == 0 else red_label
+        lines.append(
+            f"- **[{side_lbl}] {pr['label']}**: {pr['rule']}（待った場合の評価値差 `{pr['wait_gain']:+.3f}`、HP交換利得 `{pr['hp_gain']:+.1f}%`）。"
+        )
+    lines.append("")
 
     report = "\n".join(lines)
     if output_path is not None:

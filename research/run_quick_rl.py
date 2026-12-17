@@ -486,6 +486,23 @@ def main() -> int:
         amb_model.learn(total_timesteps=final_amb_steps, reset_num_timesteps=False)
         amb_final_env.close()
 
+        # Stage 4d: Symmetric final Garen counter-tune vs updated Ambessa pool
+        model.lr_schedule = lambda _: 7.5e-5
+        garen_final_pool = OpponentPoolPolicy(
+            [
+                ScriptedPolicy("Ambessa", profile="standard", seed=args.seed + 30),
+                ScriptedPolicy("Ambessa", profile="aggressive", seed=args.seed + 31),
+                _learned_ambessa,
+            ],
+            weights=[0.25, 0.25, 0.50],
+            seed=args.seed + 32,
+        )
+        garen_final_env = build_vec_env("standard", agent_side=0, opponent_policy=garen_final_pool)
+        model.set_env(garen_final_env)
+        print(f"[Stage 4d] Final symmetric counter-tuning Garen vs Ambessa Pool ({final_amb_steps:,} steps)...")
+        model.learn(total_timesteps=final_amb_steps, reset_num_timesteps=False)
+        garen_final_env.close()
+
     def ppo_garen_policy(obs, mask, engine, side):
         del engine, side
         act, _ = model.predict(
@@ -708,6 +725,14 @@ def main() -> int:
     playbook_path = out_dir / "07_matchup_playbook.md"
     playbook_opp = ppo_ambessa_policy if ppo_ambessa_policy is not None else opp_eval
     playbook_red_label = "PPO Ambessa" if ppo_ambessa_policy is not None else "Scripted Ambessa"
+
+    def _make_value_fn(m: MaskablePPO):
+        def _val(obs: list[float]) -> float:
+            with torch.no_grad():
+                t = torch.as_tensor(np.asarray(obs, dtype=np.float32)[None], device=m.device)
+                return float(m.policy.predict_values(t).item())
+        return _val
+
     generate_matchup_playbook(
         make_engine,
         ppo_garen_policy,
@@ -716,6 +741,8 @@ def main() -> int:
         base_seed=3000,
         blue_label="PPO Garen",
         red_label=playbook_red_label,
+        blue_value_fn=_make_value_fn(model),
+        red_value_fn=_make_value_fn(amb_model) if amb_model is not None else None,
         output_path=playbook_path,
     )
     print("Saved strategy playbook ->", playbook_path)

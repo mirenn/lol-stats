@@ -57,6 +57,9 @@ class ScriptedPolicy:
         low_hp_minions = obs[39] * 6.0
         self_in_bush = len(obs) > 50 and obs[50] > 0.5
         opp_in_bush = len(obs) > 51 and obs[51] > 0.5
+        opp_e_spinning = len(obs) > 52 and obs[52] > 0.5
+        opp_w_active_stance = len(obs) > 53 and obs[53] > 0.5
+        opp_bp_mitigating = len(obs) > 54 and 0.4 < obs[54] < 0.6
 
         def _valid(act: Action) -> int:
             if mask is None or mask[int(act)]:
@@ -187,18 +190,27 @@ class ScriptedPolicy:
         if not opp_dead and dist_opp <= 0.10 and self_hp >= min_trade_hp:
             if self.champion_key == "Ambessa":
                 q2_open = engine is not None and engine.champs[side].ambessa_q2_window > 0.0
-                if q_ready and q2_open and dist_opp <= 0.085 and self_hp >= 0.42:
-                    return _valid(Action.TRADE_Q)
-                if self_hp < 0.78 and w_ready and dist_opp <= 0.075:
-                    return _valid(Action.DEFENSIVE_W)
-                if self_res >= 0.35 and dist_opp <= 0.095 and ally_minions >= enemy_minions - wave_slack:
-                    if self.profile == "aggressive" or self.rng.random() < 0.55:
-                        if q_ready:
-                            return _valid(Action.TRADE_Q)
-                        if e_ready and dist_opp <= 0.085:
-                            return _valid(Action.EXTENDED_E)
+                if opp_e_spinning:
+                    if w_ready and dist_opp <= 0.065:
+                        return _valid(Action.DEFENSIVE_W)
+                else:
+                    if q_ready and q2_open and dist_opp <= 0.085 and self_hp >= 0.42:
+                        return _valid(Action.TRADE_Q)
+                    if self_hp < 0.78 and w_ready and dist_opp <= 0.075:
+                        return _valid(Action.DEFENSIVE_W)
+                    if self_res >= 0.35 and dist_opp <= 0.095 and ally_minions >= enemy_minions - wave_slack:
+                        if self.profile == "aggressive" or self.rng.random() < 0.55:
+                            if q_ready:
+                                return _valid(Action.TRADE_Q)
+                            if e_ready and dist_opp <= 0.085:
+                                return _valid(Action.EXTENDED_E)
             else:
-                if dist_opp <= 0.055 and ally_minions >= enemy_minions - (1.0 if self.profile == "aggressive" else 0.0):
+                if (
+                    not opp_w_active_stance
+                    and not opp_bp_mitigating
+                    and dist_opp <= 0.055
+                    and ally_minions >= enemy_minions - (1.0 if self.profile == "aggressive" else 0.0)
+                ):
                     if self.profile == "aggressive" or self.rng.random() < 0.55:
                         if q_ready and e_ready and (ally_minions >= enemy_minions or self.profile == "aggressive"):
                             return _valid(Action.EXTENDED_E)
