@@ -528,6 +528,37 @@ def main() -> int:
     print("\n=== Benchmark Comparison ===")
     print(bench_df.to_string(index=False))
 
+    def _alignment_row(label: str, recs: list[dict]) -> dict:
+        blue_cs = [r["frames"][-1]["cs"] for r in recs if r.get("frames")]
+        red_cs = [r["frames"][-1]["opp_cs"] for r in recs if r.get("frames")]
+        tot_kills = [r["solo_kills_14"] + r["solo_deaths_14"] for r in recs]
+        recalls = [r["first_recall_sec"] for r in recs if r.get("first_recall_sec") is not None]
+        g_diffs = [r["gold_diff_14"] for r in recs]
+        return {
+            "Matchup": label,
+            "BlueCS@14": round(float(np.mean(blue_cs)), 1) if blue_cs else 0.0,
+            "RedCS@14": round(float(np.mean(red_cs)), 1) if red_cs else 0.0,
+            "TotalKills@14": round(float(np.mean(tot_kills)), 1) if tot_kills else 0.0,
+            "FirstRecall(s)": round(float(np.mean(recalls)), 1) if recalls else None,
+            "GoldDiff@14": round(float(np.mean(g_diffs)), 1) if g_diffs else 0.0,
+        }
+
+    align_rows = [_alignment_row("Scripted vs Scripted", res_scripted.get("records", []))]
+    if ppo_ambessa_policy is not None:
+        align_rows.append(_alignment_row("PPO Garen vs PPO Ambessa", res_ppo_vs_ppo.get("records", [])))
+    align_rows.append(
+        {
+            "Matchup": "Real-LoL 1v1 Reference",
+            "BlueCS@14": "70-110",
+            "RedCS@14": "70-110",
+            "TotalKills@14": "1-5",
+            "FirstRecall(s)": "220-360",
+            "GoldDiff@14": "±500..1500",
+        }
+    )
+    print("\n=== Real-LoL Alignment Check (14m) ===")
+    print(pd.DataFrame(align_rows).to_string(index=False))
+
     fig, axes = plt.subplots(1, 3, figsize=(13, 4))
     for ax, col, label in [
         (axes[0], "mean_gold_diff_14", "Mean Gold Diff @ 14m"),

@@ -475,3 +475,19 @@ def test_no_early_wave_passthrough_before_center_meet() -> None:
         eng.step(Action.LAST_HIT, Action.HOLD_SPACE)
         assert eng.champs[0].pos <= 0.52
         assert eng.champs[1].pos >= 0.48
+
+
+def test_last_hit_secures_cs_realistically() -> None:
+    eng = TopLaneSimEngine(seed=100)
+    garen_pol = ScriptedPolicy("Garen", profile="standard", seed=101)
+    ambessa_pol = ScriptedPolicy("Ambessa", profile="standard", seed=102)
+    terminated = False
+    while not terminated:
+        a_blue = garen_pol(eng.get_observation(0), eng.get_action_mask(0), eng, 0)
+        a_red = ambessa_pol(eng.get_observation(1), eng.get_action_mask(1), eng, 1)
+        _, _, terminated, _, _ = eng.step(a_blue, a_red)
+    blue = eng.champs[0]
+    red = eng.champs[1]
+    assert blue.cs >= 60
+    assert red.cs >= 55
+    assert (blue.kills + red.kills) <= 7

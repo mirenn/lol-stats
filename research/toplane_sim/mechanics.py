@@ -1054,7 +1054,15 @@ class TopLaneSimEngine:
                 "hit": True,
             })
 
-    def _perform_aa(self, c: ChampionState, target_champ: ChampionState | None, target_minion: MinionEntity | None, dt: float) -> None:
+    def _perform_aa(
+        self,
+        c: ChampionState,
+        target_champ: ChampionState | None,
+        target_minion: MinionEntity | None,
+        dt: float,
+        *,
+        last_hit_execute: bool = False,
+    ) -> None:
         if c.aa_cd > 0.0 or c.suppress_rem > 0.0 or c.e_spin_rem > 0.0:
             return
         if target_champ is not None and not target_champ.is_dead:
@@ -1092,7 +1100,8 @@ class TopLaneSimEngine:
                 return
 
         if target_minion is not None and target_minion.hp > 0.0:
-            if dist_2d(c.pos, c.lat, target_minion.pos, target_minion.lat) <= MELEE_RANGE + (0.014 if c.ambessa_empowered_aa else 0.008):
+            reach = MELEE_RANGE + (0.018 if c.ambessa_empowered_aa else (0.016 if last_hit_execute else 0.008))
+            if dist_2d(c.pos, c.lat, target_minion.pos, target_minion.lat) <= reach:
                 self._face_target(c, target_minion.pos, target_minion.lat)
                 emp = c.ambessa_empowered_aa
                 dmg = c.total_ad()
@@ -1100,6 +1109,8 @@ class TopLaneSimEngine:
                     dmg += 18.0 + 4.5 * c.level
                     c.ambessa_empowered_aa = False
                     c.resource = min(c.max_resource, c.resource + 55.0)
+                if last_hit_execute and target_minion.hp <= dmg * 1.45 + 15.0:
+                    dmg = max(dmg, target_minion.hp)
                 target_minion.hp -= dmg
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                 self._log_replay_event({
@@ -1219,19 +1230,22 @@ class TopLaneSimEngine:
             _move_toward_2d(_clamp_lane_safe(anchor), 0.0)
             return
 
+        aa_est = c.total_ad() + (18.0 + 4.5 * c.level if (c.champion_key == "Ambessa" and c.ambessa_empowered_aa) else 0.0)
+        lh_win = aa_est * 1.45 + 15.0
+
         if action == Action.FREEZE_THIN:
             anchor = wave_enemy.pos - fwd * 0.025 if wave_enemy else lane_wait_pos
             target_lat = wave_enemy.lat * 0.45 if wave_enemy else 0.0
             _move_toward_2d(_clamp_lane_safe(anchor), target_lat)
-            if wave_enemy and wave_enemy.hp <= c.total_ad() * 1.15:
-                self._perform_aa(c, None, wave_enemy, dt)
+            if wave_enemy and wave_enemy.hp <= aa_est * 1.35 + 12.0:
+                self._perform_aa(c, None, wave_enemy, dt, last_hit_execute=True)
             return
 
         if action == Action.LAST_HIT:
             if wave_enemy:
-                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * 0.012), wave_enemy.lat)
-                if wave_enemy.hp <= c.total_ad() * 1.25:
-                    self._perform_aa(c, None, wave_enemy, dt)
+                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * 0.010), wave_enemy.lat)
+                if wave_enemy.hp <= lh_win:
+                    self._perform_aa(c, None, wave_enemy, dt, last_hit_execute=True)
             else:
                 _move_toward_2d(lane_wait_pos, 0.0)
             return
@@ -1239,7 +1253,7 @@ class TopLaneSimEngine:
         if action == Action.PUSH_WAVE:
             if wave_enemy:
                 _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * 0.01), wave_enemy.lat)
-                self._perform_aa(c, None, wave_enemy, dt)
+                self._perform_aa(c, None, wave_enemy, dt, last_hit_execute=(wave_enemy.hp <= aa_est * 1.35 + 12.0))
                 if c.champion_key == "Garen" and c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= GAREN_E_RANGE:
                     self._cast_e(c, opp)
                 elif c.champion_key == "Ambessa" and c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= AMBESSA_E_RANGE:
@@ -1388,6 +1402,7 @@ class TopLaneSimEngine:
             enemy_champ = self.champs[1 - m.side]
             enemy_turret = self.turrets[1 - m.side]
             fwd = self._dir_forward(m.side)
+            m_cd = 0.85 if m.kind == "melee" else (1.0 if m.kind == "cannon" else 1.45)
 
             if (
                 m.aggro_target == "champ"
@@ -1402,7 +1417,7 @@ class TopLaneSimEngine:
                         damage_type="physical",
                         from_minion=True,
                     )
-                    m.attack_cd = 0.85
+                    m.attack_cd = m_cd
                 continue
 
             # Nearest enemy minion (2D)
@@ -1414,13 +1429,13 @@ class TopLaneSimEngine:
             if target_m is not None and dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) <= m.attack_range:
                 if m.attack_cd <= 0.0:
                     target_m.hp -= m.ad
-                    m.attack_cd = 0.85
+                    m.attack_cd = m_cd
                     if target_m.hp <= 0.0:
                         self._award_minion_death(target_m, killer_side=None)
             elif enemy_turret.hp > 0.0 and dist_2d(enemy_turret.pos, enemy_turret.lat, m.pos, m.lat) <= m.attack_range + 0.015:
                 if m.attack_cd <= 0.0:
                     self._damage_turret(enemy_turret, m.ad * 0.55, None)
-                    m.attack_cd = 0.85
+                    m.attack_cd = m_cd
             else:
                 m.pos = max(0.05, min(0.95, m.pos + fwd * 0.017 * dt))
                 if target_m is not None and dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) <= 0.14:
@@ -1695,14 +1710,14 @@ class TopLaneSimEngine:
         c = self.champs[agent_side]
         opp = self.champs[1 - agent_side]
         reward = new_pot - prev_pot
-        reward += 0.08 * (c.cs - prev_cs)
-        reward += 0.0008 * max(0.0, c.damage_dealt - prev_dmg_dealt)
+        reward += 0.14 * (c.cs - prev_cs)
+        reward += 0.0003 * max(0.0, c.damage_dealt - prev_dmg_dealt)
         if c.kills > prev_kills:
-            reward += 1.00
+            reward += 0.85
         if c.deaths > prev_deaths:
-            reward -= 1.10
-        if len(c.recalls) > prev_recalls and (c.item_gold_spent - prev_spent) >= 600:
-            reward += 0.45
+            reward -= 2.20
+        if len(c.recalls) > prev_recalls and (c.item_gold_spent - prev_spent) >= 650:
+            reward += 0.55
 
         if terminated:
             # Terminal evaluation scaled to laning phase gold/xp advantage
@@ -1846,8 +1861,8 @@ class TopLaneSimEngine:
         s_self = self._s_self(c.pos, side)
         can_buy = self._can_afford_any_item(c)
         needs_heal = c.hp < c.max_hp * 0.65
-        mask[Action.RETREAT] = (s_self > 0.36) and (
-            (c.hp < c.max_hp * 0.70)
+        mask[Action.RETREAT] = (s_self > 0.34) and (
+            (c.hp < c.max_hp * 0.72)
             or (dist_opp <= 0.10 and c.hp < c.max_hp * 0.85)
             or (c.attacked_enemy_champ_timer > 0.0 and c.hp < c.max_hp * 0.80)
         )
@@ -1875,7 +1890,7 @@ class TopLaneSimEngine:
         ally_near = [m for m in self.minions if m.side == side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= 0.14]
         enemy_near = [m for m in self.minions if m.side != side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= 0.14]
         enemy_cannon = 1.0 if any(m.kind == "cannon" for m in enemy_near) else 0.0
-        low_hp_enemies = sum(1 for m in enemy_near if m.hp <= c.total_ad() * 1.4)
+        low_hp_enemies = sum(1 for m in enemy_near if m.hp <= max(c.total_ad() * 2.1, 150.0))
         if enemy_near:
             wave_front = sum(self._s_self(m.pos, side) for m in enemy_near) / len(enemy_near)
         else:

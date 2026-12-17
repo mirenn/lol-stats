@@ -47,6 +47,8 @@ class ScriptedPolicy:
 
         opp_hp = obs[21]
         opp_pos = obs[24]
+        opp_lvl = obs[25] * 11.0
+        opp_r_ready = obs[30] > 0.5
         opp_w_active = obs[19] > 0.5  # unused here; check dist and state
         opp_dead = obs[32] > 0.5
         dist_opp = obs[33]
@@ -84,8 +86,11 @@ class ScriptedPolicy:
                 return _valid(Action.RECALL)
 
         # Critical HP retreat / recall
-        if self_hp < 0.24 and not opp_dead:
-            if 0.20 <= self_pos < 0.34:
+        danger_hp = 0.42 if (opp_lvl >= 6.0 and opp_r_ready and opp_hp > self_hp + 0.08) else 0.34
+        if self_hp < danger_hp and not opp_dead:
+            if dist_opp <= 0.055 and w_ready:
+                return _valid(Action.DEFENSIVE_W)
+            if 0.20 <= self_pos < 0.35:
                 return _valid(Action.RECALL)
             return _valid(Action.RETREAT)
 
@@ -93,16 +98,16 @@ class ScriptedPolicy:
         recall_gold_thresh = (
             self.recall_gold_threshold
             if self.recall_gold_threshold is not None
-            else (1050.0 if self.profile == "passive_farmer" else 900.0)
+            else (1100.0 if self.profile == "passive_farmer" else (950.0 if self.profile == "aggressive" else 1000.0))
         )
         if (
             can_buy
             and self_pos >= 0.24
             and self_gold >= recall_gold_thresh
             and (enemy_minions <= 1.0 or opp_dead)
-            and dist_opp > 0.10
+            and (dist_opp > 0.11 or opp_dead)
         ):
-            if self_pos < 0.40 or opp_dead:
+            if self_pos < 0.55 or opp_dead:
                 return _valid(Action.RECALL)
 
         # Passive farmer avoids risky trades
@@ -161,36 +166,44 @@ class ScriptedPolicy:
             ):
                 return _valid(Action.BUSH_STEP)
 
-        # Lethal / All-in check
-        if not opp_dead and dist_opp <= 0.10:
-            if self_lvl >= 6.0 and r_ready and opp_hp < (0.50 if self.profile == "aggressive" else 0.42):
+        # True lethal check (all-in R or execute Q) before last-hitting
+        if not opp_dead and dist_opp <= 0.095 and self_hp >= 0.40:
+            if self_lvl >= 6.0 and r_ready and opp_hp < (0.45 if self.profile == "aggressive" else 0.38):
                 return _valid(Action.ALL_IN_R)
+            if opp_hp < 0.24 and q_ready:
+                return _valid(Action.TRADE_Q)
 
+        # Absorb melee burst if mid-HP and opponent is right on top of us
+        if not opp_dead and self_hp < 0.55 and w_ready and dist_opp <= 0.055:
+            return _valid(Action.DEFENSIVE_W)
+
+        # Farm-first priority: secure CS before non-lethal pokes
+        if low_hp_minions >= 1.0 and (opp_dead or dist_opp > 0.042 or self_hp >= 0.45):
+            return _valid(Action.LAST_HIT)
+
+        # Wave-aware trading when healthy and no urgent CS is dying
+        min_trade_hp = 0.44 if self.profile == "aggressive" else 0.54
+        wave_slack = 2.0 if self.profile == "aggressive" else 1.0
+        if not opp_dead and dist_opp <= 0.10 and self_hp >= min_trade_hp:
             if self.champion_key == "Ambessa":
-                # Ambessa fires Q2 immediately while q2_window is open, pokes/engages from 0.095 with Q1/E, and shields counter-engage with W
                 q2_open = engine is not None and engine.champs[side].ambessa_q2_window > 0.0
-                if q_ready and q2_open and dist_opp <= 0.085:
+                if q_ready and q2_open and dist_opp <= 0.085 and self_hp >= 0.42:
                     return _valid(Action.TRADE_Q)
                 if self_hp < 0.78 and w_ready and dist_opp <= 0.075:
                     return _valid(Action.DEFENSIVE_W)
-                if self_res >= 0.35 and self_hp >= 0.35 and dist_opp <= 0.095:
-                    if q_ready and (self.profile == "aggressive" or ally_minions >= enemy_minions - 2.0):
-                        return _valid(Action.TRADE_Q)
-                    if e_ready and dist_opp <= 0.085 and (
-                        self.profile == "aggressive"
-                        or not q_ready
-                        or ally_minions >= enemy_minions - 2.0
-                    ):
-                        return _valid(Action.EXTENDED_E)
+                if self_res >= 0.35 and dist_opp <= 0.095 and ally_minions >= enemy_minions - wave_slack:
+                    if self.profile == "aggressive" or self.rng.random() < 0.55:
+                        if q_ready:
+                            return _valid(Action.TRADE_Q)
+                        if e_ready and dist_opp <= 0.085:
+                            return _valid(Action.EXTENDED_E)
             else:
-                # Garen uses W on burst, Q for silence trade, E when wave/trade favors him
-                if self_hp < 0.55 and w_ready and dist_opp <= 0.055:
-                    return _valid(Action.DEFENSIVE_W)
-                if dist_opp <= 0.055 and self_hp >= 0.42:
-                    if q_ready and e_ready and (ally_minions >= enemy_minions or self.profile == "aggressive"):
-                        return _valid(Action.EXTENDED_E)
-                    if q_ready:
-                        return _valid(Action.TRADE_Q)
+                if dist_opp <= 0.055 and ally_minions >= enemy_minions - (1.0 if self.profile == "aggressive" else 0.0):
+                    if self.profile == "aggressive" or self.rng.random() < 0.55:
+                        if q_ready and e_ready and (ally_minions >= enemy_minions or self.profile == "aggressive"):
+                            return _valid(Action.EXTENDED_E)
+                        if q_ready:
+                            return _valid(Action.TRADE_Q)
 
         # Wave management
         if low_hp_minions >= 1.0:
