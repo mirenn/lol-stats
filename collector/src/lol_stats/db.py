@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 import sqlite3
 
-SCHEMA_SQL = """
+BASE_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS players (
     puuid TEXT PRIMARY KEY,
+    platform_region TEXT NOT NULL DEFAULT 'JP1',
     tier TEXT NOT NULL,
     division TEXT NOT NULL,
     lp INTEGER NOT NULL DEFAULT 0,
@@ -16,6 +17,7 @@ CREATE TABLE IF NOT EXISTS players (
 
 CREATE TABLE IF NOT EXISTS match_queue (
     match_id TEXT PRIMARY KEY,
+    platform_region TEXT NOT NULL DEFAULT 'JP1',
     status TEXT NOT NULL DEFAULT 'pending',
     discovered_tier TEXT,
     added_at INTEGER NOT NULL,
@@ -28,6 +30,7 @@ CREATE INDEX IF NOT EXISTS idx_match_queue_status
 
 CREATE TABLE IF NOT EXISTS matches (
     match_id TEXT PRIMARY KEY,
+    platform_region TEXT NOT NULL DEFAULT 'JP1',
     patch TEXT NOT NULL,
     queue_id INTEGER NOT NULL,
     game_creation INTEGER NOT NULL,
@@ -84,6 +87,26 @@ CREATE TABLE IF NOT EXISTS meta_kv (
 );
 """
 
+INDEXES_SQL = """
+CREATE INDEX IF NOT EXISTS idx_players_region_checked
+    ON players(platform_region, matches_checked_at, lp);
+
+CREATE INDEX IF NOT EXISTS idx_match_queue_region_status
+    ON match_queue(platform_region, status, added_at);
+
+CREATE INDEX IF NOT EXISTS idx_matches_patch_region
+    ON matches(patch, platform_region);
+"""
+
+
+def extract_platform_from_match_id(match_id: str) -> str:
+    """Derive platform region (e.g. 'JP1', 'KR', 'EUW1', 'NA1') from match_id prefix."""
+    if "_" in match_id:
+        prefix = match_id.split("_", 1)[0].strip().upper()
+        if prefix:
+            return prefix
+    return "JP1"
+
 
 def connect_db(db_path: Path | str) -> sqlite3.Connection:
     """Open an SQLite connection configured with WAL mode and foreign keys."""
@@ -91,6 +114,7 @@ def connect_db(db_path: Path | str) -> sqlite3.Connection:
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=30000;")
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
@@ -98,8 +122,31 @@ def connect_db(db_path: Path | str) -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    """Initialize all tables and indexes idempotently."""
-    conn.executescript(SCHEMA_SQL)
+    """Initialize all tables and indexes idempotently, migrating legacy DBs."""
+    conn.executescript(BASE_SCHEMA_SQL)
+
+    for table in ("players", "match_queue", "matches"):
+        cols = {
+            str(r["name"])
+            for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if "platform_region" not in cols:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN platform_region TEXT NOT NULL DEFAULT 'JP1'"
+            )
+
+    for table in ("matches", "match_queue"):
+        conn.execute(
+            f"""
+            UPDATE {table}
+            SET platform_region = UPPER(SUBSTR(match_id, 1, INSTR(match_id, '_') - 1))
+            WHERE INSTR(match_id, '_') > 1
+              AND platform_region = 'JP1'
+              AND UPPER(SUBSTR(match_id, 1, INSTR(match_id, '_') - 1)) != 'JP1'
+            """
+        )
+
+    conn.executescript(INDEXES_SQL)
     conn.commit()
 
 
@@ -133,7 +180,7 @@ def get_meta_kv(conn: sqlite3.Connection, key: str, default: str | None = None) 
 def cleanup_old_patches(
     conn: sqlite3.Connection,
     *,
-    keep_patches: int = 2,
+    keep_patches: int = 6,
     trim_queue_days: int = 30,
     now_ts: int | None = None,
 ) -> dict[str, int]:

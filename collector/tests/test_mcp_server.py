@@ -26,20 +26,24 @@ from lol_stats.mcp_server import (
 )
 
 
-def _make_sample_5v5_match() -> ParsedMatch:
+def _make_sample_5v5_match(
+    match_id: str = "JP1_MCP_1",
+    *,
+    blue_win: int = 1,
+) -> ParsedMatch:
     blue = [
-        (1, 86, "TOP", 122, 3047, 3078, 1),
-        (2, 64, "JUNGLE", 64, 3047, 3078, 1),
-        (3, 103, "MIDDLE", 238, 3020, 3153, 1),
-        (4, 222, "BOTTOM", 51, 3006, 3031, 1),
-        (5, 412, "UTILITY", 412, 3047, 6673, 1),
+        (1, 86, "TOP", 122, 3047, 3078, blue_win),
+        (2, 64, "JUNGLE", 64, 3047, 3078, blue_win),
+        (3, 103, "MIDDLE", 238, 3020, 3153, blue_win),
+        (4, 222, "BOTTOM", 51, 3006, 3031, blue_win),
+        (5, 412, "UTILITY", 412, 3047, 6673, blue_win),
     ]
     red = [
-        (6, 122, "TOP", 86, 3047, 3078, 0),
-        (7, 64, "JUNGLE", 64, 3047, 3078, 0),
-        (8, 238, "MIDDLE", 103, 3006, 3153, 0),
-        (9, 51, "BOTTOM", 222, 3006, 3031, 0),
-        (10, 412, "UTILITY", 412, 3047, 6673, 0),
+        (6, 122, "TOP", 86, 3047, 3078, 1 - blue_win),
+        (7, 64, "JUNGLE", 64, 3047, 3078, 1 - blue_win),
+        (8, 238, "MIDDLE", 103, 3006, 3153, 1 - blue_win),
+        (9, 51, "BOTTOM", 222, 3006, 3031, 1 - blue_win),
+        (10, 412, "UTILITY", 412, 3047, 6673, 1 - blue_win),
     ]
     participants = [
         ParsedParticipant(
@@ -68,7 +72,7 @@ def _make_sample_5v5_match() -> ParsedMatch:
         for pid, cid, role, opp, boot, item, win in (blue + red)
     ]
     return ParsedMatch(
-        match_id="JP1_MCP_1",
+        match_id=match_id,
         patch="16.24",
         queue_id=420,
         game_creation=1700000000000,
@@ -191,3 +195,49 @@ def test_mcp_stdio_server_handshake_and_tool_call(sample_data_dir: Path) -> None
                 assert parsed["recommendations"][0]["name"] == "ガレン"
 
     asyncio.run(_run())
+
+
+def test_mcp_region_filtering(tmp_path: Path) -> None:
+    db_path = tmp_path / "mcp_region.db"
+    out_dir = tmp_path / "data"
+    conn = connect_db(db_path)
+    init_db(conn)
+    assets = build_minimal_test_assets()
+    save_parsed_match(conn, _make_sample_5v5_match("JP1_MCP_1", blue_win=1))
+    save_parsed_match(conn, _make_sample_5v5_match("KR_MCP_1", blue_win=0))
+    aggregate_to_json(conn, assets, out_dir)
+    conn.close()
+
+    provider = StatsDataProvider(local_dir=out_dir)
+
+    overview = query_patch_overview(provider)
+    assert overview["regions"] == ["ALL", "JP1", "KR"]
+    assert overview["totalMatchesByPatchAndRegion"]["16.24"] == {"ALL": 2, "JP1": 1, "KR": 1}
+
+    all_tier = query_tier_list(provider, role="TOP", region="ALL")
+    assert all_tier["region"] == "ALL"
+    assert all_tier["totalMatches"] == 2
+    assert all(r["winRate"] == 50.0 for r in all_tier["rows"])
+
+    kr_tier = query_tier_list(provider, role="TOP", region="kr")
+    assert kr_tier["region"] == "KR"
+    assert kr_tier["totalMatches"] == 1
+    kr_darius = next(r for r in kr_tier["rows"] if r["championId"] == 122)
+    assert kr_darius["winRate"] == 100.0
+
+    kr_build = query_champion_build(provider, champion="がれん", role="TOP", region="KR")
+    assert kr_build["region"] == "KR"
+    assert kr_build["winRate"] == 0.0
+
+    kr_duos = query_bot_lane_synergies(provider, champion="じんくす", region="KR")
+    assert kr_duos["region"] == "KR"
+    assert kr_duos["duos"][0]["winRate"] == 0.0
+
+    kr_draft = query_recommend_draft_pick(
+        provider,
+        role="TOP",
+        enemies=["がれん"],
+        region="KR",
+    )
+    assert kr_draft["region"] == "KR"
+    assert kr_draft["recommendations"][0]["name"] == "ダリウス"

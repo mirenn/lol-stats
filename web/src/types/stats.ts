@@ -8,8 +8,10 @@ export interface MetaJson {
   latestPatch: string | null;
   patches: string[];
   totalMatchesByPatch: Record<string, number>;
+  totalMatchesByPatchAndRegion?: Record<string, Record<string, number>>;
   ddragonVersion: string;
   region: string;
+  regions?: string[];
   tierFilter: string;
   isSampleData: boolean;
 }
@@ -65,6 +67,7 @@ export interface SummaryRow {
 
 export interface SummaryJson {
   patch: string;
+  region?: string;
   totalMatches: number;
   rows: SummaryRow[];
 }
@@ -152,6 +155,7 @@ export interface RoleStats {
 export interface ChampionDetailJson {
   championId: number;
   patch: string;
+  region?: string;
   banRate: number;
   defaultRole: Role;
   roles: Partial<Record<Role, RoleStats>>;
@@ -170,6 +174,7 @@ export interface BotDuoRow {
 
 export interface BotDuosJson {
   patch: string;
+  region?: string;
   totalMatches: number;
   duos: BotDuoRow[];
 }
@@ -191,6 +196,7 @@ export interface DraftMatrixEntry {
 
 export interface DraftMatrixJson {
   patch: string;
+  region?: string;
   totalMatches: number;
   entries: DraftMatrixEntry[];
 }

@@ -7,10 +7,11 @@ import type {
   RoleFilterValue,
   SummaryJson,
 } from "../types/stats";
-import { ALL_ROLES } from "../utils/search";
+import { ALL_ROLES, buildDataPath } from "../utils/search";
 
 interface UrlSelection {
   patch: string | null;
+  region: string | null;
   champId: number | null;
   role: Role | null;
 }
@@ -18,17 +19,20 @@ interface UrlSelection {
 function readUrlSelection(): UrlSelection {
   const params = new URLSearchParams(window.location.search);
   const patch = params.get("patch");
+  const regionRaw = params.get("region");
   const champRaw = params.get("champ");
   const roleRaw = params.get("role");
+  const region = regionRaw && regionRaw.trim() ? regionRaw.trim().toUpperCase() : null;
   const champId = champRaw && /^\d+$/.test(champRaw) ? Number(champRaw) : null;
   const role =
     roleRaw && ALL_ROLES.includes(roleRaw as Role) ? (roleRaw as Role) : null;
-  return { patch, champId, role };
+  return { patch, region, champId, role };
 }
 
 function writeUrlSelection(selection: UrlSelection, replace = false): void {
   const params = new URLSearchParams();
   if (selection.patch) params.set("patch", selection.patch);
+  if (selection.region && selection.region !== "ALL") params.set("region", selection.region);
   if (selection.champId) params.set("champ", String(selection.champId));
   if (selection.role) params.set("role", selection.role);
   const query = params.toString();
@@ -48,6 +52,9 @@ export function useStatsData(preferredRole: RoleFilterValue) {
   const [assets, setAssets] = useState<AssetsJson | null>(null);
   const [summary, setSummary] = useState<SummaryJson | null>(null);
   const [selectedPatch, setSelectedPatch] = useState<string | null>(initialUrl.current.patch);
+  const [selectedRegion, setSelectedRegion] = useState<string>(
+    initialUrl.current.region ?? "ALL"
+  );
   const [selectedChampId, setSelectedChampId] = useState<number | null>(
     initialUrl.current.champId
   );
@@ -56,6 +63,12 @@ export function useStatsData(preferredRole: RoleFilterValue) {
   const [loading, setLoading] = useState<boolean>(true);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  const hasRegionSubdirs = Boolean(meta?.totalMatchesByPatchAndRegion);
+  const effectiveRegion =
+    selectedRegion === "ALL" || (!hasRegionSubdirs && meta?.region === selectedRegion)
+      ? "ALL"
+      : selectedRegion;
 
   useEffect(() => {
     let active = true;
@@ -82,7 +95,25 @@ export function useStatsData(preferredRole: RoleFilterValue) {
             ? initialUrl.current.patch
             : metaData.latestPatch;
 
+        const availableRegions =
+          metaData.regions && metaData.regions.length > 0
+            ? metaData.regions
+            : [metaData.region || "JP1"];
+        const defaultRegion = availableRegions.includes("ALL")
+          ? "ALL"
+          : (metaData.region || availableRegions[0] || "JP1");
+        const requestedRegion = initialUrl.current.region;
+        const patchRegionMap = targetPatch
+          ? metaData.totalMatchesByPatchAndRegion?.[targetPatch]
+          : undefined;
+        const isRequestedValid =
+          Boolean(requestedRegion) &&
+          availableRegions.includes(requestedRegion!) &&
+          (!patchRegionMap || (patchRegionMap[requestedRegion!] ?? 0) > 0);
+        const targetRegion = isRequestedValid ? requestedRegion! : defaultRegion;
+
         setSelectedPatch(targetPatch);
+        setSelectedRegion(targetRegion);
       } catch (err) {
         if (!active) return;
         setError(err instanceof Error ? err.message : "不明なエラーが発生しました。");
@@ -97,12 +128,17 @@ export function useStatsData(preferredRole: RoleFilterValue) {
   }, []);
 
   useEffect(() => {
-    if (!selectedPatch) return;
+    if (!selectedPatch || !meta) return;
     let active = true;
     async function loadSummary() {
       try {
-        const resp = await fetch(`/data/${selectedPatch}/summary.json`);
-        if (!resp.ok) throw new Error(`パッチ ${selectedPatch} のデータが見つかりません。`);
+        const basePath = buildDataPath(selectedPatch!, effectiveRegion);
+        const resp = await fetch(`${basePath}/summary.json`);
+        if (!resp.ok) {
+          throw new Error(
+            `パッチ ${selectedPatch} (${selectedRegion}) のデータが見つかりません。`
+          );
+        }
         const data = (await resp.json()) as SummaryJson;
         if (active) setSummary(data);
       } catch (err) {
@@ -115,15 +151,15 @@ export function useStatsData(preferredRole: RoleFilterValue) {
     return () => {
       active = false;
     };
-  }, [selectedPatch]);
+  }, [selectedPatch, selectedRegion, effectiveRegion, meta]);
 
   useEffect(() => {
-    if (!selectedPatch || !selectedChampId) {
+    if (!selectedPatch || !selectedChampId || !meta) {
       setChampionDetail(null);
       return;
     }
 
-    const cacheKey = `${selectedPatch}:${selectedChampId}`;
+    const cacheKey = `${selectedPatch}:${effectiveRegion}:${selectedChampId}`;
     const cached = detailCache.current.get(cacheKey);
     if (cached) {
       setChampionDetail(cached);
@@ -141,9 +177,8 @@ export function useStatsData(preferredRole: RoleFilterValue) {
     async function loadDetail() {
       setDetailLoading(true);
       try {
-        const resp = await fetch(
-          `/data/${selectedPatch}/champions/${selectedChampId}.json`
-        );
+        const basePath = buildDataPath(selectedPatch!, effectiveRegion);
+        const resp = await fetch(`${basePath}/champions/${selectedChampId}.json`);
         if (!resp.ok) {
           throw new Error("このチャンピオンの統計データはまだ十分にありません。");
         }
@@ -169,12 +204,13 @@ export function useStatsData(preferredRole: RoleFilterValue) {
     return () => {
       active = false;
     };
-  }, [selectedPatch, selectedChampId, preferredRole]);
+  }, [selectedPatch, effectiveRegion, selectedChampId, preferredRole, meta]);
 
   useEffect(() => {
     function onPopState() {
       const next = readUrlSelection();
       if (next.patch) setSelectedPatch(next.patch);
+      setSelectedRegion(next.region ?? "ALL");
       setSelectedChampId(next.champId);
       setSelectedRole(next.role);
       setError(null);
@@ -190,12 +226,13 @@ export function useStatsData(preferredRole: RoleFilterValue) {
       setSelectedRole(role ?? null);
       writeUrlSelection({
         patch: selectedPatch,
+        region: selectedRegion,
         champId: championId,
         role: role ?? null,
       });
       window.scrollTo({ top: 0, behavior: "smooth" });
     },
-    [selectedPatch]
+    [selectedPatch, selectedRegion]
   );
 
   const changeDetailRole = useCallback(
@@ -204,32 +241,60 @@ export function useStatsData(preferredRole: RoleFilterValue) {
       writeUrlSelection(
         {
           patch: selectedPatch,
+          region: selectedRegion,
           champId: selectedChampId,
           role,
         },
         true
       );
     },
-    [selectedPatch, selectedChampId]
+    [selectedPatch, selectedRegion, selectedChampId]
   );
 
   const backToList = useCallback(() => {
     setError(null);
     setSelectedChampId(null);
     setSelectedRole(null);
-    writeUrlSelection({ patch: selectedPatch, champId: null, role: null });
-  }, [selectedPatch]);
+    writeUrlSelection({
+      patch: selectedPatch,
+      region: selectedRegion,
+      champId: null,
+      role: null,
+    });
+  }, [selectedPatch, selectedRegion]);
 
   const changePatch = useCallback(
     (patch: string) => {
+      let nextRegion = selectedRegion;
+      const byPatch = meta?.totalMatchesByPatchAndRegion?.[patch];
+      if (byPatch && nextRegion !== "ALL" && (byPatch[nextRegion] ?? 0) <= 0) {
+        nextRegion = "ALL";
+        setSelectedRegion("ALL");
+      }
+      setError(null);
       setSelectedPatch(patch);
       writeUrlSelection({
         patch,
+        region: nextRegion,
         champId: selectedChampId,
         role: selectedRole,
       });
     },
-    [selectedChampId, selectedRole]
+    [meta, selectedRegion, selectedChampId, selectedRole]
+  );
+
+  const changeRegion = useCallback(
+    (region: string) => {
+      setError(null);
+      setSelectedRegion(region);
+      writeUrlSelection({
+        patch: selectedPatch,
+        region,
+        champId: selectedChampId,
+        role: selectedRole,
+      });
+    },
+    [selectedPatch, selectedChampId, selectedRole]
   );
 
   return {
@@ -237,6 +302,8 @@ export function useStatsData(preferredRole: RoleFilterValue) {
     assets,
     summary,
     selectedPatch,
+    selectedRegion,
+    effectiveRegion,
     selectedChampId,
     selectedRole,
     championDetail,
@@ -247,5 +314,6 @@ export function useStatsData(preferredRole: RoleFilterValue) {
     changeDetailRole,
     backToList,
     changePatch,
+    changeRegion,
   };
 }

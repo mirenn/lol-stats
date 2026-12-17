@@ -17,6 +17,7 @@ import type {
 import {
   ALL_ROLES,
   ROLE_SHORT_LABELS,
+  buildDataPath,
   championIconUrl,
   scoreChampionMatch,
   tierBadgeClass,
@@ -25,6 +26,7 @@ import {
 
 interface DraftAdvisorViewProps {
   patch: string;
+  region: string;
   assets: AssetsJson;
   onSelectChampion: (
     championId: number,
@@ -69,6 +71,7 @@ function toPairMap(records: PairRecord[]): Map<number, [number, number]> {
 
 export function DraftAdvisorView({
   patch,
+  region,
   assets,
   onSelectChampion,
 }: DraftAdvisorViewProps) {
@@ -82,7 +85,8 @@ export function DraftAdvisorView({
   const [allyIds, setAllyIds] = useState<number[]>([]);
 
   useEffect(() => {
-    const cached = cache.current.get(patch);
+    const cacheKey = `${patch}:${region}`;
+    const cached = cache.current.get(cacheKey);
     if (cached) {
       setMatrix(cached);
       setLoading(false);
@@ -95,12 +99,12 @@ export function DraftAdvisorView({
       setLoading(true);
       setError(null);
       try {
-        const resp = await fetch(`/data/${patch}/draft_matrix.json`);
+        const resp = await fetch(`${buildDataPath(patch, region)}/draft_matrix.json`);
         if (!resp.ok) {
           throw new Error("ドラフト相性データが見つかりません。");
         }
         const json = (await resp.json()) as DraftMatrixJson;
-        cache.current.set(patch, json);
+        cache.current.set(cacheKey, json);
         if (active) setMatrix(json);
       } catch (err) {
         if (active) {
@@ -114,7 +118,7 @@ export function DraftAdvisorView({
     return () => {
       active = false;
     };
-  }, [patch]);
+  }, [patch, region]);
 
   const activeBuckets = useMemo(() => {
     let adCount = 0;

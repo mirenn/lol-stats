@@ -80,6 +80,17 @@ const ROLE_ALIASES: Record<string, Role | "ALL"> = {
   サポート: "UTILITY",
 };
 
+const REGION_ALIASES: Record<string, string> = {
+  ALL: "ALL",
+  JP: "JP1",
+  JP1: "JP1",
+  KR: "KR",
+  EUW: "EUW1",
+  EUW1: "EUW1",
+  NA: "NA1",
+  NA1: "NA1",
+};
+
 const COMP_ADVICE: Record<CompBucket, { label: string; tip: string }> = {
   heavy_ad: {
     label: "AD偏重",
@@ -110,13 +121,17 @@ const TOOL_DEFINITIONS = [
   {
     name: "get_patch_overview",
     description:
-      "Get available JP1 Emerald+ patches, match counts per patch, Data Dragon version, and freshness metadata.",
+      "Get available multi-region (JP1/KR/EUW1/NA1) Emerald+ patches, match counts per patch and region, Data Dragon version, and freshness metadata.",
     inputSchema: {
       type: "object",
       properties: {
         patch: {
           type: "string",
           description: "Optional patch like '16.24'. Defaults to latestPatch.",
+        },
+        region: {
+          type: "string",
+          description: "Optional region filter (ALL/JP1/KR/EUW1/NA1, default ALL).",
         },
       },
       additionalProperties: false,
@@ -125,7 +140,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "get_tier_list",
     description:
-      "Get the JP1 Emerald+ champion tier list filtered by role (ALL/TOP/JG/MID/BOT/SUP).",
+      "Get the multi-region (JP1/KR/EUW1/NA1) Emerald+ champion tier list filtered by role (ALL/TOP/JG/MID/BOT/SUP) and optional region.",
     inputSchema: {
       type: "object",
       properties: {
@@ -149,6 +164,10 @@ const TOOL_DEFINITIONS = [
         patch: {
           type: "string",
           description: "Optional patch like '16.24'.",
+        },
+        region: {
+          type: "string",
+          description: "Optional region filter (ALL/JP1/KR/EUW1/NA1, default ALL).",
         },
       },
       additionalProperties: false,
@@ -179,6 +198,10 @@ const TOOL_DEFINITIONS = [
           type: "string",
           description: "Optional patch like '16.24'.",
         },
+        region: {
+          type: "string",
+          description: "Optional region filter (ALL/JP1/KR/EUW1/NA1, default ALL).",
+        },
       },
       required: ["champion"],
       additionalProperties: false,
@@ -187,7 +210,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "get_bot_lane_synergies",
     description:
-      "Get ADC x SUP bot-lane duo win rates and synergy deltas, optionally filtered to a specific champion.",
+      "Get ADC x SUP bot-lane duo win rates and synergy deltas, optionally filtered to a specific champion and region.",
     inputSchema: {
       type: "object",
       properties: {
@@ -211,6 +234,10 @@ const TOOL_DEFINITIONS = [
         patch: {
           type: "string",
           description: "Optional patch like '16.24'.",
+        },
+        region: {
+          type: "string",
+          description: "Optional region filter (ALL/JP1/KR/EUW1/NA1, default ALL).",
         },
       },
       additionalProperties: false,
@@ -244,6 +271,10 @@ const TOOL_DEFINITIONS = [
         patch: {
           type: "string",
           description: "Optional patch like '16.24'.",
+        },
+        region: {
+          type: "string",
+          description: "Optional region filter (ALL/JP1/KR/EUW1/NA1, default ALL).",
         },
       },
       required: ["role"],
@@ -311,11 +342,27 @@ function resolveChampion(
   throw new Error(`チャンピオン '${query}' が見つかりませんでした。`);
 }
 
-async function resolvePatch(context: PagesContext, patch?: string): Promise<{
+function normalizeRegion(region: unknown): string {
+  if (typeof region !== "string" || !region.trim()) return "ALL";
+  const upper = region.trim().toUpperCase();
+  if (upper in REGION_ALIASES) return REGION_ALIASES[upper];
+  throw new Error(
+    `不明なリージョン '${region}' です。ALL / JP1 / KR / EUW1 / NA1 のいずれかを指定してください。`
+  );
+}
+
+async function resolveScope(
+  context: PagesContext,
+  patch?: string,
+  region?: string
+): Promise<{
   meta: MetaJson;
   activePatch: string;
+  activeRegion: string;
+  prefix: string;
 }> {
   const meta = await fetchStaticJson<MetaJson>(context, "meta.json");
+  let activePatch: string;
   if (patch && patch.trim()) {
     const req = patch.trim();
     if (!meta.patches.includes(req)) {
@@ -323,12 +370,52 @@ async function resolvePatch(context: PagesContext, patch?: string): Promise<{
         `パッチ '${req}' は存在しません。利用可能: ${meta.patches.join(", ")}`
       );
     }
-    return { meta, activePatch: req };
+    activePatch = req;
+  } else {
+    if (!meta.latestPatch) {
+      throw new Error("利用可能なパッチデータがありません。");
+    }
+    activePatch = meta.latestPatch;
   }
-  if (!meta.latestPatch) {
-    throw new Error("利用可能なパッチデータがありません。");
+
+  const activeRegion = normalizeRegion(region);
+  if (activeRegion === "ALL") {
+    return { meta, activePatch, activeRegion: "ALL", prefix: activePatch };
   }
-  return { meta, activePatch: meta.latestPatch };
+
+  const byPatch = meta.totalMatchesByPatchAndRegion?.[activePatch];
+  if (byPatch) {
+    if ((byPatch[activeRegion] ?? 0) <= 0) {
+      const available = Object.entries(byPatch)
+        .filter(([r, c]) => r !== "ALL" && c > 0)
+        .map(([r]) => r);
+      throw new Error(
+        `パッチ '${activePatch}' にリージョン '${activeRegion}' のデータがありません。利用可能: ${available.join(", ")}`
+      );
+    }
+    return {
+      meta,
+      activePatch,
+      activeRegion,
+      prefix: `${activePatch}/regions/${activeRegion}`,
+    };
+  }
+
+  if (meta.region.toUpperCase() === activeRegion) {
+    return { meta, activePatch, activeRegion, prefix: activePatch };
+  }
+  const available = meta.regions ?? [meta.region];
+  if (!available.includes(activeRegion)) {
+    throw new Error(
+      `リージョン '${activeRegion}' のデータがありません。利用可能: ${available.join(", ")}`
+    );
+  }
+  return {
+    meta,
+    activePatch,
+    activeRegion,
+    prefix: `${activePatch}/regions/${activeRegion}`,
+  };
 }
 
 async function handleGetPatchOverview(
@@ -336,15 +423,23 @@ async function handleGetPatchOverview(
   args: Record<string, unknown>
 ) {
   const patchArg = typeof args.patch === "string" ? args.patch : undefined;
-  const { meta, activePatch } = await resolvePatch(context, patchArg);
+  const regionArg = typeof args.region === "string" ? args.region : undefined;
+  const { meta, activePatch, activeRegion } = await resolveScope(
+    context,
+    patchArg,
+    regionArg
+  );
   return {
     activePatch,
+    activeRegion,
     latestPatch: meta.latestPatch,
     patches: meta.patches,
     totalMatchesByPatch: meta.totalMatchesByPatch,
+    totalMatchesByPatchAndRegion: meta.totalMatchesByPatchAndRegion ?? {},
     generatedAt: meta.generatedAt,
     ddragonVersion: meta.ddragonVersion,
     region: meta.region,
+    regions: meta.regions ?? [meta.region],
     tierFilter: meta.tierFilter,
     isSampleData: meta.isSampleData,
   };
@@ -359,10 +454,11 @@ async function handleGetTierList(
   const minGames = typeof args.min_games === "number" ? args.min_games : 1;
   const limit = Math.max(1, Math.min(typeof args.limit === "number" ? args.limit : 20, 100));
   const patchArg = typeof args.patch === "string" ? args.patch : undefined;
+  const regionArg = typeof args.region === "string" ? args.region : undefined;
 
-  const { activePatch } = await resolvePatch(context, patchArg);
+  const { activeRegion, prefix } = await resolveScope(context, patchArg, regionArg);
   const [summary, assets] = await Promise.all([
-    fetchStaticJson<SummaryJson>(context, `${activePatch}/summary.json`),
+    fetchStaticJson<SummaryJson>(context, `${prefix}/summary.json`),
     fetchStaticJson<AssetsJson>(context, "assets.json"),
   ]);
 
@@ -384,6 +480,7 @@ async function handleGetTierList(
 
   return {
     patch: summary.patch,
+    region: summary.region ?? activeRegion,
     totalMatches: summary.totalMatches,
     role: normRole,
     sortBy,
@@ -415,13 +512,14 @@ async function handleGetChampionBuild(
   const roleArg = typeof args.role === "string" ? args.role : undefined;
   const vsCompArg = typeof args.vs_comp === "string" ? args.vs_comp : undefined;
   const patchArg = typeof args.patch === "string" ? args.patch : undefined;
+  const regionArg = typeof args.region === "string" ? args.region : undefined;
 
-  const { activePatch } = await resolvePatch(context, patchArg);
+  const { activeRegion, prefix } = await resolveScope(context, patchArg, regionArg);
   const assets = await fetchStaticJson<AssetsJson>(context, "assets.json");
   const { id: champId, meta: champMeta } = resolveChampion(champQuery, assets.champions);
   const detail = await fetchStaticJson<ChampionDetailJson>(
     context,
-    `${activePatch}/champions/${champId}.json`
+    `${prefix}/champions/${champId}.json`
   );
 
   const requestedRole = roleArg ? normalizeRole(roleArg) : detail.defaultRole;
@@ -498,6 +596,7 @@ async function handleGetChampionBuild(
     name: champMeta.name,
     key: champMeta.key,
     patch: detail.patch,
+    region: detail.region ?? activeRegion,
     role: activeRole,
     availableRoles: Object.keys(detail.roles),
     tier: rs.tier,
@@ -560,10 +659,11 @@ async function handleGetBotLaneSynergies(
   const sortBy = typeof args.sort_by === "string" ? args.sort_by : "smoothedWinRate";
   const limit = Math.max(1, Math.min(typeof args.limit === "number" ? args.limit : 15, 50));
   const patchArg = typeof args.patch === "string" ? args.patch : undefined;
+  const regionArg = typeof args.region === "string" ? args.region : undefined;
 
-  const { activePatch } = await resolvePatch(context, patchArg);
+  const { activeRegion, prefix } = await resolveScope(context, patchArg, regionArg);
   const [botDuos, assets] = await Promise.all([
-    fetchStaticJson<BotDuosJson>(context, `${activePatch}/bot_duos.json`),
+    fetchStaticJson<BotDuosJson>(context, `${prefix}/bot_duos.json`),
     fetchStaticJson<AssetsJson>(context, "assets.json"),
   ]);
 
@@ -587,6 +687,7 @@ async function handleGetBotLaneSynergies(
 
   return {
     patch: botDuos.patch,
+    region: botDuos.region ?? activeRegion,
     totalMatches: botDuos.totalMatches,
     filterChampionId: filterId,
     duos: duos.slice(0, limit).map((d) => ({
@@ -633,10 +734,11 @@ async function handleRecommendDraftPick(
     : [];
   const limit = Math.max(1, Math.min(typeof args.limit === "number" ? args.limit : 10, 25));
   const patchArg = typeof args.patch === "string" ? args.patch : undefined;
+  const regionArg = typeof args.region === "string" ? args.region : undefined;
 
-  const { activePatch } = await resolvePatch(context, patchArg);
+  const { activeRegion, prefix } = await resolveScope(context, patchArg, regionArg);
   const [matrix, assets] = await Promise.all([
-    fetchStaticJson<DraftMatrixJson>(context, `${activePatch}/draft_matrix.json`),
+    fetchStaticJson<DraftMatrixJson>(context, `${prefix}/draft_matrix.json`),
     fetchStaticJson<AssetsJson>(context, "assets.json"),
   ]);
 
@@ -727,6 +829,7 @@ async function handleRecommendDraftPick(
 
   return {
     patch: matrix.patch,
+    region: matrix.region ?? activeRegion,
     totalMatches: matrix.totalMatches,
     role: normRole,
     enemies: resolvedEnemies.map(({ id, meta }) => ({ championId: id, name: meta.name })),
@@ -790,7 +893,7 @@ async function handleJsonRpcMessage(
             version: "1.0.0",
           },
           instructions:
-            "JP1 Emerald+ League of Legends pre-game statistics server hosted on Cloudflare Pages Functions.",
+            "Multi-region (JP1/KR/EUW1/NA1) Emerald+ League of Legends pre-game statistics server hosted on Cloudflare Pages Functions.",
         },
       };
     }

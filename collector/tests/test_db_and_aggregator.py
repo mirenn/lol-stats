@@ -306,3 +306,109 @@ def test_aggregate_bot_duos_draft_matrix_and_vs_comp_builds(tmp_path: Path) -> N
     assert [222, 1, 1] in garen_entry["withAlly"]
 
     conn.close()
+
+
+def test_init_db_migrates_legacy_schema_and_backfills_regions(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    raw_conn = sqlite3.connect(str(db_path))
+    raw_conn.executescript(
+        """
+        CREATE TABLE players (
+            puuid TEXT PRIMARY KEY,
+            tier TEXT NOT NULL,
+            division TEXT NOT NULL,
+            lp INTEGER NOT NULL DEFAULT 0,
+            seed_updated_at INTEGER NOT NULL,
+            matches_checked_at INTEGER NOT NULL DEFAULT 0,
+            latest_match_timestamp INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE match_queue (
+            match_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'pending',
+            discovered_tier TEXT,
+            added_at INTEGER NOT NULL,
+            processed_at INTEGER,
+            error_msg TEXT
+        );
+        CREATE TABLE matches (
+            match_id TEXT PRIMARY KEY,
+            patch TEXT NOT NULL,
+            queue_id INTEGER NOT NULL,
+            game_creation INTEGER NOT NULL,
+            game_duration INTEGER NOT NULL,
+            match_tier TEXT NOT NULL
+        );
+        INSERT INTO matches VALUES ('JP1_100', '16.24', 420, 1700000000000, 1800, 'EMERALD');
+        INSERT INTO matches VALUES ('KR_200', '16.24', 420, 1700000000000, 1800, 'DIAMOND');
+        INSERT INTO match_queue VALUES ('EUW1_300', 'pending', 'EMERALD', 1700000000, NULL, NULL);
+        """
+    )
+    raw_conn.commit()
+    raw_conn.close()
+
+    conn = connect_db(db_path)
+    init_db(conn)
+
+    match_regions = dict(
+        conn.execute("SELECT match_id, platform_region FROM matches").fetchall()
+    )
+    assert match_regions == {"JP1_100": "JP1", "KR_200": "KR"}
+
+    queue_region = conn.execute(
+        "SELECT platform_region FROM match_queue WHERE match_id = 'EUW1_300'"
+    ).fetchone()["platform_region"]
+    assert queue_region == "EUW1"
+    conn.close()
+
+
+def test_multi_region_aggregation_and_six_patch_cleanup(tmp_path: Path) -> None:
+    db_path = tmp_path / "multiregion.db"
+    out_dir = tmp_path / "out"
+    conn = connect_db(db_path)
+    init_db(conn)
+    assets = build_minimal_test_assets()
+
+    # 8 patches to verify default cleanup keeps 6
+    for minor in range(17, 25):
+        save_parsed_match(conn, _make_match(f"JP1_P{minor}", f"16.{minor}", 1))
+    # Additional KR and EUW1 matches on latest patch 16.24
+    save_parsed_match(conn, _make_match("KR_1", "16.24", 0))
+    save_parsed_match(conn, _make_match("EUW1_1", "16.24", 0))
+
+    cleanup_res = cleanup_old_patches(conn)
+    assert cleanup_res["deleted_matches"] == 2
+    assert cleanup_res["kept_patches"] == 6
+
+    # Multi-region mock purge check
+    set_meta_kv(conn, "is_sample_data", "1")
+    save_parsed_match(conn, _make_match("KR_MOCK_16_24_000001", "16.24", 1))
+    save_parsed_match(conn, _make_match("NA1_MOCK_16_24_000002", "16.24", 1))
+    assert purge_mock_matches(conn) == 2
+
+    meta = aggregate_to_json(conn, assets, out_dir)
+    assert meta["region"] == "ALL"
+    assert meta["regions"] == ["ALL", "JP1", "KR", "EUW1"]
+    assert meta["totalMatchesByPatchAndRegion"]["16.24"] == {
+        "ALL": 3,
+        "JP1": 1,
+        "KR": 1,
+        "EUW1": 1,
+    }
+
+    all_summary = json.loads((out_dir / "16.24" / "summary.json").read_text(encoding="utf-8"))
+    assert all_summary["region"] == "ALL"
+    assert all_summary["totalMatches"] == 3
+    all_yasuo = next(r for r in all_summary["rows"] if r["championId"] == 157)
+    assert all_yasuo["winRate"] == 33.33
+
+    kr_summary = json.loads(
+        (out_dir / "16.24" / "regions" / "KR" / "summary.json").read_text(encoding="utf-8")
+    )
+    assert kr_summary["region"] == "KR"
+    assert kr_summary["totalMatches"] == 1
+    kr_yasuo = next(r for r in kr_summary["rows"] if r["championId"] == 157)
+    assert kr_yasuo["winRate"] == 0.0
+
+    conn.close()

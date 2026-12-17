@@ -62,6 +62,7 @@ ROLE_HINTS: dict[str, list[str]] = {
 }
 
 DEFAULT_PATCHES = ("16.12", "16.11")
+MOCK_REGIONS = ("JP1", "KR", "EUW1", "NA1")
 
 
 def seed_mock_matches(
@@ -143,7 +144,8 @@ def seed_mock_matches(
 
     for idx in range(num_matches):
         patch = DEFAULT_PATCHES[0] if idx < int(num_matches * 0.72) else DEFAULT_PATCHES[1]
-        match_id = f"JP1_MOCK_{patch.replace('.', '_')}_{idx:06d}"
+        region = MOCK_REGIONS[idx % len(MOCK_REGIONS)]
+        match_id = f"{region}_MOCK_{patch.replace('.', '_')}_{idx:06d}"
         match_tier = rng.choices(TARGET_TIERS, weights=[50, 28, 15, 5, 2], k=1)[0]
         duration = rng.randint(1200, 2350)
         creation = now_ms - rng.randint(60, 14 * 86400) * 1000
@@ -178,7 +180,7 @@ def seed_mock_matches(
         blue_won = 1 if rng.random() < blue_win_prob else 0
 
         match_rows.append(
-            (match_id, patch, RANKED_SOLO_QUEUE_ID, creation, duration, match_tier)
+            (match_id, region, patch, RANKED_SOLO_QUEUE_ID, creation, duration, match_tier)
         )
 
         pid = 1
@@ -249,8 +251,8 @@ def seed_mock_matches(
         conn.executemany(
             """
             INSERT OR REPLACE INTO matches(
-                match_id, patch, queue_id, game_creation, game_duration, match_tier
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                match_id, platform_region, patch, queue_id, game_creation, game_duration, match_tier
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             match_rows,
         )

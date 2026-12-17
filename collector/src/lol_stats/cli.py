@@ -3,12 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from pathlib import Path
 import sys
 
 from .aggregator import aggregate_to_json
-from .collector import run_collect
-from .config import load_settings
+from .collector import run_collect, run_collect_multi_region
+from .config import load_settings, parse_platforms
 from .db import cleanup_old_patches, connect_db, init_db
 from .ddragon import fetch_ddragon_assets, load_ddragon_cache
 from .mock_seed import seed_mock_matches
@@ -55,17 +56,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_mock.add_argument("--matches", type=int, default=2500)
     p_mock.add_argument("--seed", type=int, default=42)
 
-    p_col = sub.add_parser("collect", help="Collect JP1 Emerald+ matches from Riot API")
+    p_col = sub.add_parser("collect", help="Collect Emerald+ matches from Riot API")
     p_col.add_argument("--max-seconds", type=int, default=900)
     p_col.add_argument("--max-matches", type=int, default=1000)
     p_col.add_argument("--seed-refresh-hours", type=int, default=24)
     p_col.add_argument("--max-pages-per-division", type=int, default=3)
+    p_col.add_argument(
+        "--platforms",
+        default=None,
+        help="Comma-separated platform regions (e.g. jp1,kr,euw1,na1)",
+    )
 
     p_agg = sub.add_parser("aggregate", help="Aggregate SQLite DB into static JSON files")
     p_agg.add_argument("--output", type=Path, default=None, help="Output directory")
 
     p_cln = sub.add_parser("cleanup", help="Prune matches older than recent patches")
-    p_cln.add_argument("--keep-patches", type=int, default=2)
+    p_cln.add_argument("--keep-patches", type=int, default=6)
 
     sub.add_parser("r2-pull", help="Download compressed SQLite snapshot from Cloudflare R2")
     sub.add_parser("r2-push", help="Upload WAL-safe compressed SQLite snapshot to Cloudflare R2")
@@ -221,16 +227,41 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "collect":
-            limiter = SlidingWindowRateLimiter(settings.rate_limits)
-            with RiotClient(
-                settings.riot_api_key,
-                platform_region=settings.platform_region,
-                regional_routing=settings.regional_routing,
-                rate_limiter=limiter,
-            ) as client:
-                stats = run_collect(
-                    conn,
-                    client,
+            platforms = (
+                parse_platforms(args.platforms)
+                if args.platforms
+                else settings.collect_platforms
+            )
+            if len(platforms) == 1:
+                platform = platforms[0]
+                regional = (
+                    platform_to_regional(platform)
+                    if (args.platforms or os.getenv("RIOT_PLATFORMS", "").strip())
+                    else settings.regional_routing
+                )
+                limiter = SlidingWindowRateLimiter(settings.rate_limits)
+                with RiotClient(
+                    settings.riot_api_key,
+                    platform_region=platform,
+                    regional_routing=regional,
+                    rate_limiter=limiter,
+                ) as client:
+                    stats = run_collect(
+                        conn,
+                        client,
+                        platform_region=platform.upper(),
+                        max_seconds=args.max_seconds,
+                        max_matches=args.max_matches,
+                        seed_refresh_hours=args.seed_refresh_hours,
+                        max_pages_per_division=args.max_pages_per_division,
+                    )
+            else:
+                conn.close()
+                stats = run_collect_multi_region(
+                    settings.db_path,
+                    settings.riot_api_key,
+                    platforms=platforms,
+                    rate_limits=settings.rate_limits,
                     max_seconds=args.max_seconds,
                     max_matches=args.max_matches,
                     seed_refresh_hours=args.seed_refresh_hours,

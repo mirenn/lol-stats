@@ -19,6 +19,21 @@ export const ROLE_JA_LABELS: Record<Role, string> = {
   UTILITY: "サポート",
 };
 
+export const REGION_LABELS: Record<string, string> = {
+  ALL: "ALL (全サーバー)",
+  JP1: "JP1",
+  KR: "KR",
+  EUW1: "EUW1",
+  NA1: "NA1",
+};
+
+export function buildDataPath(patch: string, region?: string | null): string {
+  if (!region || region === "ALL") {
+    return `/data/${patch}`;
+  }
+  return `/data/${patch}/regions/${region}`;
+}
+
 const CHAMPION_ALIASES: Record<string, string[]> = {
   MonkeyKing: ["wukong", "ウーコン", "ごくう", "悟空", "さる", "猿"],
   Leblanc: ["lb", "leblanc", "ルブ"],

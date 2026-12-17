@@ -17,6 +17,7 @@ APEX_TIERS: tuple[str, ...] = ("CHALLENGER", "GRANDMASTER", "MASTER")
 DIVISION_TIERS: tuple[str, ...] = ("DIAMOND", "EMERALD")
 DIVISIONS: tuple[str, ...] = ("I", "II", "III", "IV")
 VALID_ROLES: tuple[str, ...] = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
+DEFAULT_COLLECT_PLATFORMS: tuple[str, ...] = ("jp1", "kr", "euw1", "na1")
 RANKED_SOLO_QUEUE = "RANKED_SOLO_5x5"
 RANKED_SOLO_QUEUE_ID = 420
 
@@ -50,11 +51,26 @@ def parse_rate_limits(raw: str) -> list[tuple[int, float]]:
     return limits
 
 
+def parse_platforms(raw: str) -> list[str]:
+    """Parse comma-separated platform region codes, deduplicated in order."""
+    seen: set[str] = set()
+    platforms: list[str] = []
+    for part in raw.split(","):
+        item = part.strip().lower()
+        if item and item not in seen:
+            seen.add(item)
+            platforms.append(item)
+    if not platforms:
+        raise ValueError("At least one platform region must be configured")
+    return platforms
+
+
 @dataclass(slots=True)
 class Settings:
     riot_api_key: str
     platform_region: str
     regional_routing: str
+    collect_platforms: list[str]
     rate_limits: list[tuple[int, float]]
     db_path: Path
     ddragon_cache_path: Path
@@ -90,10 +106,17 @@ def load_settings(
     if (not r2_endpoint_url or "<ACCOUNT_ID>" in r2_endpoint_url) and cf_account_id:
         r2_endpoint_url = f"https://{cf_account_id}.r2.cloudflarestorage.com"
 
+    platform_region = os.getenv("RIOT_PLATFORM_REGION", "jp1").strip().lower()
+    platforms_raw = os.getenv("RIOT_PLATFORMS", "").strip()
+    collect_platforms = (
+        parse_platforms(platforms_raw) if platforms_raw else [platform_region]
+    )
+
     return Settings(
         riot_api_key=os.getenv("RIOT_API_KEY", "").strip(),
-        platform_region=os.getenv("RIOT_PLATFORM_REGION", "jp1").strip().lower(),
+        platform_region=platform_region,
         regional_routing=os.getenv("RIOT_REGIONAL_ROUTING", "asia").strip().lower(),
+        collect_platforms=collect_platforms,
         rate_limits=parse_rate_limits(rate_raw),
         db_path=(db_path or Path(os.getenv("LOL_STATS_DB_PATH", default_db))).resolve(),
         ddragon_cache_path=(

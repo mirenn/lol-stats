@@ -1,14 +1,26 @@
 from __future__ import annotations
 
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import contextlib
 from dataclasses import dataclass
 import logging
+from pathlib import Path
 import sqlite3
+import threading
 import time
 from typing import Any
 
 from .config import APEX_TIERS, DIVISION_TIERS, DIVISIONS, RANKED_SOLO_QUEUE_ID, VALID_ROLES
-from .db import get_meta_kv, set_meta_kv
-from .riot_client import RiotClient
+from .db import (
+    connect_db,
+    extract_platform_from_match_id,
+    get_meta_kv,
+    init_db,
+    set_meta_kv,
+)
+from .rate_limiter import SlidingWindowRateLimiter
+from .riot_client import RiotAPIError, RiotClient, platform_to_regional
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +69,14 @@ class ParsedMatch:
     match_tier: str
     participants: list[ParsedParticipant]
     bans: list[ParsedBan]
+    platform_region: str = ""
+
+    def __post_init__(self) -> None:
+        self.platform_region = (
+            self.platform_region.strip().upper()
+            if self.platform_region
+            else extract_platform_from_match_id(self.match_id)
+        )
 
 
 def normalize_patch(game_version: str) -> str:
@@ -93,6 +113,7 @@ def parse_match_payload(
     *,
     known_tiers: dict[str, str] | None = None,
     discovered_tier: str | None = None,
+    platform_region: str | None = None,
 ) -> ParsedMatch | None:
     """Validate and extract compact relational rows from a match-v5 payload."""
     metadata = payload.get("metadata") or {}
@@ -182,6 +203,12 @@ def parse_match_payload(
 
     match_tier = tier_votes[0] if tier_votes else (discovered_tier or "EMERALD")
 
+    resolved_region = (
+        platform_region.strip().upper()
+        if platform_region
+        else extract_platform_from_match_id(match_id)
+    )
+
     return ParsedMatch(
         match_id=match_id,
         patch=normalize_patch(str(info.get("gameVersion") or "")),
@@ -191,6 +218,7 @@ def parse_match_payload(
         match_tier=match_tier,
         participants=participants,
         bans=bans,
+        platform_region=resolved_region,
     )
 
 
@@ -200,11 +228,12 @@ def save_parsed_match(conn: sqlite3.Connection, parsed: ParsedMatch) -> None:
         conn.execute(
             """
             INSERT OR REPLACE INTO matches(
-                match_id, patch, queue_id, game_creation, game_duration, match_tier
-            ) VALUES (?, ?, ?, ?, ?, ?)
+                match_id, platform_region, patch, queue_id, game_creation, game_duration, match_tier
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 parsed.match_id,
+                parsed.platform_region,
                 parsed.patch,
                 parsed.queue_id,
                 parsed.game_creation,
@@ -265,16 +294,45 @@ def save_parsed_match(conn: sqlite3.Connection, parsed: ParsedMatch) -> None:
             )
 
 
+def _upsert_player_seeds(
+    conn: sqlite3.Connection,
+    rows: list[tuple[str, str, str, str, int, int]],
+    lock: Any,
+) -> None:
+    with lock:
+        with conn:
+            conn.executemany(
+                """
+                INSERT INTO players(puuid, platform_region, tier, division, lp, seed_updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(puuid) DO UPDATE SET
+                    platform_region = excluded.platform_region,
+                    tier = excluded.tier,
+                    division = excluded.division,
+                    lp = excluded.lp,
+                    seed_updated_at = excluded.seed_updated_at
+                """,
+                rows,
+            )
+
+
 def _refresh_player_seeds(
     conn: sqlite3.Connection,
     client: RiotClient,
     *,
+    platform_region: str = "JP1",
     deadline: float,
     seed_refresh_hours: int,
     max_pages_per_division: int | None,
+    db_lock: threading.Lock | None = None,
 ) -> int:
+    platform = platform_region.strip().upper()
+    lock: Any = db_lock if db_lock is not None else contextlib.nullcontext()
     now_ts = int(time.time())
-    row = conn.execute("SELECT MAX(seed_updated_at) AS latest FROM players").fetchone()
+    row = conn.execute(
+        "SELECT MAX(seed_updated_at) AS latest FROM players WHERE platform_region = ?",
+        (platform,),
+    ).fetchone()
     latest_seed = int(row["latest"] or 0) if row else 0
     if latest_seed > 0 and (now_ts - latest_seed) < seed_refresh_hours * 3600:
         return 0
@@ -283,11 +341,12 @@ def _refresh_player_seeds(
     for tier in APEX_TIERS:
         if time.monotonic() >= deadline:
             break
-        logger.info("Seeding players from %s...", tier)
+        logger.info("[%s] Seeding players from %s...", platform, tier)
         entries = client.get_apex_league(tier)
         rows = [
             (
                 entry["puuid"],
+                platform,
                 tier,
                 "I",
                 int(entry.get("leaguePoints") or 0),
@@ -297,25 +356,13 @@ def _refresh_player_seeds(
             if entry.get("puuid")
         ]
         if rows:
-            with conn:
-                conn.executemany(
-                    """
-                    INSERT INTO players(puuid, tier, division, lp, seed_updated_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    ON CONFLICT(puuid) DO UPDATE SET
-                        tier = excluded.tier,
-                        division = excluded.division,
-                        lp = excluded.lp,
-                        seed_updated_at = excluded.seed_updated_at
-                    """,
-                    rows,
-                )
+            _upsert_player_seeds(conn, rows, lock)
             inserted += len(rows)
 
     for tier in DIVISION_TIERS:
         for division in DIVISIONS:
             page = 1
-            logger.info("Seeding players from %s %s...", tier, division)
+            logger.info("[%s] Seeding players from %s %s...", platform, tier, division)
             while time.monotonic() < deadline:
                 if max_pages_per_division is not None and page > max_pages_per_division:
                     break
@@ -325,6 +372,7 @@ def _refresh_player_seeds(
                 rows = [
                     (
                         entry["puuid"],
+                        platform,
                         tier,
                         division,
                         int(entry.get("leaguePoints") or 0),
@@ -334,25 +382,13 @@ def _refresh_player_seeds(
                     if entry.get("puuid")
                 ]
                 if rows:
-                    with conn:
-                        conn.executemany(
-                            """
-                            INSERT INTO players(puuid, tier, division, lp, seed_updated_at)
-                            VALUES (?, ?, ?, ?, ?)
-                            ON CONFLICT(puuid) DO UPDATE SET
-                                tier = excluded.tier,
-                                division = excluded.division,
-                                lp = excluded.lp,
-                                seed_updated_at = excluded.seed_updated_at
-                            """,
-                            rows,
-                        )
+                    _upsert_player_seeds(conn, rows, lock)
                     inserted += len(rows)
                 if len(entries) < 200:
                     break
                 page += 1
 
-    logger.info("Seeded %d players total", inserted)
+    logger.info("[%s] Seeded %d players total", platform, inserted)
     return inserted
 
 
@@ -360,17 +396,22 @@ def _enqueue_matches_from_players(
     conn: sqlite3.Connection,
     client: RiotClient,
     *,
+    platform_region: str = "JP1",
     deadline: float,
     player_batch_size: int = 30,
+    db_lock: threading.Lock | None = None,
 ) -> int:
+    platform = platform_region.strip().upper()
+    lock: Any = db_lock if db_lock is not None else contextlib.nullcontext()
     rows = conn.execute(
         """
         SELECT puuid, tier, latest_match_timestamp
         FROM players
+        WHERE platform_region = ?
         ORDER BY matches_checked_at ASC, lp DESC
         LIMIT ?
         """,
-        (player_batch_size,),
+        (platform, player_batch_size),
     ).fetchall()
 
     enqueued = 0
@@ -389,28 +430,32 @@ def _enqueue_matches_from_players(
             start_time=start_time if start_time > 0 else None,
         )
         if match_ids:
+            with lock:
+                with conn:
+                    cur = conn.executemany(
+                        """
+                        INSERT OR IGNORE INTO match_queue(
+                            match_id, platform_region, status, discovered_tier, added_at
+                        )
+                        VALUES (?, ?, 'pending', ?, ?)
+                        """,
+                        [(mid, platform, tier, now_ts) for mid in match_ids],
+                    )
+                    enqueued += cur.rowcount
+        with lock:
             with conn:
-                cur = conn.executemany(
-                    """
-                    INSERT OR IGNORE INTO match_queue(match_id, status, discovered_tier, added_at)
-                    VALUES (?, 'pending', ?, ?)
-                    """,
-                    [(mid, tier, now_ts) for mid in match_ids],
+                conn.execute(
+                    "UPDATE players SET matches_checked_at = ? WHERE puuid = ?",
+                    (now_ts, puuid),
                 )
-                enqueued += cur.rowcount
-        with conn:
-            conn.execute(
-                "UPDATE players SET matches_checked_at = ? WHERE puuid = ?",
-                (now_ts, puuid),
-            )
-    logger.info("Checked %d players, enqueued %d new matches", checked, enqueued)
+    logger.info("[%s] Checked %d players, enqueued %d new matches", platform, checked, enqueued)
     return enqueued
 
 
 def purge_mock_matches(conn: sqlite3.Connection) -> int:
-    """Remove synthetic JP1_MOCK_* matches and mark dataset as live data."""
+    """Remove synthetic *_MOCK_* matches and mark dataset as live data."""
     with conn:
-        cur = conn.execute("DELETE FROM matches WHERE match_id LIKE 'JP1_MOCK_%'")
+        cur = conn.execute("DELETE FROM matches WHERE match_id LIKE '%_MOCK_%'")
         deleted = cur.rowcount
     set_meta_kv(conn, "is_sample_data", "0")
     return deleted
@@ -420,27 +465,36 @@ def run_collect(
     conn: sqlite3.Connection,
     client: RiotClient,
     *,
+    platform_region: str = "JP1",
     max_seconds: int = 900,
     max_matches: int = 1000,
     seed_refresh_hours: int = 24,
     max_pages_per_division: int | None = 3,
     player_batch_size: int = 25,
+    db_lock: threading.Lock | None = None,
 ) -> dict[str, int]:
     """Run resumable Emerald+ collection within time and match count budgets."""
+    platform = platform_region.strip().upper()
+    lock: Any = db_lock if db_lock is not None else contextlib.nullcontext()
     deadline = time.monotonic() + max_seconds
     mock_purged = get_meta_kv(conn, "is_sample_data", "0") != "1"
 
     seeded_players = _refresh_player_seeds(
         conn,
         client,
+        platform_region=platform,
         deadline=deadline,
         seed_refresh_hours=seed_refresh_hours,
         max_pages_per_division=max_pages_per_division,
+        db_lock=db_lock,
     )
 
     known_tiers = {
         r["puuid"]: r["tier"]
-        for r in conn.execute("SELECT puuid, tier FROM players").fetchall()
+        for r in conn.execute(
+            "SELECT puuid, tier FROM players WHERE platform_region = ?",
+            (platform,),
+        ).fetchall()
     }
 
     enqueued_total = 0
@@ -452,18 +506,21 @@ def run_collect(
             """
             SELECT match_id, discovered_tier
             FROM match_queue
-            WHERE status = 'pending'
+            WHERE status = 'pending' AND platform_region = ?
             ORDER BY added_at ASC
             LIMIT 50
-            """
+            """,
+            (platform,),
         ).fetchall()
 
         if not pending:
             newly_enqueued = _enqueue_matches_from_players(
                 conn,
                 client,
+                platform_region=platform,
                 deadline=deadline,
                 player_batch_size=player_batch_size,
+                db_lock=db_lock,
             )
             enqueued_total += newly_enqueued
             if newly_enqueued == 0:
@@ -477,11 +534,12 @@ def run_collect(
             now_ts = int(time.time())
             payload = client.get_match(match_id)
             if payload is None:
-                with conn:
-                    conn.execute(
-                        "UPDATE match_queue SET status = 'skipped', processed_at = ?, error_msg = '404' WHERE match_id = ?",
-                        (now_ts, match_id),
-                    )
+                with lock:
+                    with conn:
+                        conn.execute(
+                            "UPDATE match_queue SET status = 'skipped', processed_at = ?, error_msg = '404' WHERE match_id = ?",
+                            (now_ts, match_id),
+                        )
                 skipped_matches += 1
                 continue
 
@@ -489,41 +547,45 @@ def run_collect(
                 payload,
                 known_tiers=known_tiers,
                 discovered_tier=row["discovered_tier"],
+                platform_region=platform,
             )
             if parsed is None:
-                with conn:
-                    conn.execute(
-                        "UPDATE match_queue SET status = 'skipped', processed_at = ?, error_msg = 'filtered' WHERE match_id = ?",
-                        (now_ts, match_id),
-                    )
+                with lock:
+                    with conn:
+                        conn.execute(
+                            "UPDATE match_queue SET status = 'skipped', processed_at = ?, error_msg = 'filtered' WHERE match_id = ?",
+                            (now_ts, match_id),
+                        )
                 skipped_matches += 1
                 continue
 
-            if not mock_purged:
-                purged = purge_mock_matches(conn)
-                if purged > 0:
-                    logger.info(
-                        "Purged %d synthetic mock matches before saving live data",
-                        purged,
-                    )
-                mock_purged = True
+            with lock:
+                if not mock_purged:
+                    purged = purge_mock_matches(conn)
+                    if purged > 0:
+                        logger.info(
+                            "Purged %d synthetic mock matches before saving live data",
+                            purged,
+                        )
+                    mock_purged = True
 
-            save_parsed_match(conn, parsed)
-            match_ts_sec = parsed.game_creation // 1000
-            with conn:
-                conn.execute(
-                    "UPDATE match_queue SET status = 'done', processed_at = ? WHERE match_id = ?",
-                    (now_ts, match_id),
-                )
-                if match_ts_sec > 0:
-                    conn.executemany(
-                        "UPDATE players SET latest_match_timestamp = MAX(latest_match_timestamp, ?) WHERE puuid = ?",
-                        [(match_ts_sec, p.puuid) for p in parsed.participants],
+                save_parsed_match(conn, parsed)
+                match_ts_sec = parsed.game_creation // 1000
+                with conn:
+                    conn.execute(
+                        "UPDATE match_queue SET status = 'done', processed_at = ? WHERE match_id = ?",
+                        (now_ts, match_id),
                     )
+                    if match_ts_sec > 0:
+                        conn.executemany(
+                            "UPDATE players SET latest_match_timestamp = MAX(latest_match_timestamp, ?) WHERE puuid = ?",
+                            [(match_ts_sec, p.puuid) for p in parsed.participants],
+                        )
             saved_matches += 1
             if saved_matches % 10 == 0:
                 logger.info(
-                    "Saved %d/%d matches (skipped=%d)",
+                    "[%s] Saved %d/%d matches (skipped=%d)",
+                    platform,
                     saved_matches,
                     max_matches,
                     skipped_matches,
@@ -534,4 +596,93 @@ def run_collect(
         "enqueued_matches": enqueued_total,
         "saved_matches": saved_matches,
         "skipped_matches": skipped_matches,
+    }
+
+
+def run_collect_multi_region(
+    db_path: Path,
+    api_key: str,
+    *,
+    platforms: list[str],
+    rate_limits: list[tuple[int, float]],
+    max_seconds: int = 900,
+    max_matches: int = 1000,
+    seed_refresh_hours: int = 24,
+    max_pages_per_division: int | None = 3,
+    player_batch_size: int = 25,
+) -> dict[str, Any]:
+    """Collect multiple platforms concurrently, one thread & rate limiter per regional routing host."""
+    groups: dict[str, list[str]] = defaultdict(list)
+    for plat in platforms:
+        norm = plat.strip().lower()
+        if norm:
+            groups[platform_to_regional(norm)].append(norm)
+
+    if not groups:
+        raise ValueError("At least one platform must be provided")
+
+    db_lock = threading.Lock()
+
+    def _run_group(regional: str, group_platforms: list[str]) -> dict[str, dict[str, int]]:
+        limiter = SlidingWindowRateLimiter(rate_limits)
+        per_sec = max(30, max_seconds // len(group_platforms))
+        per_matches = max(1, max_matches // len(group_platforms))
+        conn = connect_db(db_path)
+        group_stats: dict[str, dict[str, int]] = {}
+        try:
+            init_db(conn)
+            for plat in group_platforms:
+                try:
+                    with RiotClient(
+                        api_key,
+                        platform_region=plat,
+                        regional_routing=regional,
+                        rate_limiter=limiter,
+                    ) as client:
+                        group_stats[plat.upper()] = run_collect(
+                            conn,
+                            client,
+                            platform_region=plat.upper(),
+                            max_seconds=per_sec,
+                            max_matches=per_matches,
+                            seed_refresh_hours=seed_refresh_hours,
+                            max_pages_per_division=max_pages_per_division,
+                            player_batch_size=player_batch_size,
+                            db_lock=db_lock,
+                        )
+                except RiotAPIError as exc:
+                    if exc.status_code in (401, 403):
+                        raise
+                    logger.warning("[%s] Collection error: %s", plat.upper(), exc)
+                    group_stats[plat.upper()] = {
+                        "seeded_players": 0,
+                        "enqueued_matches": 0,
+                        "saved_matches": 0,
+                        "skipped_matches": 0,
+                    }
+        finally:
+            conn.close()
+        return group_stats
+
+    by_platform: dict[str, dict[str, int]] = {}
+    with ThreadPoolExecutor(max_workers=len(groups)) as executor:
+        futures = [
+            executor.submit(_run_group, regional, group_platforms)
+            for regional, group_platforms in groups.items()
+        ]
+        for fut in as_completed(futures):
+            by_platform.update(fut.result())
+
+    ordered_by_platform = {
+        p.upper(): by_platform[p.upper()]
+        for p in platforms
+        if p.upper() in by_platform
+    }
+
+    return {
+        "seeded_players": sum(v["seeded_players"] for v in ordered_by_platform.values()),
+        "enqueued_matches": sum(v["enqueued_matches"] for v in ordered_by_platform.values()),
+        "saved_matches": sum(v["saved_matches"] for v in ordered_by_platform.values()),
+        "skipped_matches": sum(v["skipped_matches"] for v in ordered_by_platform.values()),
+        "by_platform": ordered_by_platform,
     }

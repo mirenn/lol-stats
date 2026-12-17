@@ -33,6 +33,8 @@ export default function App() {
     assets,
     summary,
     selectedPatch,
+    selectedRegion,
+    effectiveRegion,
     selectedChampId,
     selectedRole,
     championDetail,
@@ -43,6 +45,7 @@ export default function App() {
     changeDetailRole,
     backToList,
     changePatch,
+    changeRegion,
   } = useStatsData(preferredRole);
 
   function handleOpenChampion(
@@ -61,10 +64,12 @@ export default function App() {
         assets={assets}
         summaryRows={summary?.rows ?? []}
         selectedPatch={selectedPatch}
+        selectedRegion={selectedRegion}
         selectedChampId={selectedChampId}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onPatchChange={changePatch}
+        onRegionChange={changeRegion}
         onSelectChampion={(id, role) => handleOpenChampion(id, role)}
         onGoHome={() => {
           setMainTab("tier");
@@ -101,6 +106,7 @@ export default function App() {
           <ChampionDetail
             detail={championDetail}
             assets={assets}
+            region={selectedRegion}
             activeRole={selectedRole ?? championDetail.defaultRole}
             initialCompBucket={initialCompBucket}
             pinned={isPinned(championDetail.championId)}
@@ -156,6 +162,7 @@ export default function App() {
 
               {summary && (
                 <div className="text-xs text-slate-500">
+                  <span className="font-semibold text-slate-700">{summary.region ?? selectedRegion}</span> ·{" "}
                   Patch <span className="font-semibold text-slate-800">{summary.patch}</span> ·{" "}
                   {summary.totalMatches.toLocaleString()} 試合集計
                 </div>
@@ -192,6 +199,7 @@ export default function App() {
             {mainTab === "duos" && selectedPatch && (
               <BotDuoView
                 patch={selectedPatch}
+                region={effectiveRegion}
                 assets={assets}
                 onSelectChampion={(id, role) => handleOpenChampion(id, role)}
               />
@@ -200,6 +208,7 @@ export default function App() {
             {mainTab === "draft" && selectedPatch && (
               <DraftAdvisorView
                 patch={selectedPatch}
+                region={effectiveRegion}
                 assets={assets}
                 onSelectChampion={(id, role, compBucket) =>
                   handleOpenChampion(id, role, compBucket)

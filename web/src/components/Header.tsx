@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Search, Zap } from "lucide-react";
 import type { AssetsJson, MetaJson, Role, SummaryRow } from "../types/stats";
 import {
+  REGION_LABELS,
   ROLE_SHORT_LABELS,
   championIconUrl,
   formatRelativeTime,
@@ -13,10 +14,12 @@ interface HeaderProps {
   assets: AssetsJson | null;
   summaryRows: SummaryRow[];
   selectedPatch: string | null;
+  selectedRegion: string;
   selectedChampId: number | null;
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onPatchChange: (patch: string) => void;
+  onRegionChange: (region: string) => void;
   onSelectChampion: (championId: number, role?: Role | null) => void;
   onGoHome: () => void;
 }
@@ -26,10 +29,12 @@ export function Header({
   assets,
   summaryRows,
   selectedPatch,
+  selectedRegion,
   selectedChampId,
   searchQuery,
   onSearchChange,
   onPatchChange,
+  onRegionChange,
   onSelectChampion,
   onGoHome,
 }: HeaderProps) {
@@ -82,8 +87,17 @@ export function Header({
       .slice(0, 8);
   }, [assets, searchQuery, summaryRows]);
 
-  const totalMatches =
-    selectedPatch && meta?.totalMatchesByPatch
+  const regionOptions =
+    meta?.regions && meta.regions.length > 0
+      ? meta.regions
+      : [meta?.region ?? "JP1"];
+  const byPatchRegion =
+    selectedPatch && meta?.totalMatchesByPatchAndRegion
+      ? meta.totalMatchesByPatchAndRegion[selectedPatch]
+      : undefined;
+  const totalMatches = byPatchRegion
+    ? byPatchRegion[selectedRegion] ?? meta?.totalMatchesByPatch?.[selectedPatch!] ?? 0
+    : selectedPatch && meta?.totalMatchesByPatch
       ? meta.totalMatchesByPatch[selectedPatch] ?? 0
       : 0;
 
@@ -107,7 +121,7 @@ export function Header({
                 LoL Stats JP
               </span>
               <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200">
-                JP1 · EMERALD+
+                {selectedRegion} · EMERALD+
               </span>
             </div>
             <p className="text-[11px] text-slate-500">
@@ -186,7 +200,26 @@ export function Header({
           )}
         </div>
 
-        <div className="order-2 flex items-center gap-2.5 sm:order-3">
+        <div className="order-2 flex items-center gap-2 sm:order-3">
+          {meta && regionOptions.length > 0 && (
+            <select
+              aria-label="サーバー選択"
+              value={selectedRegion}
+              onChange={(e) => onRegionChange(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-blue-500"
+            >
+              {regionOptions.map((reg) => {
+                const count = byPatchRegion?.[reg];
+                const disabled = byPatchRegion !== undefined && (count ?? 0) <= 0;
+                const label = REGION_LABELS[reg] ?? reg;
+                return (
+                  <option key={reg} value={reg} disabled={disabled}>
+                    {count !== undefined ? `${label} (${count.toLocaleString()})` : label}
+                  </option>
+                );
+              })}
+            </select>
+          )}
           {meta && meta.patches.length > 0 && (
             <select
               aria-label="パッチ選択"

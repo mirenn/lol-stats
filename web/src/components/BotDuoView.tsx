@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, Search, Users } from "lucide-react";
 import type { AssetsJson, BotDuosJson, Role } from "../types/stats";
 import {
+  buildDataPath,
   championIconUrl,
   scoreChampionMatch,
   winRateTextClass,
@@ -11,11 +12,12 @@ type DuoSortField = "smoothedWinRate" | "synergyDelta" | "winRate" | "games";
 
 interface BotDuoViewProps {
   patch: string;
+  region: string;
   assets: AssetsJson;
   onSelectChampion: (championId: number, role: Role) => void;
 }
 
-export function BotDuoView({ patch, assets, onSelectChampion }: BotDuoViewProps) {
+export function BotDuoView({ patch, region, assets, onSelectChampion }: BotDuoViewProps) {
   const cache = useRef<Map<string, BotDuosJson>>(new Map());
   const [data, setData] = useState<BotDuosJson | null>(null);
   const [loading, setLoading] = useState(true);
@@ -27,7 +29,8 @@ export function BotDuoView({ patch, assets, onSelectChampion }: BotDuoViewProps)
   const [sortDesc, setSortDesc] = useState<boolean>(true);
 
   useEffect(() => {
-    const cached = cache.current.get(patch);
+    const cacheKey = `${patch}:${region}`;
+    const cached = cache.current.get(cacheKey);
     if (cached) {
       setData(cached);
       setLoading(false);
@@ -40,12 +43,12 @@ export function BotDuoView({ patch, assets, onSelectChampion }: BotDuoViewProps)
       setLoading(true);
       setError(null);
       try {
-        const resp = await fetch(`/data/${patch}/bot_duos.json`);
+        const resp = await fetch(`${buildDataPath(patch, region)}/bot_duos.json`);
         if (!resp.ok) {
           throw new Error("ボットレーン相性データが見つかりません。");
         }
         const json = (await resp.json()) as BotDuosJson;
-        cache.current.set(patch, json);
+        cache.current.set(cacheKey, json);
         if (active) setData(json);
       } catch (err) {
         if (active) {
@@ -59,7 +62,7 @@ export function BotDuoView({ patch, assets, onSelectChampion }: BotDuoViewProps)
     return () => {
       active = false;
     };
-  }, [patch]);
+  }, [patch, region]);
 
   const rows = useMemo(() => {
     if (!data) return [];

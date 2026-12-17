@@ -1,7 +1,7 @@
 # LoL Stats JP
 
-JP1 サーバー・Emerald+ ランクソロ向けの、**軽量・高速・bot チェックなし**な League of Legends 統計サイトです。  
-収集と集計はバッチ処理（GitHub Actions または手元PC）＋ SQLite で行い、集計済みの静的 JSON とフロントエンド（Vite + React）だけを Cloudflare Pages で配信することで、維持費ほぼ0円・試合前3秒の確認体験を実現します。
+JP1 を中心としたマルチリージョン（`JP1` / `KR` / `EUW1` / `NA1`）・Emerald+ ランクソロ向けの、**軽量・高速・bot チェックなし**な League of Legends 統計サイトです。  
+収集と集計はバッチ処理（GitHub Actions または手元PC）＋ SQLite（直近6パッチ保持・3ルーティング並列収集）で行い、集計済みの静的 JSON とフロントエンド（Vite + React）だけを Cloudflare Pages で配信することで、維持費ほぼ0円・試合前3秒の確認体験を実現します。
 
 ## 構成
 
@@ -47,22 +47,22 @@ npm run dev
 
 ---
 
-## 2. 実データ（JP1 Emerald+）をローカルで収集する
+## 2. 実データ（JP1 / KR / EUW1 / NA1 Emerald+）をローカルで収集する
 
-[Riot Developer Portal](https://developer.riotgames.com/) で開発用 API キーを取得し、プロジェクトルートに `.env` を作成します。
+[Riot Developer Portal](https://developer.riotgames.com/) で API キーを取得し、プロジェクトルートに `.env` を作成します。
 
 ```powershell
 copy .env.example .env
 # .env の RIOT_API_KEY を編集
 ```
 
-実行例（10分間・最大1,000試合まで取得して集計）:
+実行例（10分間・3ルーティング並列で複数サーバーを取得し、直近6パッチを保持して集計）:
 
 ```powershell
 cd collector
 uv run lol-stats ddragon
-uv run lol-stats collect --max-seconds 600 --max-matches 1000
-uv run lol-stats cleanup --keep-patches 2
+uv run lol-stats collect --platforms jp1,kr,euw1,na1 --max-seconds 600 --max-matches 3000
+uv run lol-stats cleanup --keep-patches 6
 uv run lol-stats aggregate --output ../web/public/data
 ```
 
@@ -92,7 +92,8 @@ uv run lol-stats aggregate --output ../web/public/data
   - `R2_BUCKET_NAME`（デフォルト: `lol-stats-state`）
   - `R2_DB_KEY`（デフォルト: `state/lol_stats.sqlite.gz`）
   - `CF_PAGES_PROJECT`（デフォルト: `lol-stats-jp`）
-  - `RIOT_RATE_LIMITS`（開発キー: `18:1,95:120`、Production Key 取得後: `450:10,28000:600` など）
+  - `RIOT_PLATFORMS`（デフォルト: `jp1,kr,euw1,na1`、`asia`/`europe`/`americas` ごとに並列収集）
+  - `RIOT_RATE_LIMITS`（開発/Personal キー: `18:1,95:120`、Production Key 取得後: `450:10,28000:600` など）
 
 設定後、GitHub Actions の **Collect JP1 Stats & Deploy Pages** を手動実行（`workflow_dispatch`）または6時間ごとの定期実行で自動更新されます。
 

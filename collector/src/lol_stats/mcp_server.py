@@ -50,6 +50,17 @@ ROLE_ALIASES: dict[str, str] = {
     "サポート": "UTILITY",
 }
 
+REGION_ALIASES: dict[str, str] = {
+    "ALL": "ALL",
+    "JP": "JP1",
+    "JP1": "JP1",
+    "KR": "KR",
+    "EUW": "EUW1",
+    "EUW1": "EUW1",
+    "NA": "NA1",
+    "NA1": "NA1",
+}
+
 CHAMPION_ALIASES: dict[str, list[str]] = {
   "MonkeyKing": ["wukong", "ウーコン", "ごくう", "悟空", "さる", "猿"],
   "Leblanc": ["lb", "leblanc", "ルブ"],
@@ -173,6 +184,18 @@ def normalize_role(role: str | None) -> str:
         return ROLE_ALIASES[ja_cleaned]
     raise ValueError(
         f"不明なロール '{role}' です。TOP / JG / MID / BOT / SUP / ALL のいずれかを指定してください。"
+    )
+
+
+def normalize_region(region: str | None) -> str:
+    """Normalize region aliases (ALL, JP/JP1, KR, EUW/EUW1, NA/NA1)."""
+    if not region or not str(region).strip():
+        return "ALL"
+    cleaned = str(region).strip().upper()
+    if cleaned in REGION_ALIASES:
+        return REGION_ALIASES[cleaned]
+    raise ValueError(
+        f"不明なリージョン '{region}' です。ALL / JP1 / KR / EUW1 / NA1 のいずれかを指定してください。"
     )
 
 
@@ -306,54 +329,98 @@ class StatsDataProvider:
     def get_assets(self) -> dict[str, Any]:
         return self._load_json("assets.json")
 
-    def resolve_patch(self, patch: str | None = None) -> str:
+    def resolve_scope(
+        self, patch: str | None = None, region: str | None = None
+    ) -> tuple[str, str, str]:
+        """Return (resolved_patch, normalized_region, relative_prefix_dir)."""
         meta = self.get_meta()
         if patch:
             if patch in meta.get("patches", []):
-                return patch
-            raise ValueError(
-                f"パッチ '{patch}' は存在しません。利用可能: {meta.get('patches', [])}"
-            )
-        latest = meta.get("latestPatch")
-        if not latest:
-            raise RuntimeError("利用可能なパッチデータがありません。")
-        return str(latest)
+                resolved_patch = patch
+            else:
+                raise ValueError(
+                    f"パッチ '{patch}' は存在しません。利用可能: {meta.get('patches', [])}"
+                )
+        else:
+            latest = meta.get("latestPatch")
+            if not latest:
+                raise RuntimeError("利用可能なパッチデータがありません。")
+            resolved_patch = str(latest)
 
-    def get_summary(self, patch: str | None = None) -> dict[str, Any]:
-        resolved = self.resolve_patch(patch)
-        return self._load_json(f"{resolved}/summary.json")
+        norm_region = normalize_region(region)
+        if norm_region == "ALL":
+            return resolved_patch, "ALL", resolved_patch
+
+        by_patch_region = meta.get("totalMatchesByPatchAndRegion") or {}
+        patch_regions = by_patch_region.get(resolved_patch)
+        if isinstance(patch_regions, dict):
+            if patch_regions.get(norm_region, 0) <= 0:
+                available = [r for r, c in patch_regions.items() if r != "ALL" and c > 0]
+                raise ValueError(
+                    f"パッチ '{resolved_patch}' にリージョン '{norm_region}' のデータがありません。利用可能: {available}"
+                )
+            return resolved_patch, norm_region, f"{resolved_patch}/regions/{norm_region}"
+
+        # Legacy meta.json fallback without region split
+        if str(meta.get("region", "JP1")).upper() == norm_region:
+            return resolved_patch, norm_region, resolved_patch
+        available_regions = meta.get("regions") or [meta.get("region", "JP1")]
+        if norm_region not in available_regions:
+            raise ValueError(
+                f"リージョン '{norm_region}' のデータがありません。利用可能: {available_regions}"
+            )
+        return resolved_patch, norm_region, f"{resolved_patch}/regions/{norm_region}"
+
+    def resolve_patch(self, patch: str | None = None) -> str:
+        resolved_patch, _, _ = self.resolve_scope(patch, "ALL")
+        return resolved_patch
+
+    def get_summary(
+        self, patch: str | None = None, region: str | None = None
+    ) -> dict[str, Any]:
+        _, _, prefix = self.resolve_scope(patch, region)
+        return self._load_json(f"{prefix}/summary.json")
 
     def get_champion_detail(
         self,
         champion_id: int,
         patch: str | None = None,
+        region: str | None = None,
     ) -> dict[str, Any]:
-        resolved = self.resolve_patch(patch)
-        return self._load_json(f"{resolved}/champions/{champion_id}.json")
+        _, _, prefix = self.resolve_scope(patch, region)
+        return self._load_json(f"{prefix}/champions/{champion_id}.json")
 
-    def get_bot_duos(self, patch: str | None = None) -> dict[str, Any]:
-        resolved = self.resolve_patch(patch)
-        return self._load_json(f"{resolved}/bot_duos.json")
+    def get_bot_duos(
+        self, patch: str | None = None, region: str | None = None
+    ) -> dict[str, Any]:
+        _, _, prefix = self.resolve_scope(patch, region)
+        return self._load_json(f"{prefix}/bot_duos.json")
 
-    def get_draft_matrix(self, patch: str | None = None) -> dict[str, Any]:
-        resolved = self.resolve_patch(patch)
-        return self._load_json(f"{resolved}/draft_matrix.json")
+    def get_draft_matrix(
+        self, patch: str | None = None, region: str | None = None
+    ) -> dict[str, Any]:
+        _, _, prefix = self.resolve_scope(patch, region)
+        return self._load_json(f"{prefix}/draft_matrix.json")
 
 
 def query_patch_overview(
     provider: StatsDataProvider,
     patch: str | None = None,
+    region: str | None = None,
 ) -> dict[str, Any]:
     meta = provider.get_meta()
-    active_patch = provider.resolve_patch(patch)
+    active_patch, active_region, _ = provider.resolve_scope(patch, region)
     return {
         "activePatch": active_patch,
+        "activeRegion": active_region,
         "latestPatch": meta.get("latestPatch"),
         "patches": meta.get("patches", []),
         "totalMatchesByPatch": meta.get("totalMatchesByPatch", {}),
+        "totalMatchesByPatchAndRegion": meta.get("totalMatchesByPatchAndRegion", {}),
         "generatedAt": meta.get("generatedAt"),
         "ddragonVersion": meta.get("ddragonVersion"),
         "region": meta.get("region", "JP1"),
+        "regions": meta.get("regions", [meta.get("region", "JP1")]),
         "tierFilter": meta.get("tierFilter", "EMERALD+"),
         "isSampleData": bool(meta.get("isSampleData", False)),
     }
@@ -367,9 +434,11 @@ def query_tier_list(
     min_games: int = 1,
     limit: int = 20,
     patch: str | None = None,
+    region: str | None = None,
 ) -> dict[str, Any]:
     norm_role = normalize_role(role)
-    summary = provider.get_summary(patch)
+    _, active_region, _ = provider.resolve_scope(patch, region)
+    summary = provider.get_summary(patch, region=region)
     assets = provider.get_assets()
     champions = assets["champions"]
 
@@ -412,6 +481,7 @@ def query_tier_list(
 
     return {
         "patch": summary["patch"],
+        "region": summary.get("region", active_region),
         "totalMatches": summary["totalMatches"],
         "role": norm_role,
         "sortBy": sort_by,
@@ -426,6 +496,7 @@ def query_champion_build(
     role: str | None = None,
     vs_comp: str | None = None,
     patch: str | None = None,
+    region: str | None = None,
 ) -> dict[str, Any]:
     assets = provider.get_assets()
     champions = assets["champions"]
@@ -435,7 +506,8 @@ def query_champion_build(
     spells_map = assets["spells"]
 
     champ_id, champ_meta = resolve_champion_id(champion, champions)
-    detail = provider.get_champion_detail(champ_id, patch=patch)
+    _, active_region, _ = provider.resolve_scope(patch, region)
+    detail = provider.get_champion_detail(champ_id, patch=patch, region=region)
     roles_dict = detail["roles"]
 
     requested_role = normalize_role(role) if role else detail["defaultRole"]
@@ -551,6 +623,7 @@ def query_champion_build(
         "name": champ_meta["name"],
         "key": champ_meta["key"],
         "patch": detail["patch"],
+        "region": detail.get("region", active_region),
         "role": active_role,
         "availableRoles": list(roles_dict.keys()),
         "tier": rs["tier"],
@@ -599,10 +672,12 @@ def query_bot_lane_synergies(
     sort_by: str = "smoothedWinRate",
     limit: int = 15,
     patch: str | None = None,
+    region: str | None = None,
 ) -> dict[str, Any]:
     assets = provider.get_assets()
     champions = assets["champions"]
-    bot_duos = provider.get_bot_duos(patch)
+    _, active_region, _ = provider.resolve_scope(patch, region)
+    bot_duos = provider.get_bot_duos(patch, region=region)
 
     target_id: int | None = None
     if champion:
@@ -642,6 +717,7 @@ def query_bot_lane_synergies(
 
     return {
         "patch": bot_duos["patch"],
+        "region": bot_duos.get("region", active_region),
         "totalMatches": bot_duos["totalMatches"],
         "filterChampionId": target_id,
         "duos": rows,
@@ -656,6 +732,7 @@ def query_recommend_draft_pick(
     allies: list[str] | None = None,
     limit: int = 10,
     patch: str | None = None,
+    region: str | None = None,
 ) -> dict[str, Any]:
     norm_role = normalize_role(role)
     if norm_role == "ALL":
@@ -663,7 +740,8 @@ def query_recommend_draft_pick(
 
     assets = provider.get_assets()
     champions = assets["champions"]
-    matrix = provider.get_draft_matrix(patch)
+    _, active_region, _ = provider.resolve_scope(patch, region)
+    matrix = provider.get_draft_matrix(patch, region=region)
 
     resolved_enemies: list[tuple[int, dict[str, Any]]] = [
         resolve_champion_id(name, champions) for name in (enemies or []) if str(name).strip()
@@ -753,6 +831,7 @@ def query_recommend_draft_pick(
 
     return {
         "patch": matrix["patch"],
+        "region": matrix.get("region", active_region),
         "totalMatches": matrix["totalMatches"],
         "role": norm_role,
         "enemies": [{"championId": cid, "name": c["name"]} for cid, c in resolved_enemies],
@@ -777,7 +856,7 @@ def get_provider() -> StatsDataProvider:
 mcp = MCPServer(
     "lol-stats-jp",
     instructions=(
-        "JP1 Emerald+ League of Legends pre-game statistics server. "
+        "Multi-region (JP1/KR/EUW1/NA1) Emerald+ League of Legends pre-game statistics server. "
         "Provides live tier lists, champion runes/spells/items, anti-composition builds, "
         "bot-lane duo synergies, and draft counter-pick recommendations."
     ),
@@ -785,9 +864,12 @@ mcp = MCPServer(
 
 
 @mcp.tool()
-def get_patch_overview(patch: str | None = None) -> dict[str, Any]:
-    """Get available patches, match counts, Data Dragon version, and freshness metadata."""
-    return query_patch_overview(get_provider(), patch=patch)
+def get_patch_overview(
+    patch: str | None = None,
+    region: str | None = None,
+) -> dict[str, Any]:
+    """Get available patches, regions (ALL/JP1/KR/EUW1/NA1), match counts, Data Dragon version, and freshness metadata."""
+    return query_patch_overview(get_provider(), patch=patch, region=region)
 
 
 @mcp.tool()
@@ -797,8 +879,9 @@ def get_tier_list(
     min_games: int = 1,
     limit: int = 20,
     patch: str | None = None,
+    region: str = "ALL",
 ) -> dict[str, Any]:
-    """Get the JP1 Emerald+ champion tier list filtered by role (ALL/TOP/JG/MID/BOT/SUP)."""
+    """Get the Emerald+ champion tier list filtered by role (ALL/TOP/JG/MID/BOT/SUP) and optional region (ALL/JP1/KR/EUW1/NA1)."""
     return query_tier_list(
         get_provider(),
         role=role,
@@ -806,6 +889,7 @@ def get_tier_list(
         min_games=min_games,
         limit=limit,
         patch=patch,
+        region=region,
     )
 
 
@@ -815,6 +899,7 @@ def get_champion_build(
     role: str | None = None,
     vs_comp: str | None = None,
     patch: str | None = None,
+    region: str = "ALL",
 ) -> dict[str, Any]:
     """Get runes, summoner spells, boots, 2-core builds, items, matchups, and optional vs_comp (heavy_ad/heavy_ap/tanky/assassin) builds for a champion."""
     return query_champion_build(
@@ -823,6 +908,7 @@ def get_champion_build(
         role=role,
         vs_comp=vs_comp,
         patch=patch,
+        region=region,
     )
 
 
@@ -833,8 +919,9 @@ def get_bot_lane_synergies(
     sort_by: str = "smoothedWinRate",
     limit: int = 15,
     patch: str | None = None,
+    region: str = "ALL",
 ) -> dict[str, Any]:
-    """Get ADC x SUP bot-lane duo win rates and synergy deltas, optionally filtered to a specific champion."""
+    """Get ADC x SUP bot-lane duo win rates and synergy deltas, optionally filtered to a specific champion and region."""
     return query_bot_lane_synergies(
         get_provider(),
         champion=champion,
@@ -842,6 +929,7 @@ def get_bot_lane_synergies(
         sort_by=sort_by,
         limit=limit,
         patch=patch,
+        region=region,
     )
 
 
@@ -852,6 +940,7 @@ def recommend_draft_pick(
     allies: list[str] | None = None,
     limit: int = 10,
     patch: str | None = None,
+    region: str = "ALL",
 ) -> dict[str, Any]:
     """Diagnose an enemy team composition and recommend counter-picks for the requested role based on lane, enemy-team, and ally synergy stats."""
     return query_recommend_draft_pick(
@@ -861,6 +950,7 @@ def recommend_draft_pick(
         allies=allies,
         limit=limit,
         patch=patch,
+        region=region,
     )
 
 

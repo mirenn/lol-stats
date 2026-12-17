@@ -17,6 +17,7 @@ import {
 interface ChampionDetailProps {
   detail: ChampionDetailJson;
   assets: AssetsJson;
+  region: string;
   activeRole: Role;
   initialCompBucket?: CompBucket | null;
   pinned: boolean;
@@ -39,6 +40,7 @@ const COMP_FILTER_TABS: { key: CompFilterOption; label: string }[] = [
 export function ChampionDetail({
   detail,
   assets,
+  region,
   activeRole,
   initialCompBucket = null,
   pinned,
@@ -207,7 +209,7 @@ export function ChampionDetail({
                 </button>
               </div>
               <p className="mt-0.5 text-xs text-slate-500">
-                {champ.title} · Patch {detail.patch} · JP1 Emerald+
+                {champ.title} · Patch {detail.patch} · {detail.region ?? region} Emerald+
               </p>
             </div>
           </div>
