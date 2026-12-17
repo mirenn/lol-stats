@@ -33,6 +33,7 @@ from toplane_sim import (  # noqa: E402
     TopLaneSimEngine,
     evaluate_policy,
     fetch_ddragon_champion_stats,
+    generate_matchup_playbook,
     record_episode_replay,
     render_replay_3d_html,
     render_replay_html,
@@ -687,6 +688,21 @@ def main() -> int:
         )
     print("Saved 3D interactive replay ->", replay_3d_path)
     print("Saved 2D interactive replay ->", replay_path)
+
+    playbook_path = out_dir / "07_matchup_playbook.md"
+    playbook_opp = ppo_ambessa_policy if ppo_ambessa_policy is not None else opp_eval
+    playbook_red_label = "PPO Ambessa" if ppo_ambessa_policy is not None else "Scripted Ambessa"
+    generate_matchup_playbook(
+        make_engine,
+        ppo_garen_policy,
+        playbook_opp,
+        n_episodes=args.eval_episodes,
+        base_seed=3000,
+        blue_label="PPO Garen",
+        red_label=playbook_red_label,
+        output_path=playbook_path,
+    )
+    print("Saved strategy playbook ->", playbook_path)
 
     summary_path = out_dir / "summary.json"
     summary_path.write_text(

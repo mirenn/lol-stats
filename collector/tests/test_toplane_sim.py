@@ -14,6 +14,7 @@ from toplane_sim import (
     TopLaneMatchupEnv,
     TopLaneSimEngine,
     evaluate_policy,
+    generate_matchup_playbook,
     lol_stat_at_level,
     record_episode_replay,
     render_replay_3d_html,
@@ -491,3 +492,30 @@ def test_last_hit_secures_cs_realistically() -> None:
     assert blue.cs >= 60
     assert red.cs >= 55
     assert (blue.kills + red.kills) <= 7
+
+
+def test_generate_matchup_playbook_produces_structured_report(tmp_path: Path) -> None:
+    out_md = tmp_path / "playbook.md"
+    md = generate_matchup_playbook(
+        lambda s: TopLaneSimEngine(seed=s),
+        ScriptedPolicy("Garen", profile="standard", seed=11),
+        ScriptedPolicy("Ambessa", profile="standard", seed=22),
+        n_episodes=2,
+        base_seed=3000,
+        blue_label="Scripted Garen",
+        red_label="Scripted Ambessa",
+        output_path=out_md,
+    )
+    assert out_md.is_file()
+    assert out_md.read_text(encoding="utf-8") == md
+    for section in (
+        "1. 14分間マッチアップ総合指標 & 実戦基準チェック",
+        "2. レベル帯別の最適行動シェア",
+        "3. 状況別の判断マトリクス",
+        "4. リコール＆コア装備購入パターン",
+        "5. データから抽出した実戦ポイント",
+        "CS @ 14m",
+        "Lv1-2",
+        "Lv6-8",
+    ):
+        assert section in md
