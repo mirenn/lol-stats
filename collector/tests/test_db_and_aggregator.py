@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from lol_stats.aggregator import aggregate_to_json
+from lol_stats.aggregator import aggregate_to_json, classify_champion_profile
 from lol_stats.collector import (
     ParsedBan,
     ParsedMatch,
@@ -412,3 +412,26 @@ def test_multi_region_aggregation_and_six_patch_cleanup(tmp_path: Path) -> None:
     assert kr_yasuo["winRate"] == 0.0
 
     conn.close()
+
+
+def test_classify_champion_profile_overrides() -> None:
+    gwen = classify_champion_profile(
+        {"key": "Gwen", "tags": ["Fighter"], "info": {"attack": 7, "defense": 4, "magic": 5}}
+    )
+    assert gwen["damageType"] == "AP"
+
+    qiyana = classify_champion_profile(
+        {"key": "Qiyana", "tags": ["Assassin"], "info": {"attack": 0, "defense": 2, "magic": 4}}
+    )
+    assert qiyana["damageType"] == "AD"
+    assert qiyana["isAssassin"] is True
+
+    belveth = classify_champion_profile(
+        {"key": "Belveth", "tags": ["Fighter"], "info": {"attack": 4, "defense": 2, "magic": 7}}
+    )
+    assert belveth["damageType"] == "AD"
+
+    tf = classify_champion_profile(
+        {"key": "TwistedFate", "tags": ["Mage", "Marksman"], "info": {"attack": 6, "defense": 2, "magic": 6}}
+    )
+    assert tf["damageType"] == "AP"

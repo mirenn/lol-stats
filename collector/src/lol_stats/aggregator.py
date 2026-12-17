@@ -17,6 +17,45 @@ PATCH_DIR_RE = re.compile(r"^\d+\.\d+$")
 COMP_BUCKETS: tuple[str, ...] = ("heavy_ad", "heavy_ap", "tanky", "assassin")
 PREFERRED_REGION_ORDER: tuple[str, ...] = ("JP1", "KR", "EUW1", "NA1")
 
+DAMAGE_TYPE_OVERRIDES: dict[str, str] = {
+    # AP champions often flagged as AD/MIXED by DDragon
+    "Amumu": "AP",
+    "Aurora": "AP",
+    "Azir": "AP",
+    "Chogath": "AP",
+    "Diana": "AP",
+    "Fizz": "AP",
+    "Galio": "AP",
+    "Gragas": "AP",
+    "Gwen": "AP",
+    "Kennen": "AP",
+    "Lillia": "AP",
+    "Malphite": "AP",
+    "Maokai": "AP",
+    "Mordekaiser": "AP",
+    "Rumble": "AP",
+    "Seraphine": "AP",
+    "Singed": "AP",
+    "Sylas": "AP",
+    "Teemo": "AP",
+    "TwistedFate": "AP",
+    "Vex": "AP",
+    "Vladimir": "AP",
+    "Zac": "AP",
+    # AD champions often flagged as AP/MIXED by DDragon
+    "Belveth": "AD",
+    "Corki": "AD",
+    "Ezreal": "AD",
+    "Qiyana": "AD",
+    "Smolder": "AD",
+    # Hybrid / mixed damage threats
+    "Kaisa": "MIXED",
+    "Kayle": "MIXED",
+    "KogMaw": "MIXED",
+    "Jax": "MIXED",
+    "Varus": "MIXED",
+}
+
 
 def _sort_regions(regions: set[str] | list[str]) -> list[str]:
     rank = {reg: idx for idx, reg in enumerate(PREFERRED_REGION_ORDER)}
@@ -46,7 +85,10 @@ def classify_champion_profile(champ_meta: dict[str, Any]) -> dict[str, Any]:
     is_tank = ("Tank" in tag_set) or (defense >= 8)
     is_assassin = "Assassin" in tag_set
 
-    if is_ad and not is_ap:
+    key = str(champ_meta.get("key") or "")
+    if key in DAMAGE_TYPE_OVERRIDES:
+        damage_type = DAMAGE_TYPE_OVERRIDES[key]
+    elif is_ad and not is_ap:
         damage_type = "AD"
     elif is_ap and not is_ad:
         damage_type = "AP"

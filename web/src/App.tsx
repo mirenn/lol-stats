@@ -210,6 +210,8 @@ export default function App() {
                 patch={selectedPatch}
                 region={effectiveRegion}
                 assets={assets}
+                pinnedChampionIds={pinnedChampionIds}
+                preferredRole={preferredRole}
                 onSelectChampion={(id, role, compBucket) =>
                   handleOpenChampion(id, role, compBucket)
                 }
