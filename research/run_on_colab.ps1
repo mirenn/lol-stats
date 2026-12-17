@@ -1,0 +1,46 @@
+param(
+    [ValidateSet("T4", "L4", "A100", "H100", "none")]
+    [string]$Gpu = "T4",
+    [ValidateSet("quick", "colab_pro", "deep", "custom")]
+    [string]$Preset = "colab_pro",
+    [int]$NEnvs = 8,
+    [string]$OutDir = "",
+    [switch]$MountDrive,
+    [string[]]$ExtraArgs = @()
+)
+
+$ErrorActionPreference = "Stop"
+
+$RepoRootWin = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$RepoRootWsl = (wsl -d Ubuntu -e wslpath -a $RepoRootWin).Trim()
+if (-not $RepoRootWsl) {
+    throw "Failed to resolve WSL path for $RepoRootWin"
+}
+
+$ScriptWsl = "$RepoRootWsl/research/scripts/run_on_colab.sh"
+$CmdArgs = @($ScriptWsl, "--gpu", $Gpu, "--preset", $Preset, "--n-envs", "$NEnvs")
+
+if ($OutDir) {
+    $OutDirResolved = [System.IO.Path]::GetFullPath($OutDir)
+    New-Item -ItemType Directory -Force -Path $OutDirResolved | Out-Null
+    $OutDirWsl = (wsl -d Ubuntu -e wslpath -a $OutDirResolved).Trim()
+    $CmdArgs += @("--out-dir", $OutDirWsl)
+}
+
+if ($MountDrive) {
+    $CmdArgs += "--mount-drive"
+}
+
+if ($ExtraArgs.Count -gt 0) {
+    $CmdArgs += "--"
+    $CmdArgs += $ExtraArgs
+}
+
+$Escaped = $CmdArgs | ForEach-Object { "'" + ($_ -replace "'", "'\"'\"'") + "'" }
+$BashCmd = "bash " + ($Escaped -join " ")
+
+Write-Host "Running in WSL2 Ubuntu: $BashCmd"
+wsl -d Ubuntu -e bash -lc $BashCmd
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}

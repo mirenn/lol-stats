@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -14,7 +15,7 @@ import numpy as np
 import pandas as pd
 from sb3_contrib import MaskablePPO
 from sb3_contrib.common.wrappers import ActionMasker
-from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 import torch
 import torch.nn.functional as F
 
@@ -45,10 +46,13 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Local fast-iteration MaskablePPO RL trainer & evaluator (mirrors Notebook 2)."
     )
+    parser.add_argument("--preset", default="custom", choices=["custom", "quick", "colab_pro", "deep"])
     parser.add_argument("--steps-per-stage", type=int, default=5000)
     parser.add_argument("--self-play-steps", type=int, default=0)
-    parser.add_argument("--eval-episodes", type=int, default=15)
+    parser.add_argument("--eval-episodes", type=int, default=None)
     parser.add_argument("--n-envs", type=int, default=4)
+    parser.add_argument("--net-arch", type=int, nargs="+", default=None, help="MLP hidden layer sizes, e.g. 256 256")
+    parser.add_argument("--subproc", action="store_true", help="Use SubprocVecEnv for Stage 1-3 parallel rollout workers")
     parser.add_argument("--calibration", type=Path, default=None, help="Optional matchup_calibration.json")
     parser.add_argument("--output-dir", type=Path, default=RESEARCH_DIR / "outputs" / "quick_rl")
     parser.add_argument("--seed", type=int, default=42)
@@ -148,6 +152,73 @@ def main() -> int:
             raise FileNotFoundError(f"Calibration JSON not found: {args.calibration}")
         calibration_data = json.loads(args.calibration.read_text(encoding="utf-8"))
         print("Loaded calibration:", args.calibration)
+    else:
+        cal_candidates = [
+            Path("/content/drive/MyDrive/lol_stats_matchup_lab/matchup_calibration.json"),
+            REPO_ROOT / "collector" / "data" / "matchups" / "matchup_calibration.json",
+        ]
+        auto_cal = next((p for p in cal_candidates if p.is_file()), None)
+        if auto_cal is not None:
+            calibration_data = json.loads(auto_cal.read_text(encoding="utf-8"))
+            print(f"Auto-detected calibration: {auto_cal}")
+
+    preset_cfgs = {
+        "custom": {
+            "stage_steps": (args.steps_per_stage, args.steps_per_stage, args.steps_per_stage),
+            "amb_stage_steps": (args.steps_per_stage, args.steps_per_stage, args.steps_per_stage),
+            "self_play_steps": args.self_play_steps,
+            "default_eval": 15,
+            "default_arch": [128, 128],
+            "ppo_n_steps": min(512, max(128, args.steps_per_stage // max(1, args.n_envs))),
+            "ppo_batch_size": 128,
+            "ppo_n_epochs": 4,
+        },
+        "quick": {
+            "stage_steps": (20_000, 30_000, 30_000),
+            "amb_stage_steps": (20_000, 24_000, 24_000),
+            "self_play_steps": 20_000,
+            "default_eval": 15,
+            "default_arch": [128, 128],
+            "ppo_n_steps": 512,
+            "ppo_batch_size": 128,
+            "ppo_n_epochs": 4,
+        },
+        "colab_pro": {
+            "stage_steps": (60_000, 100_000, 100_000),
+            "amb_stage_steps": (60_000, 80_000, 80_000),
+            "self_play_steps": 60_000,
+            "default_eval": 30,
+            "default_arch": [256, 256],
+            "ppo_n_steps": 1024,
+            "ppo_batch_size": 256,
+            "ppo_n_epochs": 6,
+        },
+        "deep": {
+            "stage_steps": (100_000, 160_000, 160_000),
+            "amb_stage_steps": (100_000, 128_000, 128_000),
+            "self_play_steps": 120_000,
+            "default_eval": 40,
+            "default_arch": [256, 256],
+            "ppo_n_steps": 1024,
+            "ppo_batch_size": 256,
+            "ppo_n_epochs": 6,
+        },
+    }
+    cfg = preset_cfgs[args.preset]
+    stage_steps = cfg["stage_steps"]
+    amb_stage_steps = cfg["amb_stage_steps"]
+    self_play_steps = cfg["self_play_steps"]
+    eval_episodes = args.eval_episodes if args.eval_episodes is not None else cfg["default_eval"]
+    net_arch = list(args.net_arch) if args.net_arch else list(cfg["default_arch"])
+    ppo_n_steps = cfg["ppo_n_steps"]
+    ppo_batch_size = cfg["ppo_batch_size"]
+    ppo_n_epochs = cfg["ppo_n_epochs"]
+    device_label = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
+    print(
+        f"Device: {device_label} (cpus={os.cpu_count() or 1}) | Preset: {args.preset} | "
+        f"StageSteps={stage_steps} | SelfPlay={self_play_steps:,} | NetArch={net_arch} | "
+        f"Envs={args.n_envs} (subproc={bool(args.subproc and args.n_envs >= 2)})"
+    )
 
     garen_stats = fetch_ddragon_champion_stats("Garen")
     ambessa_stats = fetch_ddragon_champion_stats("Ambessa")
@@ -221,8 +292,13 @@ def main() -> int:
     plt.savefig(diag_path, dpi=150)
     plt.close(fig)
 
-    # 2. Stage 1-3 Curriculum Training with MaskablePPO (DummyVecEnv for fast Windows iteration)
-    def build_vec_env(opponent_profile: str, agent_side: int = 0, opponent_policy=None) -> DummyVecEnv:
+    # 2. Stage 1-3 Curriculum Training with MaskablePPO
+    def build_vec_env(
+        opponent_profile: str,
+        agent_side: int = 0,
+        opponent_policy=None,
+        use_subproc: bool = False,
+    ) -> DummyVecEnv | SubprocVecEnv:
         def _make(idx: int):
             def _init():
                 env = TopLaneMatchupEnv(
@@ -243,7 +319,10 @@ def main() -> int:
 
             return _init
 
-        return DummyVecEnv([_make(i) for i in range(args.n_envs)])
+        fns = [_make(i) for i in range(args.n_envs)]
+        if use_subproc and args.subproc and args.n_envs >= 2:
+            return SubprocVecEnv(fns)
+        return DummyVecEnv(fns)
 
     garen_stages = [
         (
@@ -286,20 +365,21 @@ def main() -> int:
 
     model: MaskablePPO | None = None
     for stage_idx, (stage_label, stage_ent, stage_opp) in enumerate(garen_stages, start=1):
-        vec_env = build_vec_env("standard", agent_side=0, opponent_policy=stage_opp)
+        garen_stage_steps = stage_steps[stage_idx - 1]
+        vec_env = build_vec_env("standard", agent_side=0, opponent_policy=stage_opp, use_subproc=True)
         if model is None:
             model = MaskablePPO(
                 "MlpPolicy",
                 vec_env,
                 learning_rate=1.5e-4,
-                n_steps=min(512, max(128, args.steps_per_stage // max(1, args.n_envs))),
-                batch_size=128,
-                n_epochs=4,
+                n_steps=ppo_n_steps,
+                batch_size=ppo_batch_size,
+                n_epochs=ppo_n_epochs,
                 gamma=0.995,
                 gae_lambda=0.95,
                 clip_range=0.15,
                 ent_coef=0.012,
-                policy_kwargs={"net_arch": [128, 128]},
+                policy_kwargs={"net_arch": net_arch},
                 verbose=0,
                 seed=args.seed,
             )
@@ -314,14 +394,14 @@ def main() -> int:
         else:
             model.ent_coef = min(0.015, stage_ent)
             model.set_env(vec_env)
-        print(f"[Stage {stage_idx}] Training Garen vs {stage_label} ({args.steps_per_stage:,} steps)...")
-        model.learn(total_timesteps=args.steps_per_stage, reset_num_timesteps=False)
+        print(f"[Stage {stage_idx}] Training Garen vs {stage_label} ({garen_stage_steps:,} steps)...")
+        model.learn(total_timesteps=garen_stage_steps, reset_num_timesteps=False)
         vec_env.close()
 
     assert model is not None
     amb_model: MaskablePPO | None = None
 
-    if args.self_play_steps > 0:
+    if self_play_steps > 0:
         def _frozen_garen(obs, mask, engine, side):
             del engine, side
             act, _ = model.predict(
@@ -331,8 +411,11 @@ def main() -> int:
             )
             return int(act)
 
-        sp_n_steps = min(512, max(128, args.self_play_steps // max(1, args.n_envs)))
-        amb_cur_steps = args.steps_per_stage
+        sp_n_steps = (
+            ppo_n_steps
+            if args.preset != "custom"
+            else min(512, max(128, self_play_steps // max(1, args.n_envs)))
+        )
         amb_stages = [
             (
                 "passive_farmer+rookie",
@@ -373,6 +456,7 @@ def main() -> int:
         ]
         # Stage 4a: Ambessa mixed progressive 3-stage curriculum (BC warm-start + gentle PPO)
         for cur_idx, (a_label, a_ent, a_opp) in enumerate(amb_stages, start=1):
+            amb_cur_steps = amb_stage_steps[cur_idx - 1]
             amb_cur_env = build_vec_env("standard", agent_side=1, opponent_policy=a_opp)
             if amb_model is None:
                 amb_model = MaskablePPO(
@@ -380,13 +464,13 @@ def main() -> int:
                     amb_cur_env,
                     learning_rate=1.5e-4,
                     n_steps=sp_n_steps,
-                    batch_size=128,
-                    n_epochs=4,
+                    batch_size=ppo_batch_size,
+                    n_epochs=ppo_n_epochs,
                     gamma=0.995,
                     gae_lambda=0.95,
                     clip_range=0.15,
                     ent_coef=0.012,
-                    policy_kwargs={"net_arch": [128, 128]},
+                    policy_kwargs={"net_arch": net_arch},
                     verbose=0,
                     seed=args.seed + 10,
                 )
@@ -449,8 +533,8 @@ def main() -> int:
         )
         amb_env = build_vec_env("standard", agent_side=1, opponent_policy=amb_pool)
         amb_model.set_env(amb_env)
-        print(f"[Stage 4b] Co-evolving Ambessa vs Garen Pool ({args.self_play_steps:,} steps)...")
-        amb_model.learn(total_timesteps=args.self_play_steps, reset_num_timesteps=False)
+        print(f"[Stage 4b] Co-evolving Ambessa vs Garen Pool ({self_play_steps:,} steps)...")
+        amb_model.learn(total_timesteps=self_play_steps, reset_num_timesteps=False)
         amb_env.close()
 
         # Stage 4b-2: Garen League Self-Play vs balanced Ambessa pool
@@ -465,12 +549,12 @@ def main() -> int:
         )
         garen_sp_env = build_vec_env("standard", agent_side=0, opponent_policy=garen_sp_pool)
         model.set_env(garen_sp_env)
-        print(f"[Stage 4b] League Self-Play Garen vs Ambessa Pool ({args.self_play_steps:,} steps)...")
-        model.learn(total_timesteps=args.self_play_steps, reset_num_timesteps=False)
+        print(f"[Stage 4b] League Self-Play Garen vs Ambessa Pool ({self_play_steps:,} steps)...")
+        model.learn(total_timesteps=self_play_steps, reset_num_timesteps=False)
         garen_sp_env.close()
 
         # Stage 4c: Final Ambessa counter-tune vs Garen pool so both sides remain sharp
-        final_amb_steps = max(5000, args.self_play_steps // 2)
+        final_amb_steps = max(5000, self_play_steps // 2)
         amb_final_pool = OpponentPoolPolicy(
             [
                 ScriptedPolicy("Garen", profile="standard", seed=args.seed + 25),
@@ -529,7 +613,7 @@ def main() -> int:
         make_engine,
         ScriptedPolicy("Garen", profile="standard", seed=456),
         opp_eval,
-        n_episodes=args.eval_episodes,
+        n_episodes=eval_episodes,
         agent_side=0,
         base_seed=2000,
     )
@@ -537,7 +621,7 @@ def main() -> int:
         make_engine,
         ppo_garen_policy,
         opp_eval,
-        n_episodes=args.eval_episodes,
+        n_episodes=eval_episodes,
         agent_side=0,
         base_seed=2000,
     )
@@ -551,7 +635,7 @@ def main() -> int:
             make_engine,
             ppo_garen_policy,
             ppo_ambessa_policy,
-            n_episodes=args.eval_episodes,
+            n_episodes=eval_episodes,
             agent_side=0,
             base_seed=2000,
         )
@@ -612,7 +696,7 @@ def main() -> int:
     # 4. Action distribution & State-Action Policy Map
     level_action_rows = []
     state_action_rows = []
-    for ep in range(min(10, max(3, args.eval_episodes))):
+    for ep in range(min(10, max(3, eval_episodes))):
         eng = make_engine(3000 + ep)
         opp = ScriptedPolicy("Ambessa", profile="standard", seed=3000 + ep)
         done = False
@@ -737,7 +821,7 @@ def main() -> int:
         make_engine,
         ppo_garen_policy,
         playbook_opp,
-        n_episodes=args.eval_episodes,
+        n_episodes=eval_episodes,
         base_seed=3000,
         blue_label="PPO Garen",
         red_label=playbook_red_label,
@@ -752,8 +836,16 @@ def main() -> int:
         json.dumps(
             {
                 "elapsed_sec": round(time.monotonic() - t0, 2),
-                "steps_per_stage": args.steps_per_stage,
-                "self_play_steps": args.self_play_steps,
+                "preset": args.preset,
+                "stage_steps": list(stage_steps),
+                "self_play_steps": self_play_steps,
+                "net_arch": net_arch,
+                "n_envs": args.n_envs,
+                "device": device_label,
+                "blue_rune_preset": args.blue_rune_preset,
+                "red_rune_preset": args.red_rune_preset,
+                "blue_spell": args.blue_spell,
+                "red_spell": args.red_spell,
                 "benchmark": bench_rows,
             },
             ensure_ascii=False,
