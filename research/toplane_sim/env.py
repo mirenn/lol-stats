@@ -37,7 +37,7 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         blue_skill_order: tuple[str, ...] | None = None,
         red_skill_order: tuple[str, ...] | None = None,
         blue_starting_item: int | None = None,
-        red_starting_item: int = 1055,
+        red_starting_item: int | None = None,
         blue_build_mode: str = "standard",
         red_build_mode: str = "standard",
         blue_runes: RuneConfig | None = None,
@@ -61,6 +61,8 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         cal = calibration_weights or {}
         if blue_starting_item is None:
             blue_starting_item = int(cal.get("recommended_starting_item") or 1054)
+        if red_starting_item is None:
+            red_starting_item = 1054 if red_champ == "KSante" else 1055
         if blue_skill_order is None and blue_champ == "Garen":
             rec_max = str(cal.get("recommended_first_max") or "E").upper()
             if rec_max == "Q":

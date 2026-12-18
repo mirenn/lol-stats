@@ -36,7 +36,7 @@ if ($ExtraArgs.Count -gt 0) {
     $CmdArgs += $ExtraArgs
 }
 
-$Escaped = $CmdArgs | ForEach-Object { "'" + ($_ -replace "'", "'\"'\"'") + "'" }
+$Escaped = $CmdArgs | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }
 $BashCmd = "bash " + ($Escaped -join " ")
 
 Write-Host "Running in WSL2 Ubuntu: $BashCmd"

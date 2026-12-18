@@ -7,11 +7,10 @@ import random
 from typing import Any
 
 from .champions import (
-    AMBESSA_BUILD_PATHS,
+    CHAMPION_BUILD_PATHS,
     CHAMPION_KITS,
     DEFAULT_CHAMPION_STATS,
     DEFAULT_RUNES,
-    GAREN_BUILD_PATHS,
     ITEMS,
     ChampionBaseStats,
     ChampionKit,
@@ -48,6 +47,10 @@ AMBESSA_Q1_RANGE = 0.056
 AMBESSA_Q2_RANGE = 0.062
 AMBESSA_E_RANGE = 0.048
 R_AMBESSA_RANGE = 0.075
+KSANTE_Q_RANGE = 0.050
+KSANTE_W_RANGE = 0.055
+KSANTE_E_RANGE = 0.045
+R_KSANTE_RANGE = 0.055
 MINION_BODY_RADIUS = 0.010
 
 XP_THRESHOLDS: tuple[int, ...] = (
@@ -192,6 +195,12 @@ class ChampionState:
     ambessa_passive_charges: int = 0
     ambessa_q2_window: float = 0.0
     ambessa_r_passive: int = 0
+    ksante_q_stacks: int = 0
+    ksante_q_window: float = 0.0
+    ksante_mark_rem: float = 0.0
+    ksante_all_out_rem: float = 0.0
+    ksante_r_bonus_ad: float = 0.0
+    iceborn_cd: float = 0.0
     attacked_enemy_champ_timer: float = 0.0
     recall_channel: float = 0.0
     tp_channel: float = 0.0
@@ -250,6 +259,8 @@ class ChampionState:
             ad += 5.4
         if self.conq_stacks > 0:
             ad += (1.08 + 0.12 * (self.level - 1)) * self.conq_stacks
+        if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
+            ad += self.ksante_r_bonus_ad
         return ad
 
     def total_ad(self) -> float:
@@ -267,33 +278,46 @@ class ChampionState:
         return hp
 
     def computed_max_hp(self) -> float:
-        return lol_stat_at_level(self.stats.hp, self.stats.hp_per_level, self.level) + self.bonus_hp()
+        raw_max = lol_stat_at_level(self.stats.hp, self.stats.hp_per_level, self.level) + self.bonus_hp()
+        if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
+            return raw_max * 0.65
+        return raw_max
 
     def garen_w_resists(self) -> float:
         if self.champion_key == "Garen" and self.w_rank > 0:
             return min(30.0, self.cs * 0.20)
         return 0.0
 
-    def total_armor(self) -> float:
-        base = lol_stat_at_level(self.stats.armor, self.stats.armor_per_level, self.level)
+    def bonus_armor(self) -> float:
         w_res = self.garen_w_resists()
         item_bonus = sum(ITEMS[iid].armor for iid in self.items if iid in ITEMS)
         bonus = item_bonus + w_res
         if w_res >= 30.0:
             bonus *= 1.10
-        total = base + bonus
+        if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
+            bonus *= 0.50
+        return bonus
+
+    def bonus_mr(self) -> float:
+        w_res = self.garen_w_resists()
+        item_bonus = sum(ITEMS[iid].mr for iid in self.items if iid in ITEMS)
+        bonus = item_bonus + w_res
+        if w_res >= 30.0:
+            bonus *= 1.10
+        if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
+            bonus *= 0.50
+        return bonus
+
+    def total_armor(self) -> float:
+        base = lol_stat_at_level(self.stats.armor, self.stats.armor_per_level, self.level)
+        total = base + self.bonus_armor()
         if self.armor_shred_rem > 0.0:
             total *= 0.75
         return total
 
     def total_mr(self) -> float:
         base = lol_stat_at_level(self.stats.mr, self.stats.mr_per_level, self.level)
-        w_res = self.garen_w_resists()
-        item_bonus = sum(ITEMS[iid].mr for iid in self.items if iid in ITEMS)
-        bonus = item_bonus + w_res
-        if w_res >= 30.0:
-            bonus *= 1.10
-        return base + bonus
+        return base + self.bonus_mr()
 
     def ability_haste(self) -> float:
         ah = sum(ITEMS[iid].ability_haste for iid in self.items if iid in ITEMS)
@@ -310,11 +334,14 @@ class ChampionState:
         item_bonus = sum(ITEMS[iid].attack_speed_pct for iid in self.items if iid in ITEMS)
         shard_bonus = 10.0 if self.runes.shard_offense == "attack_speed" else 0.0
         amb_bonus = 50.0 if (self.champion_key == "Ambessa" and self.ambessa_passive_charges > 0) else 0.0
-        return self.stats.attack_speed * (1.0 + (lvl_bonus + item_bonus + shard_bonus + amb_bonus) / 100.0)
+        ks_bonus = 35.0 if (self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0) else 0.0
+        return self.stats.attack_speed * (1.0 + (lvl_bonus + item_bonus + shard_bonus + amb_bonus + ks_bonus) / 100.0)
 
     def move_speed_norm(self) -> float:
         item_ms = sum(ITEMS[iid].move_speed for iid in self.items if iid in ITEMS)
         ms = self.stats.move_speed + item_ms
+        if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
+            ms += 25.0
         if self.runes.shard_flex == "move_speed":
             ms *= 1.02
         if self.champion_key == "Garen" and self.q_cd > (self.kit.q_cd[max(0, self.q_rank - 1)] - 1.5):
@@ -397,15 +424,11 @@ class TopLaneSimEngine:
         self.red_skill_order = red_skill_order or CHAMPION_KITS[red_champ].default_skill_order
         self.blue_starting_item = blue_starting_item
         self.red_starting_item = red_starting_item
-        self.blue_build_path = GAREN_BUILD_PATHS.get(
-            blue_build_mode, GAREN_BUILD_PATHS["standard"]
-        ) if blue_champ == "Garen" else AMBESSA_BUILD_PATHS.get(
-            blue_build_mode, AMBESSA_BUILD_PATHS["standard"]
+        self.blue_build_path = CHAMPION_BUILD_PATHS[blue_champ].get(
+            blue_build_mode, CHAMPION_BUILD_PATHS[blue_champ]["standard"]
         )
-        self.red_build_path = AMBESSA_BUILD_PATHS.get(
-            red_build_mode, AMBESSA_BUILD_PATHS["standard"]
-        ) if red_champ == "Ambessa" else GAREN_BUILD_PATHS.get(
-            red_build_mode, GAREN_BUILD_PATHS["standard"]
+        self.red_build_path = CHAMPION_BUILD_PATHS[red_champ].get(
+            red_build_mode, CHAMPION_BUILD_PATHS[red_champ]["standard"]
         )
         self.calibration_weights = calibration_weights or {}
         self.record_replay = record_replay
@@ -609,6 +632,9 @@ class TopLaneSimEngine:
             new_max = c.computed_max_hp()
             c.max_hp = new_max
             c.hp = min(new_max, c.hp + max(0.0, new_max - old_max))
+            if c.stats.resource_type == "Mana":
+                c.max_resource += 60.0
+                c.resource = min(c.max_resource, c.resource + 60.0)
             if c.level - 1 < len(c.skill_order):
                 self._apply_skill_point(c, c.skill_order[c.level - 1])
             elif c.level in (6, 11) and c.r_rank < 2:
@@ -714,7 +740,7 @@ class TopLaneSimEngine:
         if is_aa:
             dmg *= target.aa_mitigation_mult()
         if target.w_dr_rem > 0.0:
-            dmg *= 0.70
+            dmg *= 0.55 if target.champion_key == "KSante" else 0.70
 
         if attacker_side is not None and not from_minion and not from_turret and trigger_runes:
             if target.bp_active_rem > 0.0 and target.bp_procs_rem > 0:
@@ -756,14 +782,20 @@ class TopLaneSimEngine:
                 armor_pen_pct=0.12 * target.ambessa_r_passive,
             )
 
-        # Bramble Vest thorns
-        if is_aa and attacker_side is not None and target.has_item(3076):
+        # Bramble Vest / Thornmail thorns
+        if is_aa and attacker_side is not None and (target.has_item(3076) or target.has_item(3075)):
             attacker = self.champs[attacker_side]
             attacker.grievous_rem = 3.0
+            thorns_base = 18.0 if target.has_item(3075) else 12.0
+            thorns_scale = (
+                0.10 * target.bonus_armor()
+                if target.has_item(3075)
+                else 0.08 * target.total_armor()
+            )
             self._deal_damage_to_champ(
                 target.side,
                 attacker,
-                12.0 + 0.08 * target.total_armor(),
+                thorns_base + thorns_scale,
                 damage_type="magic",
             )
 
@@ -819,6 +851,13 @@ class TopLaneSimEngine:
         victim.e_spin_rem = 0.0
         victim.ambessa_passive_charges = 0
         victim.ambessa_q2_window = 0.0
+        victim.ksante_q_stacks = 0
+        victim.ksante_q_window = 0.0
+        victim.ksante_mark_rem = 0.0
+        victim.ksante_all_out_rem = 0.0
+        victim.ksante_r_bonus_ad = 0.0
+        victim.iceborn_cd = 0.0
+        victim.max_hp = victim.computed_max_hp()
         victim.deaths += 1
         victim.respawn_timer = 12.0 + 2.5 * victim.level
         victim.pos = BLUE_FOUNTAIN_POS if victim.side == 0 else RED_FOUNTAIN_POS
@@ -973,8 +1012,188 @@ class TopLaneSimEngine:
             c.w_shield_rem = max(c.w_shield_rem, 1.5)
             c.shield = max(c.shield, 120.0)
 
+    def _ksante_dash(self, c: ChampionState, opp: ChampionState, step_dist: float, *, defensive: bool = False) -> None:
+        if c.is_dead or c.suppress_rem > 0.0:
+            return
+        fwd = self._dir_forward(c.side)
+        old_pos, old_lat = c.pos, c.lat
+        lat_sign = -1.0 if opp.lat >= c.lat else 1.0
+        if defensive or opp.e_spin_rem > 0.0:
+            c.pos = max(0.03, min(0.97, c.pos - step_dist * fwd))
+            c.lat = max(-0.90, min(0.90, c.lat + 0.30 * lat_sign))
+        elif not opp.is_dead:
+            dx = opp.pos - c.pos
+            dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
+            d = math.hypot(dx, dy)
+            if d > 1e-6:
+                mv = min(step_dist, max(0.0, d - MELEE_RANGE * 0.7))
+                c.pos = max(0.03, min(0.97, c.pos + (dx / d) * mv))
+                c.lat = max(-0.90, min(0.90, c.lat + ((dy / d) * mv) / (LANE_WIDTH_NORM * 0.5)))
+        c.in_bush = bush_index(c.pos, c.lat) >= 0
+        if not opp.is_dead:
+            self._face_target(c, opp.pos, opp.lat)
+        self._log_replay_event({
+            "type": "dash",
+            "side": c.side,
+            "from": round(old_pos, 4),
+            "from_lat": round(old_lat, 3),
+            "to": round(c.pos, 4),
+            "to_lat": round(c.lat, 3),
+        })
+
+    def _cast_q_ksante(self, c: ChampionState, opp: ChampionState) -> None:
+        if c.resource < c.kit.q_cost:
+            return
+        c.resource -= c.kit.q_cost
+        base_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+        c.q_cd = base_cd * (0.65 if c.ksante_all_out_rem > 0.0 else 1.0)
+        is_q3 = c.ksante_q_stacks >= 2
+        if is_q3:
+            c.ksante_q_stacks = 0
+            c.ksante_q_window = 0.0
+        else:
+            c.ksante_q_stacks += 1
+            c.ksante_q_window = 6.0
+
+        dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+        if not opp.is_dead:
+            self._face_target(c, opp.pos, opp.lat)
+
+        hit = False
+        if not opp.is_dead and dist <= (KSANTE_Q_RANGE + (0.012 if is_q3 else 0.0)):
+            hit = True
+            raw = 70.0 + 25.0 * (c.q_rank - 1) + 0.40 * c.total_ad() + 0.35 * (c.bonus_armor() + c.bonus_mr())
+            dealt = self._deal_damage_to_champ(
+                c.side,
+                opp,
+                raw,
+                damage_type="physical",
+                armor_pen_pct=0.25 if c.ksante_all_out_rem > 0.0 else 0.0,
+            )
+            if c.ksante_all_out_rem > 0.0 and dealt > 0.0:
+                c.hp = min(c.max_hp, c.hp + dealt * 0.12)
+            c.ksante_mark_rem = 4.0
+            ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+            opp.slow_rem = max(opp.slow_rem, 1.2 * ten)
+            if is_q3:
+                opp.suppress_rem = max(opp.suppress_rem, 0.55 * ten)
+                dx = c.pos - opp.pos
+                if abs(dx) > 1e-4:
+                    opp.pos = max(0.03, min(0.97, opp.pos + math.copysign(min(0.014, abs(dx)), dx)))
+
+        minion_dmg = 65.0 + 20.0 * (c.q_rank - 1) + 0.35 * (c.bonus_armor() + c.bonus_mr())
+        for m in self.minions:
+            if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= KSANTE_Q_RANGE:
+                m.hp -= minion_dmg
+                if m.hp <= 0.0:
+                    self._award_minion_death(m, killer_side=c.side)
+
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "Q3" if is_q3 else "Q",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "tx": round(opp.pos, 4),
+            "tlat": round(opp.lat, 3),
+            "hit": hit,
+        })
+
+    def _cast_w_ksante(self, c: ChampionState, opp: ChampionState) -> None:
+        c.w_dr_rem = 1.25
+        defensive = (c.hp / max(1.0, c.max_hp)) < 0.35 or opp.e_spin_rem > 0.0
+        self._ksante_dash(c, opp, 0.020, defensive=defensive)
+        hit = False
+        if not defensive and not opp.is_dead and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= KSANTE_W_RANGE:
+            hit = True
+            raw = (
+                45.0
+                + 25.0 * (c.w_rank - 1)
+                + 0.50 * (c.bonus_armor() + c.bonus_mr())
+                + 0.06 * opp.max_hp
+            )
+            dealt = self._deal_damage_to_champ(
+                c.side,
+                opp,
+                raw,
+                damage_type="physical",
+                armor_pen_pct=0.25 if c.ksante_all_out_rem > 0.0 else 0.0,
+            )
+            if c.ksante_all_out_rem > 0.0 and dealt > 0.0:
+                c.hp = min(c.max_hp, c.hp + dealt * 0.12)
+            c.ksante_mark_rem = 4.0
+            ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+            opp.suppress_rem = max(opp.suppress_rem, 0.65 * ten)
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "W",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "hit": hit,
+        })
+
+    def _cast_e_ksante(self, c: ChampionState, opp: ChampionState) -> None:
+        c.w_shield_rem = 2.5
+        c.shield = max(c.shield, 50.0 + 35.0 * (c.e_rank - 1) + 0.10 * c.bonus_hp())
+        defensive = (c.hp / max(1.0, c.max_hp)) < 0.45 or opp.e_spin_rem > 0.0
+        self._ksante_dash(c, opp, 0.024, defensive=defensive)
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "E",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+        })
+
+    def _cast_r_ksante(self, c: ChampionState, opp: ChampionState) -> None:
+        if c.resource < c.kit.r_cost or dist_2d(c.pos, c.lat, opp.pos, opp.lat) > R_KSANTE_RANGE:
+            return
+        self._face_target(c, opp.pos, opp.lat)
+        c.resource -= c.kit.r_cost
+        c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
+        res_pool = c.bonus_armor() + c.bonus_mr()
+        c.ksante_all_out_rem = 15.0
+        c.ksante_r_bonus_ad = 12.0 * c.r_rank + 0.35 * res_pool
+        c.max_hp = c.computed_max_hp()
+        c.hp = min(c.hp, c.max_hp)
+        c.q_cd = 0.0
+        c.ksante_mark_rem = 4.0
+
+        from_pos, from_lat = c.pos, c.lat
+        fwd = self._dir_forward(c.side)
+        opp.pos = max(0.05, min(0.95, opp.pos + 0.025 * fwd))
+        c.pos = max(0.04, min(0.96, opp.pos - 0.012 * fwd))
+        c.lat = opp.lat
+        c.in_bush = bush_index(c.pos, c.lat) >= 0
+        opp.suppress_rem = max(opp.suppress_rem, 0.50)
+
+        raw = 80.0 + 40.0 * (c.r_rank - 1) + 0.65 * c.total_ad()
+        dealt = self._deal_damage_to_champ(
+            c.side,
+            opp,
+            raw,
+            damage_type="physical",
+            armor_pen_pct=0.25,
+        )
+        c.hp = min(c.max_hp, c.hp + dealt * 0.12)
+        self._try_cast_ignite(c, opp)
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "R",
+            "pos": round(from_pos, 4),
+            "lat": round(from_lat, 3),
+            "tx": round(c.pos, 4),
+            "tlat": round(c.lat, 3),
+            "hit": True,
+        })
+
     def _cast_q(self, c: ChampionState, opp: ChampionState) -> None:
         if c.q_rank <= 0 or c.q_cd > 0.0 or c.silence_rem > 0.0:
+            return
+        if c.champion_key == "KSante":
+            self._cast_q_ksante(c, opp)
             return
         if c.champion_key == "Garen":
             if c.resource < c.kit.q_cost:
@@ -1101,6 +1320,8 @@ class TopLaneSimEngine:
                 "pos": round(c.pos, 4),
                 "lat": round(c.lat, 3),
             })
+        elif c.champion_key == "KSante":
+            self._cast_w_ksante(c, self.champs[1 - c.side])
         else:
             c.ambessa_passive_charges = min(3, c.ambessa_passive_charges + 1)
             c.w_shield_rem = 1.5
@@ -1132,6 +1353,8 @@ class TopLaneSimEngine:
                 "pos": round(c.pos, 4),
                 "lat": round(c.lat, 3),
             })
+        elif c.champion_key == "KSante":
+            self._cast_e_ksante(c, opp)
         else:
             c.ambessa_passive_charges = min(3, c.ambessa_passive_charges + 1)
             hit = False
@@ -1199,6 +1422,8 @@ class TopLaneSimEngine:
                 "tlat": round(tlat, 3),
                 "hit": True,
             })
+        elif c.champion_key == "KSante":
+            self._cast_r_ksante(c, opp)
         else:
             if dist > R_AMBESSA_RANGE:
                 return
@@ -1248,12 +1473,28 @@ class TopLaneSimEngine:
         if target_champ is not None and not target_champ.is_dead:
             if dist_2d(c.pos, c.lat, target_champ.pos, target_champ.lat) <= (MELEE_RANGE + (0.018 if c.ambessa_empowered_aa else 0.0)):
                 self._face_target(c, target_champ.pos, target_champ.lat)
-                emp = c.ambessa_passive_charges > 0
+                emp = (c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0) or (
+                    c.champion_key == "KSante" and c.ksante_mark_rem > 0.0
+                )
                 raw = c.total_ad()
-                if c.champion_key == "Ambessa" and emp:
-                    raw += 18.0 + 4.5 * c.level + 0.35 * c.bonus_ad()
-                    c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
-                    c.resource = min(c.max_resource, c.resource + 55.0)
+                armor_pen = 0.0
+                if c.champion_key == "Ambessa":
+                    armor_pen = 0.12 * c.ambessa_r_passive
+                    if emp:
+                        raw += 18.0 + 4.5 * c.level + 0.35 * c.bonus_ad()
+                        c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
+                        c.resource = min(c.max_resource, c.resource + 55.0)
+                elif c.champion_key == "KSante":
+                    if c.ksante_all_out_rem > 0.0:
+                        armor_pen = 0.25
+                    if c.ksante_mark_rem > 0.0:
+                        mark_pct = 0.02 if c.ksante_all_out_rem > 0.0 else 0.015
+                        raw += 15.0 + 3.0 * c.level + mark_pct * target_champ.max_hp
+                        c.ksante_mark_rem = 0.0
+                if c.has_item(6662) and c.iceborn_cd <= 0.0:
+                    raw += lol_stat_at_level(c.stats.ad, c.stats.ad_per_level, c.level)
+                    c.iceborn_cd = 2.0
+                    target_champ.slow_rem = max(target_champ.slow_rem, 1.2)
                 tx, tlat = target_champ.pos, target_champ.lat
                 dealt = self._deal_damage_to_champ(
                     c.side,
@@ -1261,8 +1502,10 @@ class TopLaneSimEngine:
                     raw,
                     damage_type="physical",
                     is_aa=True,
-                    armor_pen_pct=0.12 * c.ambessa_r_passive,
+                    armor_pen_pct=armor_pen,
                 )
+                if c.champion_key == "KSante" and c.ksante_all_out_rem > 0.0 and dealt > 0.0:
+                    c.hp = min(c.max_hp, c.hp + dealt * 0.12)
                 lifesteal = sum(ITEMS[iid].lifesteal for iid in c.items if iid in ITEMS)
                 if lifesteal > 0.0:
                     heal = dealt * lifesteal * (0.6 if c.grievous_rem > 0.0 else 1.0)
@@ -1465,6 +1708,8 @@ class TopLaneSimEngine:
                     self._cast_e(c, opp)
                 elif c.champion_key == "Ambessa" and c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= AMBESSA_E_RANGE:
                     self._cast_e(c, opp)
+                elif c.champion_key == "KSante" and c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= KSANTE_Q_RANGE:
+                    self._cast_q(c, opp)
             else:
                 # Hit enemy turret only if allied minions are tanking inside turret range
                 ally_tanking = any(
@@ -1489,10 +1734,17 @@ class TopLaneSimEngine:
                     _move_toward_2d(lane_wait_pos if nearest_ally_minion is None else _clamp_lane_safe(safe_anchor if nearest_ally_minion is None else max_safe_under_turret), 0.0)
             return
 
+        def _skill_ranges(ch: ChampionState) -> tuple[float, float, float]:
+            if ch.champion_key == "Ambessa":
+                qr = AMBESSA_Q2_RANGE if ch.ambessa_q2_window > 0.0 else AMBESSA_Q1_RANGE
+                return qr, AMBESSA_E_RANGE, AMBESSA_Q1_RANGE - 0.008
+            if ch.champion_key == "KSante":
+                return KSANTE_Q_RANGE, KSANTE_E_RANGE, KSANTE_Q_RANGE - 0.008
+            return GAREN_Q_RANGE, GAREN_E_RANGE, MELEE_RANGE * 0.9
+
         if action == Action.TRADE_Q:
             if not opp.is_dead:
-                q_range = (AMBESSA_Q2_RANGE if c.ambessa_q2_window > 0.0 else AMBESSA_Q1_RANGE) if c.champion_key == "Ambessa" else GAREN_Q_RANGE
-                standoff = (AMBESSA_Q1_RANGE - 0.008) if c.champion_key == "Ambessa" else (MELEE_RANGE * 0.9)
+                q_range, _, standoff = _skill_ranges(c)
                 if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > standoff:
                     _move_toward_2d(opp.pos, opp.lat)
                 if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
@@ -1508,9 +1760,11 @@ class TopLaneSimEngine:
 
         if action == Action.EXTENDED_E:
             if not opp.is_dead:
-                e_range = AMBESSA_E_RANGE if c.champion_key == "Ambessa" else GAREN_E_RANGE
-                q_range = (AMBESSA_Q2_RANGE if c.ambessa_q2_window > 0.0 else AMBESSA_Q1_RANGE) if c.champion_key == "Ambessa" else GAREN_Q_RANGE
-                standoff = (AMBESSA_E_RANGE - 0.006) if c.champion_key == "Ambessa" else (MELEE_RANGE * 0.9)
+                q_range, e_range, standoff = _skill_ranges(c)
+                if c.champion_key == "Ambessa":
+                    standoff = AMBESSA_E_RANGE - 0.006
+                elif c.champion_key == "KSante":
+                    standoff = KSANTE_E_RANGE - 0.006
                 if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > standoff:
                     _move_toward_2d(opp.pos, opp.lat)
                 if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
@@ -1526,8 +1780,7 @@ class TopLaneSimEngine:
 
         if action == Action.ALL_IN_R:
             if not opp.is_dead:
-                e_range = AMBESSA_E_RANGE if c.champion_key == "Ambessa" else GAREN_E_RANGE
-                q_range = (AMBESSA_Q2_RANGE if c.ambessa_q2_window > 0.0 else AMBESSA_Q1_RANGE) if c.champion_key == "Ambessa" else GAREN_Q_RANGE
+                q_range, e_range, _ = _skill_ranges(c)
                 if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > MELEE_RANGE * 0.85:
                     _move_toward_2d(opp.pos, opp.lat)
                 if c.r_rank > 0 and c.r_cd <= 0.0:
@@ -1536,7 +1789,8 @@ class TopLaneSimEngine:
                     self._cast_q(c, opp)
                 if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
                     self._cast_e(c, opp)
-                if c.w_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
+                w_reach = KSANTE_W_RANGE if c.champion_key == "KSante" else e_range
+                if c.w_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= w_reach:
                     self._cast_w(c)
                 self._perform_aa(c, opp, None, dt)
                 self._try_cast_ignite(c, opp)
@@ -1794,6 +2048,18 @@ class TopLaneSimEngine:
                 full_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
                 c.q_cd = max(c.q_cd, max(1.0, full_cd - 3.5))
 
+        if c.ksante_q_window > 0.0:
+            c.ksante_q_window = max(0.0, c.ksante_q_window - dt)
+            if c.ksante_q_window <= 0.0:
+                c.ksante_q_stacks = 0
+        c.ksante_mark_rem = max(0.0, c.ksante_mark_rem - dt)
+        c.iceborn_cd = max(0.0, c.iceborn_cd - dt)
+        if c.ksante_all_out_rem > 0.0:
+            c.ksante_all_out_rem = max(0.0, c.ksante_all_out_rem - dt)
+            if c.ksante_all_out_rem <= 0.0:
+                c.ksante_r_bonus_ad = 0.0
+                c.max_hp = c.computed_max_hp()
+
         if c.w_shield_rem > 0.0:
             c.w_shield_rem = max(0.0, c.w_shield_rem - dt)
             if c.w_shield_rem <= 0.0:
@@ -1832,9 +2098,12 @@ class TopLaneSimEngine:
             c.ignite_dot_rem = max(0.0, c.ignite_dot_rem - dt)
             self._deal_damage_to_champ(opp.side, c, c.ignite_dps * dt, damage_type="true")
 
-        # Energy regen
+        # Resource regen (Energy or Mana)
         if c.max_resource > 0.0:
-            c.resource = min(c.max_resource, c.resource + c.stats.resource_regen_per_sec * dt)
+            regen = c.stats.resource_regen_per_sec
+            if c.stats.resource_type == "Mana":
+                regen += 0.12 * (c.level - 1)
+            c.resource = min(c.max_resource, c.resource + regen * dt)
 
         # HP regen (base + fountain + DShield + Garen passive)
         heal_mult = 0.6 if c.grievous_rem > 0.0 else 1.0
@@ -2097,6 +2366,7 @@ class TopLaneSimEngine:
             not opp.is_dead
             and c.r_rank > 0
             and c.r_cd <= 0.0
+            and c.resource >= c.kit.r_cost
             and c.silence_rem <= 0.0
             and dist_opp <= 0.16
         )
@@ -2208,6 +2478,7 @@ class TopLaneSimEngine:
             if (
                 (c.champion_key == "Garen" and c.passive_ooc_timer >= 8.0)
                 or (c.champion_key == "Ambessa" and c.ambessa_empowered_aa)
+                or (c.champion_key == "KSante" and (c.ksante_mark_rem > 0.0 or c.ksante_q_stacks >= 2 or c.ksante_all_out_rem > 0.0))
             )
             else 0.0,
             1.0 if c.champion_key == "Garen" else 0.0,
@@ -2215,7 +2486,7 @@ class TopLaneSimEngine:
             _clip(opp.lat, -1.0, 1.0),
             1.0 if c.in_bush else 0.0,
             1.0 if opp.in_bush else 0.0,
-            1.0 if opp.e_spin_rem > 0.0 else 0.0,
+            1.0 if (opp.e_spin_rem > 0.0 or opp.ksante_all_out_rem > 0.0) else 0.0,
             1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0) else 0.0,
             (
                 1.0

@@ -175,6 +175,8 @@ def _probe_counterfactual_micro_rules(
     blue_value_fn: ValueFn | None,
     red_value_fn: ValueFn | None,
     base_seed: int,
+    *,
+    red_champ: str = "Ambessa",
 ) -> list[dict[str, Any]]:
     def _s_amb_w_up(e: TopLaneSimEngine) -> None:
         r = e.champs[1]
@@ -184,6 +186,14 @@ def _probe_counterfactual_micro_rules(
 
     def _s_amb_w_down(e: TopLaneSimEngine) -> None:
         e.champs[1].w_cd = 14.0
+
+    def _s_ks_w_up(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.w_dr_rem = 1.25
+
+    def _s_ks_w_down(e: TopLaneSimEngine) -> None:
+        e.champs[1].w_dr_rem = 0.0
+        e.champs[1].w_cd = 12.0
 
     def _s_amb_bp_up(e: TopLaneSimEngine) -> None:
         r = e.champs[1]
@@ -221,18 +231,48 @@ def _probe_counterfactual_micro_rules(
         r.hp = r.max_hp * 0.42
         r.w_cd = 14.0
 
-    scenarios = [
-        (0, int(Action.TRADE_Q), 4, "ガレン Q vs アンベッサ W展開中", "相手W有効/構え中", "相手W CD中", _s_amb_w_up, _s_amb_w_down,
-         "アンベッサが `W`（カウンターシールド）構え中・温存時は `TRADE_Q` を振らず、`W` が切れるまで `HOLD_SPACE`/`LAST_HIT` で待つ"),
-        (0, int(Action.EXTENDED_E), 4, "ガレン E vs アンベッサ ボーンアーマー", "相手ボーンアーマー有効", "ボーンアーマーCD中", _s_amb_bp_up, _s_amb_bp_down,
-         "アンベッサのボーンアーマー（1.5秒・3回軽減）が残っている間は主力 `E` を温存し、切れた直後に回転を合わせる"),
-        (1, int(Action.EXTENDED_E), 4, "アンベッサ E仕掛け vs ガレン Q温存", "相手Q(サイレンス)可能", "相手Q CD中", _s_garen_q_up, _s_garen_q_down,
-         "ガレンが `Q`（サイレンス）を温存している間は近接オールインを控え、`Q` を消費させた直後の CD 窓に `E`/`Q` コンボを差し込む"),
-        (1, int(Action.EXTENDED_E), 4, "アンベッサ 近接仕掛け vs ガレン E回転中", "相手E回転中", "相手E CD中", _s_garen_e_spin, _s_garen_e_down,
-         "ガレンが `E`（ジャッジメント）回転中は接近戦を避けてパッシブダッシュや距離維持でやり過ごし、回転終了後に反撃する"),
-        (0, int(Action.ALL_IN_R), 6, "Lv6 ガレン R(敵HP42%) vs 相手Wシールド", "相手Wシールド展開中", "相手W CD中", _s_low_amb_w_up, _s_low_amb_w_down,
-         "相手HP 40%台の `R` 確殺狙いはシールド（アンベッサ `W`）を吐かせてから切ると、無効化リスクなく安定して仕留められる"),
-    ]
+    def _s_low_ks_def_up(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.hp = r.max_hp * 0.42
+        r.w_dr_rem = 1.25
+        r.w_shield_rem = 2.0
+        r.shield = 120.0
+
+    def _s_low_ks_def_down(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.hp = r.max_hp * 0.42
+        r.w_dr_rem = 0.0
+        r.w_shield_rem = 0.0
+        r.shield = 0.0
+        r.w_cd = 12.0
+        r.e_cd = 9.0
+
+    if red_champ == "KSante":
+        scenarios = [
+            (0, int(Action.TRADE_Q), 4, "ガレン Q vs カサンテ W(パスメーカー)軽減中", "相手W軽減中", "相手W CD中", _s_ks_w_up, _s_ks_w_down,
+             "カサンテが `W`（パスメーカー 45%軽減）構え中は `TRADE_Q` を叩き込まず、終了後の CD 窓まで `HOLD_SPACE`/`LAST_HIT` で待つ"),
+            (0, int(Action.EXTENDED_E), 4, "ガレン E vs カサンテ W構え/ボーンアーマー", "相手防御展開中", "相手防御CD中", _s_amb_bp_up, _s_amb_bp_down,
+             "カサンテの軽減ウィンドウ中に `E` を吐くとアーマー低下も通しづらいため、防御が切れてから `E` 回転で防御を削る"),
+            (1, int(Action.EXTENDED_E), 4, "カサンテ E/Q仕掛け vs ガレン Q温存", "相手Q(サイレンス)可能", "相手Q CD中", _s_garen_q_up, _s_garen_q_down,
+             "ガレンが `Q`（サイレンス）温存中は無理な密着コンボを避け、`Q` を消費させてから `Q3`/`W` 絡みで反転する"),
+            (1, int(Action.ALL_IN_R), 6, "Lv6 カサンテ R(オールアウト) vs ガレン E回転中", "相手E回転中", "相手E CD中", _s_garen_e_spin, _s_garen_e_down,
+             "ガレンの `E` 回転中に `R`（最大HPが65%に減少）を切ると逆に確殺ラインへ入るため、`E` 終了まで `W` や `Q` で耐えてから `R` を切る"),
+            (0, int(Action.ALL_IN_R), 6, "Lv6 ガレン R(敵HP42%) vs カサンテ Eシールド+W軽減", "相手W+E防御中", "相手防御CD中", _s_low_ks_def_up, _s_low_ks_def_down,
+             "確定ダメージのガレン `R` でもカサンテ `E` シールドと `W` 軽減(45%)には吸われるため、両方を吐かせた直後に `R` を叩き込む"),
+        ]
+    else:
+        scenarios = [
+            (0, int(Action.TRADE_Q), 4, "ガレン Q vs アンベッサ W展開中", "相手W有効/構え中", "相手W CD中", _s_amb_w_up, _s_amb_w_down,
+             "アンベッサが `W`（カウンターシールド）構え中・温存時は `TRADE_Q` を振らず、`W` が切れるまで `HOLD_SPACE`/`LAST_HIT` で待つ"),
+            (0, int(Action.EXTENDED_E), 4, "ガレン E vs アンベッサ ボーンアーマー", "相手ボーンアーマー有効", "ボーンアーマーCD中", _s_amb_bp_up, _s_amb_bp_down,
+             "アンベッサのボーンアーマー（1.5秒・3回軽減）が残っている間は主力 `E` を温存し、切れた直後に回転を合わせる"),
+            (1, int(Action.EXTENDED_E), 4, "アンベッサ E仕掛け vs ガレン Q温存", "相手Q(サイレンス)可能", "相手Q CD中", _s_garen_q_up, _s_garen_q_down,
+             "ガレンが `Q`（サイレンス）を温存している間は近接オールインを控え、`Q` を消費させた直後の CD 窓に `E`/`Q` コンボを差し込む"),
+            (1, int(Action.EXTENDED_E), 4, "アンベッサ 近接仕掛け vs ガレン E回転中", "相手E回転中", "相手E CD中", _s_garen_e_spin, _s_garen_e_down,
+             "ガレンが `E`（ジャッジメント）回転中は接近戦を避けてパッシブダッシュや距離維持でやり過ごし、回転終了後に反撃する"),
+            (0, int(Action.ALL_IN_R), 6, "Lv6 ガレン R(敵HP42%) vs 相手Wシールド", "相手Wシールド展開中", "相手W CD中", _s_low_amb_w_up, _s_low_amb_w_down,
+             "相手HP 40%台の `R` 確殺狙いはシールド（アンベッサ `W`）を吐かせてから切ると、無効化リスクなく安定して仕留められる"),
+        ]
 
     results: list[dict[str, Any]] = []
     for idx, (side, act_id, lvl, label, state_a_name, state_b_name, fn_a, fn_b, rule_text) in enumerate(scenarios):
@@ -541,6 +581,7 @@ def generate_matchup_playbook(
         blue_value_fn,
         red_value_fn,
         base_seed,
+        red_champ=eng0.red_champ_key,
     )
 
     def _cond_pct(col: _SideCollector, k: str) -> str:

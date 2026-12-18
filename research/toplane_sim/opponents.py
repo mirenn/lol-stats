@@ -132,6 +132,9 @@ class ScriptedPolicy:
                         return _valid(Action.TRADE_Q)
                     if self_res >= 0.35 and q_ready and self.rng.random() < 0.35:
                         return _valid(Action.TRADE_Q)
+                elif self.champion_key == "KSante":
+                    if q_ready and (mask is None or mask[Action.TRADE_Q]) and self.rng.random() < 0.45:
+                        return _valid(Action.TRADE_Q)
                 else:
                     if q_ready and self.rng.random() < 0.35:
                         return _valid(Action.TRADE_Q)
@@ -204,6 +207,25 @@ class ScriptedPolicy:
                                 return _valid(Action.TRADE_Q)
                             if e_ready and dist_opp <= 0.085:
                                 return _valid(Action.EXTENDED_E)
+            elif self.champion_key == "KSante":
+                q3_ready = engine is not None and engine.champs[side].ksante_q_stacks >= 2
+                if opp_e_spinning:
+                    if w_ready and dist_opp <= 0.055 and (mask is None or mask[Action.DEFENSIVE_W]):
+                        return _valid(Action.DEFENSIVE_W)
+                else:
+                    if q_ready and q3_ready and dist_opp <= 0.065:
+                        return _valid(Action.TRADE_Q)
+                    if (
+                        not opp_bp_mitigating
+                        and dist_opp <= 0.055
+                        and ally_minions >= enemy_minions - wave_slack
+                    ):
+                        if q_ready and (mask is None or mask[Action.TRADE_Q]):
+                            return _valid(Action.TRADE_Q)
+                        if e_ready and (mask is None or mask[Action.EXTENDED_E]) and (
+                            self.profile == "aggressive" or self.rng.random() < 0.55
+                        ):
+                            return _valid(Action.EXTENDED_E)
             else:
                 if (
                     not opp_w_active_stance

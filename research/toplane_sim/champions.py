@@ -110,6 +110,7 @@ class RuneConfig:
 DEFAULT_RUNES: dict[str, RuneConfig] = {
     "Garen": RuneConfig("phase_rush", "second_wind", "attack_speed", "move_speed", "flat_hp"),
     "Ambessa": RuneConfig("conqueror", "bone_plating", "adaptive", "adaptive", "flat_hp"),
+    "KSante": RuneConfig("grasp", "second_wind", "attack_speed", "scaling_hp", "scaling_hp"),
 }
 
 RUNE_PRESETS: dict[str, RuneConfig] = {
@@ -119,6 +120,8 @@ RUNE_PRESETS: dict[str, RuneConfig] = {
     "ambessa_conqueror": DEFAULT_RUNES["Ambessa"],
     "ambessa_grasp": RuneConfig("grasp", "second_wind", "adaptive", "scaling_hp", "flat_hp"),
     "ambessa_electrocute": RuneConfig("electrocute", "bone_plating", "adaptive", "adaptive", "flat_hp"),
+    "ksante_grasp": DEFAULT_RUNES["KSante"],
+    "ksante_conqueror": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
     "none": RuneConfig("none", "none", "adaptive", "adaptive", "flat_hp"),
 }
 
@@ -166,6 +169,27 @@ DEFAULT_CHAMPION_STATS: dict[str, ChampionBaseStats] = {
         max_resource=200.0,
         resource_regen_per_sec=18.0,
     ),
+    "KSante": ChampionBaseStats(
+        champion_id=897,
+        key="KSante",
+        hp=625.0,
+        hp_per_level=120.0,
+        hp_regen_5=9.5,
+        hp_regen_per_level=1.0,
+        ad=64.0,
+        ad_per_level=3.5,
+        attack_speed=0.688,
+        attack_speed_per_level=2.5,
+        armor=36.0,
+        armor_per_level=5.2,
+        mr=30.0,
+        mr_per_level=2.1,
+        move_speed=330.0,
+        attack_range=150.0,
+        resource_type="Mana",
+        max_resource=320.0,
+        resource_regen_per_sec=1.6,
+    ),
 }
 
 CHAMPION_KITS: dict[str, ChampionKit] = {
@@ -192,6 +216,18 @@ CHAMPION_KITS: dict[str, ChampionKit] = {
         r_cd=(130.0, 115.0, 100.0),
         r_cost=0.0,
         default_skill_order=("Q", "W", "E", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
+    ),
+    "KSante": ChampionKit(
+        key="KSante",
+        q_cd=(3.5, 3.5, 3.5, 3.5, 3.5),
+        q_cost=20.0,
+        w_cd=(14.0, 13.0, 12.0, 11.0, 10.0),
+        w_cost=45.0,
+        e_cd=(10.0, 9.5, 9.0, 8.5, 8.0),
+        e_cost=45.0,
+        r_cd=(120.0, 100.0, 80.0),
+        r_cost=100.0,
+        default_skill_order=("Q", "E", "W", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
     ),
 }
 
@@ -264,6 +300,36 @@ ITEMS: dict[int, ItemSpec] = {
         ability_haste=20.0,
         replaces=(3044, 3133, 1036, 1028),
     ),
+    1031: ItemSpec(1031, "Chain Vest", cost=800, armor=40.0, replaces=(1029,)),
+    3067: ItemSpec(3067, "Kindlegem", cost=800, hp=200.0, ability_haste=10.0, replaces=(1028,)),
+    6662: ItemSpec(
+        6662,
+        "Iceborn Gauntlet",
+        cost=2900,
+        hp=300.0,
+        armor=50.0,
+        ability_haste=15.0,
+        replaces=(1031, 3067, 1028, 1029),
+    ),
+    3075: ItemSpec(
+        3075,
+        "Thornmail",
+        cost=2450,
+        hp=150.0,
+        armor=75.0,
+        thorns_damage=18.0,
+        grievous_wounds=True,
+        replaces=(3076, 1031, 1028, 1029),
+    ),
+    6665: ItemSpec(
+        6665,
+        "Jak'Sho, The Protean",
+        cost=3200,
+        hp=350.0,
+        armor=45.0,
+        mr=45.0,
+        replaces=(1031, 1028, 1029),
+    ),
 }
 
 GAREN_BUILD_PATHS: dict[str, tuple[int, ...]] = {
@@ -277,6 +343,17 @@ AMBESSA_BUILD_PATHS: dict[str, tuple[int, ...]] = {
     "aggressive": (1036, 3133, 6692, 1001, 3044, 3071),
 }
 
+KSANTE_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (1001, 1029, 3047, 3067, 1031, 6662, 3075, 6665),
+    "aggressive": (1029, 3067, 6662, 1001, 3047, 3075),
+}
+
+CHAMPION_BUILD_PATHS: dict[str, dict[str, tuple[int, ...]]] = {
+    "Garen": GAREN_BUILD_PATHS,
+    "Ambessa": AMBESSA_BUILD_PATHS,
+    "KSante": KSANTE_BUILD_PATHS,
+}
+
 
 def parse_ddragon_champion_stats(
     champ_key: str,
@@ -286,7 +363,15 @@ def parse_ddragon_champion_stats(
     fallback = DEFAULT_CHAMPION_STATS.get(champ_key)
     stats = payload["stats"]
     partype = str(payload.get("partype", "None"))
-    base_energy = float(stats.get("mp", 0.0)) if partype == "Energy" else 0.0
+    if partype == "Energy":
+        base_resource = float(stats.get("mp", 200.0))
+        res_regen = 18.0
+    elif partype == "Mana":
+        base_resource = float(stats.get("mp", 0.0))
+        res_regen = float(stats.get("mpregen", 7.0)) / 5.0
+    else:
+        base_resource = 0.0
+        res_regen = 0.0
     raw_ad_per_lvl = float(stats.get("attackdamageperlevel") or 0.0)
     ad_per_lvl = (
         raw_ad_per_lvl
@@ -311,8 +396,8 @@ def parse_ddragon_champion_stats(
         move_speed=float(stats["movespeed"]),
         attack_range=float(stats["attackrange"]),
         resource_type=partype,
-        max_resource=base_energy,
-        resource_regen_per_sec=18.0 if partype == "Energy" else 0.0,
+        max_resource=base_resource,
+        resource_regen_per_sec=res_regen,
     )
 
 

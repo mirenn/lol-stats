@@ -716,3 +716,135 @@ def test_subpassives_minion_block_and_garen_e_ghosting() -> None:
     gb.e_spin_rem = 2.0  # Judgment active -> Ghosting!
     ghost_pos, ghost_lat = eng_blk._resolve_minion_block(gb, 0.49, 0.0, 0.508, 0.0)
     assert ghost_pos == 0.508 and ghost_lat == 0.0
+
+
+def test_ksante_stats_kit_q3_w_e_r_all_out() -> None:
+    assert DEFAULT_CHAMPION_STATS["KSante"].champion_id == 897
+    assert DEFAULT_CHAMPION_STATS["KSante"].resource_type == "Mana"
+    parsed_ks = parse_ddragon_champion_stats(
+        "KSante",
+        {
+            "key": "897",
+            "partype": "Mana",
+            "stats": {
+                "hp": 625,
+                "hpperlevel": 120,
+                "mp": 320,
+                "mpregen": 7,
+                "movespeed": 330,
+                "armor": 36,
+                "armorperlevel": 5.2,
+                "spellblock": 30,
+                "spellblockperlevel": 2.1,
+                "attackrange": 150,
+                "hpregen": 9.5,
+                "hpregenperlevel": 1.0,
+                "attackdamage": 64,
+                "attackdamageperlevel": 0,
+                "attackspeedperlevel": 2.5,
+                "attackspeed": 0.688,
+            },
+        },
+    )
+    assert parsed_ks.ad_per_level == DEFAULT_CHAMPION_STATS["KSante"].ad_per_level
+    assert parsed_ks.max_resource == 320.0
+
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="KSante",
+        blue_runes=RUNE_PRESETS["garen_phase_rush"],
+        red_runes=RUNE_PRESETS["ksante_grasp"],
+        red_starting_item=1054,
+        seed=123,
+    )
+    garen, ks = eng.champs[0], eng.champs[1]
+    eng._grant_xp(ks, 2500)
+    eng._grant_xp(garen, 2500)
+    assert ks.level >= 6 and ks.r_rank >= 1
+    assert ks.max_resource > 320.0  # mana grows on level up
+
+    # Q 3-stack cadence -> Q3 applies suppress/knockup & Dauntless Instinct mark
+    garen.pos = 0.50
+    ks.pos = 0.515
+    ks.resource = ks.max_resource
+    eng._cast_q(ks, garen)
+    assert ks.ksante_q_stacks == 1 and ks.ksante_mark_rem > 0.0
+    ks.q_cd = 0.0
+    eng._cast_q(ks, garen)
+    assert ks.ksante_q_stacks == 2
+    ks.q_cd = 0.0
+    eng._cast_q(ks, garen)  # Q3!
+    assert ks.ksante_q_stacks == 0
+    assert garen.suppress_rem > 0.0
+
+    # W (Path Maker) gives 45% DR & E (Footwork) gives shield
+    eng._cast_w(ks)
+    assert ks.w_dr_rem > 0.0
+    raw_in = 200.0
+    hp_before = garen.hp
+    ks.hp = ks.max_hp
+    dealt_during_w = eng._deal_damage_to_champ(0, ks, raw_in, damage_type="true")
+    assert math.isclose(dealt_during_w, raw_in * 0.55, rel_tol=1e-5)
+    ks.hp = ks.max_hp
+    eng._cast_e(ks, garen)
+    assert ks.shield >= 50.0
+    assert garen.hp <= hp_before
+
+    # R (All Out) converts bonus resists -> AD, cuts max_hp to 65%, and boosts AS
+    ks.items.append(6662)  # Iceborn Gauntlet (+50 armor)
+    ks.max_hp = ks.computed_max_hp()
+    ks.hp = ks.max_hp
+    hp_tank = ks.max_hp
+    ad_before = ks.total_ad()
+    as_before = ks.attack_speed()
+    ks.resource = ks.max_resource
+    eng._cast_r(ks, garen)
+    assert ks.ksante_all_out_rem > 0.0
+    assert ks.total_ad() > ad_before
+    assert ks.attack_speed() > as_before * 1.25
+    assert math.isclose(ks.max_hp, hp_tank * 0.65, rel_tol=1e-4)
+
+
+def test_garen_vs_ksante_env_replay_and_playbook(tmp_path: Path) -> None:
+    env = TopLaneMatchupEnv(
+        blue_champ="Garen",
+        red_champ="KSante",
+        blue_runes=RUNE_PRESETS["garen_phase_rush"],
+        red_runes=RUNE_PRESETS["ksante_grasp"],
+        seed=55,
+    )
+    assert env.engine.champs[1].starting_item == 1054  # K'Sante defaults to Doran's Shield
+
+    def make_engine(s: int) -> TopLaneSimEngine:
+        return TopLaneMatchupEnv(
+            blue_champ="Garen",
+            red_champ="KSante",
+            blue_runes=RUNE_PRESETS["garen_phase_rush"],
+            red_runes=RUNE_PRESETS["ksante_grasp"],
+            seed=s,
+        ).engine
+
+    pb = ScriptedPolicy("Garen", profile="standard", seed=1)
+    pr = ScriptedPolicy("KSante", profile="standard", seed=2)
+    rec_replay = record_episode_replay(make_engine(55), pb, pr, seed=55)
+    html_3d = tmp_path / "garen_vs_ksante_3d.html"
+    render_replay_3d_html(rec_replay, html_3d)
+    html_txt = html_3d.read_text(encoding="utf-8")
+    assert "KSante" in html_txt
+    assert "makeTonfa" in html_txt
+
+    pb_path = tmp_path / "ksante_playbook.md"
+    report = generate_matchup_playbook(
+        make_engine,
+        pb,
+        pr,
+        n_episodes=2,
+        base_seed=400,
+        blue_label="Scripted Garen",
+        red_label="Scripted KSante",
+        output_path=pb_path,
+    )
+    assert pb_path.is_file()
+    assert "パスメーカー" in report
+    assert "オールアウト" in report
+
