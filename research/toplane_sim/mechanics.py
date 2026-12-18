@@ -662,6 +662,15 @@ class TopLaneSimEngine:
                 self._apply_skill_point(c, c.skill_order[c.level - 1])
             elif c.level in (6, 11) and c.r_rank < 2:
                 self._apply_skill_point(c, "R")
+            opp = self.champs[1 - c.side] if len(self.champs) > 1 else None
+            self._log_replay_event({
+                "type": "level_up",
+                "side": c.side,
+                "level": c.level,
+                "first": bool(opp is not None and c.level > opp.level),
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+            })
 
     def _award_minion_death(self, minion: MinionEntity, killer_side: int | None) -> None:
         enemy_side = 1 - minion.side
@@ -1354,6 +1363,7 @@ class TopLaneSimEngine:
         })
 
     def _cast_e_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
+        aa_reset = c.aa_cd > 0.05
         c.aa_cd = 0.0
         from_pos, from_lat = c.pos, c.lat
         defensive = (c.hp / max(1.0, c.max_hp)) < 0.35 or opp.e_spin_rem > 0.0
@@ -1391,6 +1401,7 @@ class TopLaneSimEngine:
             "skill": "E",
             "pos": round(c.pos, 4),
             "lat": round(c.lat, 3),
+            "aa_reset": aa_reset,
         })
 
     def _cast_r_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
@@ -1446,6 +1457,7 @@ class TopLaneSimEngine:
                 "tx": round(opp.pos, 4),
                 "tlat": round(opp.lat, 3),
                 "hit": hit,
+                "aa_reset": bool(hit and c.aa_cd > 0.05),
             })
             return
 
@@ -1769,6 +1781,8 @@ class TopLaneSimEngine:
                     "tx": round(tx, 4),
                     "tlat": round(tlat, 3),
                     "empowered": emp,
+                    "target": "champ",
+                    "dmg": round(dealt, 1),
                 })
                 return
 
@@ -1794,6 +1808,8 @@ class TopLaneSimEngine:
                     "tx": round(target_minion.pos, 4),
                     "tlat": round(target_minion.lat, 3),
                     "empowered": emp,
+                    "target": "minion",
+                    "dmg": round(dmg, 1),
                 })
                 if target_minion.hp <= 0.0:
                     self._award_minion_death(target_minion, killer_side=c.side)
@@ -1985,6 +2001,7 @@ class TopLaneSimEngine:
                             "tx": round(enemy_turret.pos, 4),
                             "tlat": round(enemy_turret.lat, 3),
                             "empowered": False,
+                            "target": "turret",
                         })
                 else:
                     _move_toward_2d(lane_wait_pos if nearest_ally_minion is None else _clamp_lane_safe(safe_anchor if nearest_ally_minion is None else max_safe_under_turret), 0.0)
@@ -2561,6 +2578,7 @@ class TopLaneSimEngine:
                         "res": round(c.resource, 1),
                         "max_res": round(c.max_resource, 1),
                         "lvl": c.level,
+                        "xp": c.xp,
                         "cs": c.cs,
                         "gold": int(round(c.total_gold)),
                         "cur_gold": int(round(c.current_gold)),
@@ -2573,6 +2591,7 @@ class TopLaneSimEngine:
                         "e_spin": round(c.e_spin_rem, 1),
                         "w_shield": round(c.w_shield_rem, 1),
                         "silence": round(c.silence_rem, 1),
+                        "aa_cd": round(c.aa_cd, 2),
                         "q_cd": round(c.q_cd, 1),
                         "w_cd": round(c.w_cd, 1),
                         "e_cd": round(c.e_cd, 1),

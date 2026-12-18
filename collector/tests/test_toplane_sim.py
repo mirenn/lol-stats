@@ -1057,4 +1057,69 @@ def test_replay_runes_minion_attacks_and_target_inspect(tmp_path: Path) -> None:
         assert marker in txt
 
 
+def test_replay_aa_motion_cooldown_and_xp_level_up(tmp_path: Path) -> None:
+    # 1. Verify AA reset flag on Aatrox E and Garen AA->Q cancel
+    eng_rst = TopLaneSimEngine(blue_champ="Garen", red_champ="Aatrox", record_replay=True, seed=41)
+    garen, aatrox = eng_rst.champs[0], eng_rst.champs[1]
+    garen.pos, aatrox.pos = 0.50, 0.515
+    garen.aa_cd = 0.9
+    eng_rst._cast_q(garen, aatrox)
+    q_evs = [ev for ev in eng_rst._pending_events if ev.get("type") == "cast" and ev.get("skill") == "Q"]
+    assert q_evs and q_evs[-1].get("aa_reset") is True
+
+    aatrox.silence_rem = 0.0
+    aatrox.e_rank = 1
+    aatrox.aa_cd = 0.8
+    eng_rst._cast_e(aatrox, garen)
+    e_evs = [ev for ev in eng_rst._pending_events if ev.get("type") == "cast" and ev.get("skill") == "E"]
+    assert e_evs and e_evs[-1].get("aa_reset") is True
+    assert aatrox.aa_cd == 0.0
+
+    # 2. Verify full recorded replay contains xp, aa_cd, aa target, xp_thresholds, and level_up (Lv2 & Lv6)
+    eng = TopLaneSimEngine(seed=77)
+    rec = record_episode_replay(
+        eng,
+        ScriptedPolicy("Garen", profile="standard", seed=1),
+        ScriptedPolicy("Ambessa", profile="standard", seed=2),
+        seed=77,
+    )
+    assert "xp_thresholds" in rec["meta"]
+    assert rec["meta"]["xp_thresholds"][1] == 280
+    assert rec["meta"]["xp_thresholds"][5] == 2400
+
+    f0 = rec["frames"][0]
+    for c in f0["champs"]:
+        assert "xp" in c and "aa_cd" in c
+
+    aa_events = [ev for fr in rec["frames"] for ev in fr["events"] if ev.get("type") == "aa"]
+    assert aa_events
+    assert any(ev.get("target") == "minion" for ev in aa_events)
+    assert any(fr["champs"][0]["aa_cd"] > 0.0 for fr in rec["frames"])
+
+    lv_events = [ev for fr in rec["frames"] for ev in fr["events"] if ev.get("type") == "level_up"]
+    assert any(ev.get("level") == 2 and ev.get("first") is True for ev in lv_events)
+    assert any(ev.get("level") == 6 for ev in lv_events)
+
+    out_3d = tmp_path / "aa_xp_replay_3d.html"
+    render_replay_3d_html(rec, out_3d)
+    txt_3d = out_3d.read_text(encoding="utf-8")
+    for marker in (
+        "spawnAaSlashVfx",
+        "spawnLevelUpVfx",
+        "oh-xp-box",
+        "oh-aa",
+        "sb-xp-diff",
+        "AA RESET!",
+        "LV 2 先行!",
+        "LV 6 先行! (R解禁)",
+    ):
+        assert marker in txt_3d
+
+    out_2d = tmp_path / "aa_xp_replay_2d.html"
+    render_replay_html(rec, out_2d)
+    txt_2d = out_2d.read_text(encoding="utf-8")
+    assert "sb-xp-diff" in txt_2d and "xpProgress" in txt_2d
+
+
+
 

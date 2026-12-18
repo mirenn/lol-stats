@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .champions import ITEMS
-from .mechanics import ACTION_NAMES, TopLaneSimEngine
+from .mechanics import ACTION_NAMES, XP_THRESHOLDS, TopLaneSimEngine
 
 
 def record_episode_replay(
@@ -53,6 +53,7 @@ def record_episode_replay(
                 }
                 for c in engine.champs
             ],
+            "xp_thresholds": list(XP_THRESHOLDS),
         },
         "action_names": list(ACTION_NAMES),
         "items": {str(iid): spec.name for iid, spec in ITEMS.items()},
@@ -125,7 +126,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
     .card h3 { margin: 0 0 8px 0; font-size: 14px; display: flex; justify-content: space-between; }
     .bar-bg { background: #1f2937; height: 8px; border-radius: 4px; overflow: hidden; margin: 4px 0 8px 0; }
     .bar-fill { height: 100%; transition: width 0.06s linear; }
-    .cds { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 8px 0; }
+    .cds { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 8px 0; }
     .cd-box {
       background: #0f172a; border: 1px solid #1e293b; border-radius: 6px; padding: 5px;
       text-align: center; font-variant-numeric: tabular-nums;
@@ -151,6 +152,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
       <span class="clock" id="sb-clock">01:00</span>
       <span class="pill-red" id="sb-red">Red 0/0 | 0 CS</span>
       <span class="pill-gold" id="sb-diff">Gold Diff: +0</span>
+      <span class="pill-xp" id="sb-xp-diff" style="color:#c084fc;font-weight:700;">XP Diff: +0</span>
     </div>
   </div>
 
@@ -188,6 +190,18 @@ const REPLAY = __REPLAY_JSON__;
 const frames = REPLAY.frames;
 const actionNames = REPLAY.action_names;
 const itemNames = REPLAY.items;
+const XP_THRESHOLDS = (REPLAY.meta && REPLAY.meta.xp_thresholds) || [0, 280, 660, 1140, 1720, 2400, 3180, 4060, 5040, 6120, 7300];
+function xpProgress(c) {
+  const lvl = Math.max(1, c.lvl || 1);
+  const xp = c.xp !== undefined ? c.xp : (XP_THRESHOLDS[lvl - 1] || 0);
+  if (lvl >= XP_THRESHOLDS.length) return { cur: xp, need: 0, rem: 0, pct: 100, maxLvl: true };
+  const prev = XP_THRESHOLDS[lvl - 1] || 0;
+  const next = XP_THRESHOLDS[lvl] || prev + 1;
+  const span = Math.max(1, next - prev);
+  const cur = Math.max(0, xp - prev);
+  const rem = Math.max(0, next - xp);
+  return { cur, need: span, rem, pct: Math.min(100, (cur / span) * 100), maxLvl: false };
+}
 
 const canvas = document.getElementById("laneCanvas");
 const ctx = canvas.getContext("2d");
@@ -216,15 +230,16 @@ const markersEl = document.getElementById("markers");
 const evListEl = document.getElementById("events-list");
 frames.forEach((f, idx) => {
   (f.events || []).forEach(ev => {
-    if (ev.type === "kill" || ev.type === "plate" || ev.type === "recall_done" || (ev.type === "cast" && ev.skill === "R")) {
+    const isKeyLv = ev.type === "level_up" && (ev.level === 2 || ev.level === 3 || ev.level === 6 || ev.level === 11);
+    if (ev.type === "kill" || ev.type === "plate" || ev.type === "recall_done" || isKeyLv || (ev.type === "cast" && ev.skill === "R")) {
       keyEvents.push({ idx, t: f.t, ev });
       const pct = frames.length > 1 ? (idx / (frames.length - 1)) * 100 : 0;
       if (ev.type !== "cast") {
         const dot = document.createElement("div");
         dot.className = "marker";
         dot.style.left = pct + "%";
-        dot.style.background = ev.type === "kill" ? (ev.side === 0 ? "#3b82f6" : "#ef4444") : (ev.type === "plate" ? "#f59e0b" : "#10b981");
-        dot.title = fmtTime(f.t) + " " + ev.type;
+        dot.style.background = ev.type === "kill" ? (ev.side === 0 ? "#3b82f6" : "#ef4444") : (ev.type === "plate" ? "#f59e0b" : (ev.type === "level_up" ? "#c084fc" : "#10b981"));
+        dot.title = fmtTime(f.t) + " " + (ev.type === "level_up" ? ("Lv" + ev.level + (ev.first ? " 先行" : "")) : ev.type);
         dot.onclick = () => { frameFloat = idx; seek.value = idx; };
         markersEl.appendChild(dot);
       }
@@ -251,6 +266,10 @@ keyEvents.forEach(item => {
     const bought = (ev.items || []).map(id => itemNames[String(id)] || id).join(", ");
     desc = who + " Recall Shop: " + (bought || "Heal");
     col = "#34d399";
+  } else if (ev.type === "level_up") {
+    const who = ev.side === 0 ? REPLAY.meta.blue_champ : REPLAY.meta.red_champ;
+    desc = who + " Lv" + ev.level + (ev.first ? " 先行!" : "");
+    col = ev.first ? "#facc15" : "#c084fc";
   } else if (ev.type === "cast") {
     const who = ev.side === 0 ? REPLAY.meta.blue_champ : REPLAY.meta.red_champ;
     desc = who + " cast R";
@@ -267,6 +286,8 @@ function renderChampCard(elId, c, actionIdx, color) {
   const el = document.getElementById(elId);
   const hpPct = Math.max(0, Math.min(100, (c.hp / Math.max(1, c.max_hp)) * 100));
   const resPct = c.max_res > 0 ? Math.max(0, Math.min(100, (c.res / c.max_res) * 100)) : 0;
+  const xpInfo = xpProgress(c);
+  const aaCd = c.aa_cd || 0;
   const actName = actionNames[actionIdx] || "HOLD";
   const itemTags = (c.items || []).map(id => `<span class="item-tag">${itemNames[String(id)] || id}</span>`).join("");
   el.innerHTML = `
@@ -277,8 +298,11 @@ function renderChampCard(elId, c, actionIdx, color) {
     <div>HP: ${Math.round(c.hp)} / ${Math.round(c.max_hp)} ${c.shield > 0 ? `(+${Math.round(c.shield)} shield)` : ""} ${c.dead ? `<b style="color:#f87171">[DEAD ${c.respawn}s]</b>` : ""}</div>
     <div class="bar-bg"><div class="bar-fill" style="width:${hpPct}%;background:${color}"></div></div>
     ${c.max_res > 0 ? `<div>Energy: ${Math.round(c.res)} / ${Math.round(c.max_res)}</div><div class="bar-bg"><div class="bar-fill" style="width:${resPct}%;background:#eab308"></div></div>` : ""}
+    <div style="color:#d8b4fe;font-size:11.5px">XP: ${xpInfo.maxLvl ? "MAX" : `${xpInfo.cur} / ${xpInfo.need} (Lv${c.lvl + 1}まで ${xpInfo.rem})`}</div>
+    <div class="bar-bg" style="height:6px"><div class="bar-fill" style="width:${xpInfo.pct}%;background:#a855f7"></div></div>
     <div style="color:#9ca3af">Gold: ${c.gold}g (Bag: ${c.cur_gold}g) | CS: ${c.cs} | K/D: ${c.kills}/${c.deaths}</div>
     <div class="cds">
+      <div class="cd-box ${aaCd <= 0.05 ? "cd-ready" : ""}">AA<br>${aaCd <= 0.05 ? "RDY" : aaCd.toFixed(1)}</div>
       <div class="cd-box ${c.q_cd <= 0 ? "cd-ready" : ""}">Q<br>${c.q_cd <= 0 ? "RDY" : c.q_cd.toFixed(1)}</div>
       <div class="cd-box ${c.w_cd <= 0 ? "cd-ready" : ""}">W<br>${c.w_cd <= 0 ? "RDY" : c.w_cd.toFixed(1)}</div>
       <div class="cd-box ${c.e_cd <= 0 ? "cd-ready" : ""}">E<br>${c.e_cd <= 0 ? "RDY" : c.e_cd.toFixed(1)}</div>
@@ -462,12 +486,28 @@ function drawFrame(idxFloat) {
     if (ev.type === "dash") {
       ctx.strokeStyle = "#f97316"; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.moveTo(posToX(ev.from), laneY + 8); ctx.lineTo(posToX(ev.to), laneY + 8); ctx.stroke();
-    } else if (ev.type === "cast") {
+    } else if (ev.type === "level_up") {
+    const who = ev.side === 0 ? REPLAY.meta.blue_champ : REPLAY.meta.red_champ;
+    desc = who + " Lv" + ev.level + (ev.first ? " 先行!" : "");
+    col = ev.first ? "#facc15" : "#c084fc";
+  } else if (ev.type === "cast") {
       const px = posToX(ev.pos);
       ctx.fillStyle = ev.skill === "R" ? "rgba(250, 204, 21, 0.45)" : "rgba(248, 250, 252, 0.35)";
       ctx.beginPath(); ctx.arc(px, laneY, ev.skill === "R" ? 42 : 26, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = "#fef08a"; ctx.font = "bold 13px sans-serif";
       ctx.fillText(ev.skill + "!", px, laneY - 52);
+    } else if (ev.type === "aa") {
+      ctx.strokeStyle = ev.target === "champ" ? "#fde047" : (ev.side === 0 ? "#93c5fd" : "#fca5a5");
+      ctx.lineWidth = ev.empowered ? 3.5 : 2.2;
+      ctx.beginPath();
+      ctx.moveTo(posToX(ev.pos), laneY - 2);
+      ctx.lineTo(posToX(ev.tx ?? ev.pos), laneY + (ev.target === "minion" ? 16 : -2));
+      ctx.stroke();
+    } else if (ev.type === "level_up") {
+      const px = posToX(ev.pos);
+      ctx.fillStyle = ev.first ? "#fde047" : "#d8b4fe";
+      ctx.font = "bold 12px sans-serif";
+      ctx.fillText(`Lv${ev.level}${ev.first ? " 先行!" : "!"}`, px, laneY - 62);
     } else if (ev.type === "kill") {
       const px = posToX(ev.pos);
       ctx.fillStyle = "#facc15"; ctx.font = "bold 16px sans-serif";
@@ -482,6 +522,8 @@ function drawFrame(idxFloat) {
   document.getElementById("sb-red").textContent = `${r.key} ${r.kills}/${r.deaths} | ${r.cs} CS | ${r.gold}g`;
   const gd = b.gold - r.gold;
   document.getElementById("sb-diff").textContent = `Gold Diff: ${gd >= 0 ? "+" : ""}${gd}g`;
+  const xd = (b.xp || 0) - (r.xp || 0);
+  document.getElementById("sb-xp-diff").textContent = `XP Diff: ${xd >= 0 ? "+" : ""}${xd}`;
   renderChampCard("card-blue", b, f0.actions[0], "#60a5fa");
   renderChampCard("card-red", r, f0.actions[1], "#f87171");
 }

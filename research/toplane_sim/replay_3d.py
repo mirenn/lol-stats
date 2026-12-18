@@ -79,16 +79,30 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       transform: translateX(-50%);
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 10px;
       background: linear-gradient(180deg, rgba(15, 23, 42, 0.96) 0%, rgba(9, 14, 24, 0.92) 100%);
       border: 1px solid #3d4f6e;
       box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(200, 155, 60, 0.25);
       border-radius: 10px;
-      padding: 7px 18px;
-      z-index: 20;
+      padding: 6px 14px;
+      z-index: 25;
       pointer-events: auto;
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
+      max-width: calc(100vw - 590px);
+    }
+    @media (max-width: 1360px) {
+      .scoreboard-bar {
+        gap: 6px;
+        padding: 5px 10px;
+        max-width: none;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+      .sb-team { font-size: 11.5px; gap: 6px; }
+      .sb-team img { width: 22px; height: 22px; }
+      .sb-clock { font-size: 14px; padding: 2px 8px; min-width: 58px; }
+      .sb-diff { font-size: 10.5px; padding: 2px 7px; }
     }
     .sb-team {
       display: flex;
@@ -126,6 +140,13 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       border: 1px solid rgba(245, 158, 11, 0.45);
       color: #fcd34d;
     }
+    .sb-xp {
+      background: rgba(168, 85, 247, 0.16);
+      border-color: rgba(192, 132, 252, 0.5);
+      color: #e9d5ff;
+    }
+    .sb-xp.lead-blue { border-color: rgba(96, 165, 250, 0.65); color: #ddd6fe; }
+    .sb-xp.lead-red { border-color: rgba(248, 113, 113, 0.65); color: #f5d0fe; }
 
     /* Top-left Camera & Minimap */
     .left-rail {
@@ -354,6 +375,12 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       align-items: center;
       justify-content: center;
     }
+    .lvl-badge.lvl-lead {
+      background: #78350f;
+      border-color: #fde047;
+      color: #fef08a;
+      box-shadow: 0 0 8px rgba(250, 204, 21, 0.8);
+    }
     .hud-center { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
     .hud-top-row {
       display: flex;
@@ -397,6 +424,36 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       color: #fff;
       text-shadow: 0 1px 2px #000;
     }
+    .xp-track {
+      position: relative;
+      height: 11px;
+      background: #141226;
+      border: 1px solid #3b2d59;
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .xp-track.near-lvl {
+      border-color: #fbbf24;
+      box-shadow: 0 0 6px rgba(250, 204, 21, 0.55);
+    }
+    .xp-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #6b21a8 0%, #a855f7 100%);
+      transition: width 0.08s linear;
+    }
+    .xp-track.near-lvl .xp-fill {
+      background: linear-gradient(90deg, #7e22ce 0%, #d97706 100%);
+    }
+    .xp-text {
+      position: absolute;
+      inset: 0;
+      font-size: 8.5px;
+      font-weight: 800;
+      line-height: 9.5px;
+      text-align: center;
+      color: #ffffff;
+      text-shadow: 0 1px 2px #000, 0 0 3px #000;
+    }
     .skill-item-row {
       display: flex;
       align-items: center;
@@ -435,6 +492,21 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       font-weight: 800;
       color: #f8fafc;
       text-shadow: 0 1px 2px #000;
+    }
+    .skill-slot.aa-slot {
+      border-color: #34d399;
+      background: radial-gradient(circle at 50% 45%, #1e293b 0%, #090d16 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .skill-slot.aa-slot.on-cd {
+      border-color: #334155;
+    }
+    .skill-slot.aa-slot svg {
+      width: 17px;
+      height: 17px;
+      display: block;
     }
     .hud-runes { display: flex; gap: 3px; align-items: center; }
     .hud-rune-slot {
@@ -480,7 +552,7 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
     .overhead-bar {
       position: absolute;
       transform: translate(-50%, -100%);
-      width: 152px;
+      width: 162px;
       pointer-events: none;
       will-change: left, top;
     }
@@ -547,10 +619,28 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       background: #090d16;
       border: 1px solid #1e293b;
       border-top: none;
-      border-radius: 0 0 3px 3px;
       overflow: hidden;
     }
     .oh-res-fill { height: 100%; }
+    .oh-xp-box {
+      height: 3.5px;
+      background: #120c1f;
+      border: 1px solid #2e1f47;
+      border-top: none;
+      border-radius: 0 0 3px 3px;
+      overflow: hidden;
+    }
+    .oh-xp-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #9333ea 0%, #d8b4fe 100%);
+    }
+    .oh-xp-box.near-lvl {
+      border-color: #fde047;
+      box-shadow: 0 0 5px rgba(250, 204, 21, 0.85);
+    }
+    .oh-xp-box.near-lvl .oh-xp-fill {
+      background: linear-gradient(90deg, #c084fc 0%, #fde047 100%);
+    }
     .oh-skills {
       display: flex;
       justify-content: center;
@@ -567,6 +657,20 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       background: #0f172a;
       box-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
       transition: border-color 0.1s;
+    }
+    .oh-sk.oh-aa {
+      border-color: #34d399;
+      background: radial-gradient(circle at 50% 45%, #1e293b 0%, #090d16 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .oh-sk.oh-aa svg { width: 13px; height: 13px; display: block; }
+    .oh-sk.oh-aa.on-cd { border-color: #334155; }
+    .oh-sk.oh-aa.on-cd svg { opacity: 0.45; }
+    .oh-sk.oh-aa.aa-firing {
+      border-color: #fde047;
+      box-shadow: 0 0 7px rgba(250, 204, 21, 0.95);
     }
     .oh-sk img { width: 100%; height: 100%; display: block; }
     .oh-sk.on-cd { border-color: #334155; }
@@ -634,6 +738,17 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       padding: 0 4px;
       border-radius: 3px;
       line-height: 13px;
+    }
+    .oh-lvl-pill {
+      background: rgba(126, 34, 206, 0.9);
+      border: 1px solid #fde047;
+      color: #fef08a;
+      font-size: 8.5px;
+      font-weight: 900;
+      padding: 0 4px;
+      border-radius: 3px;
+      line-height: 13px;
+      box-shadow: 0 0 5px rgba(250, 204, 21, 0.65);
     }
     .oh-rune-div {
       width: 1px;
@@ -810,6 +925,25 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       overflow: hidden;
     }
     .tp-res-fill { height: 100%; }
+    .tp-xp-bg {
+      position: relative;
+      height: 11px;
+      background: #141226;
+      border: 1px solid #3b2d59;
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .tp-xp-fill { height: 100%; background: linear-gradient(90deg, #6b21a8 0%, #a855f7 100%); }
+    .tp-xp-txt {
+      position: absolute;
+      inset: 0;
+      font-size: 8.5px;
+      font-weight: 800;
+      line-height: 9.5px;
+      text-align: center;
+      color: #ffffff;
+      text-shadow: 0 1px 2px #000, 0 0 3px #000;
+    }
     .tp-stats {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -907,6 +1041,7 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       <img id="sb-red-img" alt="Red" />
     </div>
     <div class="sb-diff" id="sb-diff">Diff +0g</div>
+    <div class="sb-diff sb-xp" id="sb-xp-diff">XP +0</div>
   </div>
 
   <!-- Top-right Models & Key Events -->
@@ -988,6 +1123,21 @@ const AUTO_ASSETS_BASE = "__AUTO_ASSETS_BASE__";
 const frames = REPLAY.frames || [];
 const actionNames = REPLAY.action_names || [];
 const itemNames = REPLAY.items || {};
+const XP_THRESHOLDS = (REPLAY.meta && REPLAY.meta.xp_thresholds) || [0, 280, 660, 1140, 1720, 2400, 3180, 4060, 5040, 6120, 7300];
+const AA_SWORD_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="#f8fafc" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 17.5L3 6V3h3l11.5 11.5"/><path d="M13 19l6-6"/><path d="M16 16l4 4"/><path d="M19 21l2-2"/></svg>`;
+function getXpInfo(c) {
+  const lvl = Math.max(1, c.lvl || 1);
+  const xp = c.xp !== undefined ? c.xp : (XP_THRESHOLDS[lvl - 1] || 0);
+  if (lvl >= XP_THRESHOLDS.length) {
+    return { lvl, xp, cur: 0, need: 0, rem: 0, pct: 100, maxLvl: true };
+  }
+  const prev = XP_THRESHOLDS[lvl - 1] || 0;
+  const next = XP_THRESHOLDS[lvl] || prev + 1;
+  const span = Math.max(1, next - prev);
+  const cur = Math.max(0, xp - prev);
+  const rem = Math.max(0, next - xp);
+  return { lvl, xp, cur, need: span, rem, pct: Math.min(100, (cur / span) * 100), maxLvl: false };
+}
 const frameDt = frames.length > 1 ? Math.max(0.1, frames[1].t - frames[0].t) : 0.5;
 const framesPerSec = 1.0 / frameDt;
 
@@ -1617,6 +1767,11 @@ function buildStylizedChampion(champKey, side) {
     yaw: 0.0,
     yOff: 0.0,
     aaTimer: 0.0,
+    aaDuration: 0.42,
+    aaYaw: null,
+    aaHand: 0,
+    aaEmpowered: false,
+    aaTargetKind: "champ",
     skillTimer: 0.0,
     lastSkill: "",
     worldX: startPos.x,
@@ -1999,6 +2154,115 @@ function spawnMinionShot(x0, z0, x1, z1, side, kind, toChamp) {
   });
 }
 
+function spawnAaSlashVfx(x0, z0, x1, z1, side, targetKind, empowered) {
+  const dx = x1 - x0;
+  const dz = z1 - z0;
+  const dist = Math.hypot(dx, dz);
+  const yaw = dist > 1e-4 ? Math.atan2(-dz, dx) : (side === 0 ? 0 : Math.PI);
+  const isChamp = targetKind === "champ";
+  const slashCol = empowered
+    ? 0xf97316
+    : (isChamp ? (side === 0 ? 0xfde047 : 0xfb7185) : (side === 0 ? 0x93c5fd : 0xfca5a5));
+  const rad = empowered ? 3.1 : (isChamp ? 2.6 : 2.15);
+  const dur = empowered ? 0.36 : 0.30;
+
+  // 1. Dynamic tilted 3D melee cleave arc sweeping across target direction
+  const arcMat = new THREE.MeshBasicMaterial({
+    color: slashCol,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: isChamp || empowered ? 0.92 : 0.78,
+  });
+  const arc = new THREE.Mesh(new THREE.RingGeometry(rad * 0.42, rad, 22, 1, -0.95, 1.9), arcMat);
+  arc.rotation.order = "YXZ";
+  arc.rotation.x = -Math.PI / 2 + 0.26;
+  arc.rotation.z = yaw - 0.55;
+  arc.position.set(x0 + Math.cos(yaw) * 0.35, 1.15, z0 - Math.sin(yaw) * 0.35);
+  scene.add(arc);
+  vfxList.push({
+    mesh: arc,
+    age: 0,
+    maxAge: dur,
+    update: (dt, age, p) => {
+      arc.rotation.z = yaw - 0.55 + p * 1.15;
+      arc.scale.setScalar(0.72 + p * 0.42);
+      arcMat.opacity = (isChamp || empowered ? 0.92 : 0.78) * (1.0 - p);
+    },
+  });
+
+  // 2. Crisp impact slash + tracer connecting attacker weapon to exact target
+  if (dist > 0.25) {
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: empowered ? 0xfef08a : slashCol,
+      transparent: true,
+      opacity: isChamp ? 0.72 : 0.52,
+    });
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, isChamp ? 0.14 : 0.09, Math.min(dist, 5.5), 6),
+      beamMat
+    );
+    beam.position.set((x0 + x1) * 0.5, 1.0, (z0 + z1) * 0.5);
+    beam.rotation.z = Math.PI / 2;
+    beam.rotation.y = yaw;
+    scene.add(beam);
+    vfxList.push({
+      mesh: beam,
+      age: 0,
+      maxAge: 0.22,
+      update: (dt, age, p) => { beamMat.opacity = (isChamp ? 0.72 : 0.52) * (1.0 - p); },
+    });
+  }
+
+  // 3. Target impact spark burst
+  const sparkMat = new THREE.MeshBasicMaterial({
+    color: empowered ? 0xfef08a : (isChamp ? 0xffffff : slashCol),
+    transparent: true,
+    opacity: 0.9,
+  });
+  const spark = new THREE.Mesh(new THREE.OctahedronGeometry(isChamp || empowered ? 0.46 : 0.30, 0), sparkMat);
+  spark.position.set(x1, isChamp ? 1.2 : 0.72, z1);
+  scene.add(spark);
+  vfxList.push({
+    mesh: spark,
+    age: 0,
+    maxAge: 0.26,
+    update: (dt, age, p) => {
+      spark.scale.setScalar(0.5 + p * 1.65);
+      spark.rotation.y += dt * 10;
+      sparkMat.opacity = 0.9 * (1.0 - p);
+    },
+  });
+}
+
+function spawnLevelUpVfx(x, z, level, isFirst) {
+  const isMajor = level === 2 || level === 6 || level === 11;
+  const col = isFirst || isMajor ? 0xfde047 : 0xc084fc;
+  const pillarH = isMajor ? 11.5 : 8.0;
+  const pillarMat = new THREE.MeshBasicMaterial({
+    color: col,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: isMajor ? 0.58 : 0.44,
+  });
+  const pillar = new THREE.Mesh(
+    new THREE.CylinderGeometry(isMajor ? 1.05 : 0.85, isMajor ? 1.55 : 1.2, pillarH, 20, 1, true),
+    pillarMat
+  );
+  pillar.position.set(x, pillarH * 0.5, z);
+  scene.add(pillar);
+  vfxList.push({
+    mesh: pillar,
+    age: 0,
+    maxAge: isMajor ? 1.25 : 0.95,
+    update: (dt, age, p) => {
+      pillar.scale.set(1.0 + p * 0.35, 1.0 + p * 0.25, 1.0 + p * 0.35);
+      pillarMat.opacity = (isMajor ? 0.58 : 0.44) * (1.0 - p);
+    },
+  });
+  spawnRingVfx(x, z, col, isMajor ? 4.8 : 3.2, isMajor ? 0.95 : 0.65);
+  if (isMajor) spawnRingVfx(x, z, 0xfef08a, 3.0, 0.75);
+}
+
 const floatTexts = [];
 function spawnFloatText(wx, wy, wz, text, color, fontSize = 14, duration = 1.05) {
   const el = document.createElement("div");
@@ -2026,6 +2290,7 @@ const ohEls = [0, 1].map(() => {
       <div class="oh-ticks"></div>
     </div>
     <div class="oh-res-box"><div class="oh-res-fill"></div></div>
+    <div class="oh-xp-box"><div class="oh-xp-fill"></div></div>
     <div class="oh-skills"></div>
     <div class="oh-status"></div>
   `;
@@ -2040,6 +2305,8 @@ const SKILL_FLASH_SEC = 0.6;
 // (robust to resets / reductions such as Garen Q or K'Sante All Out).
 // Also collect cast timestamps per side/skill for the "just cast" flash.
 const skillCastTimes = [0, 1].map(() => SKILL_KEYS.map(() => []));
+const aaEventTimes = [[], []];
+const aaResetTimes = [[], []];
 {
   const prevCd = [0, 1].map(() => [0, 0, 0, 0]);
   const curMax = [0, 1].map(() => [0, 0, 0, 0]);
@@ -2052,22 +2319,30 @@ const skillCastTimes = [0, 1].map(() => SKILL_KEYS.map(() => []));
         prevCd[side][i] = cd;
         return curMax[side][i];
       });
+      c.aa_max = 1.0 / Math.max(0.5, c.as || 0.65);
     });
     (f.events || []).forEach((ev) => {
-      if (ev.type !== "cast" || ev.side === undefined || ev.side === null || !ev.skill) return;
-      const i = SKILL_KEYS.indexOf(String(ev.skill).charAt(0).toUpperCase());
-      if (i >= 0) skillCastTimes[ev.side][i].push(f.t);
+      if (ev.side === undefined || ev.side === null) return;
+      if (ev.type === "aa") {
+        aaEventTimes[ev.side].push(f.t);
+      } else if (ev.type === "cast" && ev.skill) {
+        const i = SKILL_KEYS.indexOf(String(ev.skill).charAt(0).toUpperCase());
+        if (i >= 0) skillCastTimes[ev.side][i].push(f.t);
+        if (ev.aa_reset) aaResetTimes[ev.side].push(f.t);
+      }
     });
   });
 }
-function lastCastAt(side, i, t) {
-  const arr = skillCastTimes[side][i];
+function lastTimeAt(arr, t) {
   let lo = 0, hi = arr.length - 1, best = -Infinity;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     if (arr[mid] <= t) { best = arr[mid]; lo = mid + 1; } else { hi = mid - 1; }
   }
   return best;
+}
+function lastCastAt(side, i, t) {
+  return lastTimeAt(skillCastTimes[side][i], t);
 }
 const RUNE_META = {
   conqueror: { name: "Conqueror", img: "https://ddragon.leagueoflegends.com/cdn/img/perk-images/Styles/Precision/Conqueror/Conqueror.png" },
@@ -2085,6 +2360,21 @@ const metaRunes = REPLAY.meta?.runes || [
 const ohSkillEls = ohEls.map((el, side) => {
   const wrap = el.querySelector(".oh-skills");
   const champKey = frames.length ? frames[0].champs[side].key : "";
+  const aaSlotEl = document.createElement("div");
+  aaSlotEl.className = "oh-sk oh-aa";
+  aaSlotEl.innerHTML = `
+    ${AA_SWORD_SVG}
+    <div class="oh-sk-sweep"></div>
+    <div class="oh-sk-num"></div>
+    <div class="oh-sk-key">AA</div>
+    <div class="oh-sk-flash"></div>`;
+  wrap.appendChild(aaSlotEl);
+  const aaSlot = {
+    slot: aaSlotEl,
+    sweep: aaSlotEl.querySelector(".oh-sk-sweep"),
+    num: aaSlotEl.querySelector(".oh-sk-num"),
+    flash: aaSlotEl.querySelector(".oh-sk-flash"),
+  };
   const slots = SKILL_KEYS.map((sk) => {
     const slot = document.createElement("div");
     slot.className = "oh-sk";
@@ -2120,7 +2410,7 @@ const ohSkillEls = ohEls.map((el, side) => {
   };
   if (ksMeta) ksEl = mkRuneSlot(ksMeta, false);
   if (secMeta) secEl = mkRuneSlot(secMeta, true);
-  return { slots, ksEl, secEl, rCfg };
+  return { aaSlot, slots, ksEl, secEl, rCfg };
 });
 function computeRuneState(rCfg, rState) {
   const rs = rState || {};
@@ -2161,6 +2451,25 @@ function computeRuneState(rCfg, rState) {
 }
 function updateOverheadSkills(side, c0, c1, alpha, tNow) {
   const pack = ohSkillEls[side];
+  if (pack.aaSlot) {
+    const aaA = c0.aa_cd || 0;
+    const aaB = c1.aa_cd || 0;
+    const aaCd = aaB <= aaA ? lerp(aaA, aaB, alpha) : aaA;
+    const aaMax = c0.aa_max || (1.0 / Math.max(0.5, c0.as || 0.65));
+    const onAaCd = aaCd > 0.05;
+    const aaSince = tNow - lastTimeAt(aaEventTimes[side], tNow + 1e-6);
+    const rstSince = tNow - lastTimeAt(aaResetTimes[side], tNow + 1e-6);
+    const aaFl = aaSince >= 0 && aaSince < 0.42 ? 1 - aaSince / 0.42 : 0;
+    const rstFl = rstSince >= 0 && rstSince < 0.55 ? 1 - rstSince / 0.55 : 0;
+    const fl = Math.max(aaFl, rstFl);
+    pack.aaSlot.slot.classList.toggle("on-cd", onAaCd);
+    pack.aaSlot.slot.classList.toggle("aa-firing", aaFl > 0.15);
+    const frac = onAaCd && aaMax > 0 ? Math.min(1, aaCd / aaMax) : 0;
+    pack.aaSlot.sweep.style.setProperty("--cdp", `${(frac * 360).toFixed(1)}deg`);
+    pack.aaSlot.num.textContent = onAaCd ? aaCd.toFixed(1) : "";
+    pack.aaSlot.flash.style.opacity = fl.toFixed(2);
+    pack.aaSlot.slot.style.transform = fl > 0 ? `scale(${(1 + 0.24 * fl).toFixed(3)})` : "";
+  }
   pack.slots.forEach((s, i) => {
     const key = SKILL_KEYS[i].toLowerCase();
     const cdA = c0[`${key}_cd`] || 0;
@@ -2301,11 +2610,13 @@ let evCount = 0;
 
 frames.forEach((f, idx) => {
   (f.events || []).forEach((ev) => {
+    const isKeyLv = ev.type === "level_up" && (ev.level === 2 || ev.level === 3 || ev.level === 6 || ev.level === 11);
     const isKey =
       ev.type === "kill" ||
       ev.type === "plate" ||
       ev.type === "recall_done" ||
       ev.type === "bush_aggro_drop" ||
+      isKeyLv ||
       (ev.type === "cast" && ev.skill === "R");
     if (!isKey) return;
     evCount += 1;
@@ -2318,9 +2629,12 @@ frames.forEach((f, idx) => {
       dot.style.background =
         ev.type === "kill" ? (ev.side === 0 ? "#3b82f6" : "#ef4444")
         : ev.type === "plate" ? "#f59e0b"
+        : ev.type === "level_up" ? ((ev.level === 2 || ev.level === 6) && ev.first ? "#fde047" : "#c084fc")
         : ev.type === "bush_aggro_drop" ? "#22c55e"
         : "#10b981";
-      dot.title = `${fmtTime(f.t)} ${ev.type}`;
+      dot.title = ev.type === "level_up"
+        ? `${fmtTime(f.t)} ${ev.side === 0 ? metaBlue : metaRed} Lv${ev.level}${ev.first ? " 先行" : ""}`
+        : `${fmtTime(f.t)} ${ev.type}`;
       dot.onclick = () => { frameFloat = idx; seek.value = idx; lastAppliedEventFrame = -1; };
       markersEl.appendChild(dot);
     }
@@ -2346,6 +2660,11 @@ frames.forEach((f, idx) => {
       const who = ev.side === 0 ? metaBlue : metaRed;
       desc = `${who} Bush Aggro Drop`;
       col = "#4ade80";
+    } else if (ev.type === "level_up") {
+      const who = ev.side === 0 ? metaBlue : metaRed;
+      const rTag = ev.level === 6 ? " (R解禁)" : "";
+      desc = `${who} Lv${ev.level}${ev.first ? " 先行!" : ""}${rTag}`;
+      col = ev.first ? "#fde047" : "#d8b4fe";
     } else if (ev.type === "cast") {
       const who = ev.side === 0 ? metaBlue : metaRed;
       desc = `${who} Cast R`;
@@ -2358,15 +2677,25 @@ frames.forEach((f, idx) => {
 });
 document.getElementById("ev-count").textContent = String(evCount);
 
-function updateChampHud(domId, c, actionIdx, isBlue) {
+function updateChampHud(domId, c, opp, actionIdx, isBlue) {
   const el = document.getElementById(domId);
   const side = isBlue ? 0 : 1;
   const rCfg = metaRunes[side] || {};
   const rst = computeRuneState(rCfg, c.rune);
+  const xpInfo = getXpInfo(c);
+  const nearLvl = !xpInfo.maxLvl && xpInfo.rem <= 60;
+  const lvlLead = opp && c.lvl > opp.lvl;
   const hpPct = Math.max(0, Math.min(100, (c.hp / Math.max(1, c.max_hp)) * 100));
   const actName = c.dead ? `RESPAWN ${Math.ceil(c.respawn)}s` : (actionNames[actionIdx] || "IDLE");
   const hpColor = isBlue ? "#2563eb" : "#dc2626";
-  const skillsHtml = ["Q", "W", "E", "R"].map((sk) => {
+  const aaCd = c.aa_cd || 0;
+  const aaSlotHtml = `
+    <div class="skill-slot aa-slot${aaCd > 0.05 ? " on-cd" : ""}" title="${c.key} AA (AS ${(c.as || 0.65).toFixed(2)}/s • CD ${aaCd > 0.05 ? aaCd.toFixed(2) + "s" : "READY"})">
+      ${AA_SWORD_SVG}
+      ${aaCd > 0.05 ? `<div class="cd-mask">${aaCd.toFixed(1)}</div>` : ""}
+      <div class="key-tag">AA</div>
+    </div>`;
+  const skillsHtml = aaSlotHtml + ["Q", "W", "E", "R"].map((sk) => {
     const cd = c[`${sk.toLowerCase()}_cd`] || 0;
     return `
       <div class="skill-slot" title="${c.key} ${sk}">
@@ -2387,11 +2716,14 @@ function updateChampHud(domId, c, actionIdx, isBlue) {
     const nm = itemNames[String(id)] || id;
     return `<div class="item-slot" title="${nm}"><img src="${ddItemImg(id)}" alt="${nm}" /></div>`;
   }).join("");
+  const xpLabel = xpInfo.maxLvl
+    ? `XP MAX (Lv${c.lvl})`
+    : `XP ${xpInfo.cur}/${xpInfo.need} (Lv${c.lvl + 1}まで ${xpInfo.rem})`;
 
   el.innerHTML = `
     <div class="portrait-wrap" title="Click to inspect ${c.key}">
       <img src="${ddChampImg(c.key)}" alt="${c.key}" />
-      <div class="lvl-badge">${c.lvl}</div>
+      <div class="lvl-badge${lvlLead ? " lvl-lead" : ""}">${c.lvl}</div>
     </div>
     <div class="hud-center">
       <div class="hud-top-row">
@@ -2401,6 +2733,10 @@ function updateChampHud(domId, c, actionIdx, isBlue) {
       <div class="hp-track">
         <div class="hp-fill" style="width:${hpPct}%;background:${hpColor};"></div>
         <div class="hp-text">${Math.round(c.hp)} / ${Math.round(c.max_hp)}${c.shield > 1 ? ` (+${Math.round(c.shield)})` : ""}</div>
+      </div>
+      <div class="xp-track${nearLvl ? " near-lvl" : ""}">
+        <div class="xp-fill" style="width:${xpInfo.pct.toFixed(1)}%;"></div>
+        <div class="xp-text">${xpLabel}</div>
       </div>
       <div class="skill-item-row">
         <div class="skills">${skillsHtml}</div>
@@ -2448,7 +2784,13 @@ function updateTargetPanel(f) {
     const spellTxt = c.spell === "ignite"
       ? `Ignite ${c.ig_cd > 0.1 ? Math.ceil(c.ig_cd) + "s" : "RDY"}`
       : `TP ${c.tp_cd > 0.1 ? Math.ceil(c.tp_cd) + "s" : "RDY"}`;
+    const xpInfo = getXpInfo(c);
+    const aaCd = c.aa_cd || 0;
+    const xpTxt = xpInfo.maxLvl
+      ? `XP MAX (${xpInfo.xp})`
+      : `XP ${xpInfo.cur}/${xpInfo.need} (Lv${c.lvl + 1}まで ${xpInfo.rem})`;
     const tags = [];
+    tags.push(aaCd > 0.05 ? `AA CD ${aaCd.toFixed(2)}s` : "AA READY");
     if (c.dead) tags.push(`DEAD (${Math.ceil(c.respawn)}s)`);
     if (aggroN > 0) tags.push(`MINION AGGRO ×${aggroN}`);
     if (rCfg.keystone === "conqueror" && (rs.conq || 0) > 0) tags.push(`Conq ${rs.conq}/12`);
@@ -2477,6 +2819,7 @@ function updateTargetPanel(f) {
       <div class="tp-bars">
         <div class="tp-hp-bg"><div class="tp-hp-fill" style="width:${hpPct}%;background:${hpCol}"></div><div class="tp-hp-txt">${Math.round(c.hp)} / ${Math.round(c.max_hp)}${c.shield > 1 ? ` (+${Math.round(c.shield)})` : ""}</div></div>
         <div class="tp-res-bg"><div class="tp-res-fill" style="width:${resPct}%;background:${resCol}"></div></div>
+        <div class="tp-xp-bg"><div class="tp-xp-fill" style="width:${xpInfo.pct.toFixed(1)}%"></div><div class="tp-xp-txt">${xpTxt}</div></div>
       </div>
       <div class="tp-stats">
         <div><span class="tp-stat-k">AD</span><span class="tp-stat-v">${c.ad !== undefined ? Math.round(c.ad) : "-"}</span></div>
@@ -2679,12 +3022,60 @@ function triggerFrameEvents(fIdx) {
           spawnRingVfx(tw.x, tw.z, 0xef4444, 5.2, 0.7);
         }
       }
-    } else if (ev.type === "aa") {
-      if (ch) ch.aaTimer = 0.28;
-      if (ev.empowered && ev.tx !== undefined) {
-        const tw = laneToWorld(ev.tx, ev.tlat || 0.0);
-        spawnRingVfx(tw.x, tw.z, 0xf97316, 1.8, 0.35);
+      if (ev.aa_reset) {
+        spawnFloatText(wp.x, 3.6, wp.z, "AA RESET!", "#38bdf8", 11, 0.95);
       }
+    } else if (ev.type === "aa") {
+      const tw = ev.tx !== undefined ? laneToWorld(ev.tx, ev.tlat || 0.0) : null;
+      const tgtKind = ev.target || "champ";
+      let aaYaw = ch ? ch.worldYaw : (ev.side === 0 ? 0 : Math.PI);
+      if (tw && Math.hypot(tw.x - wp.x, tw.z - wp.z) > 1e-4) {
+        aaYaw = Math.atan2(-(tw.z - wp.z), tw.x - wp.x);
+      }
+      if (ch) {
+        ch.aaDuration = 0.42;
+        ch.aaTimer = 0.42;
+        ch.aaYaw = aaYaw;
+        ch.aaHand = 1 - (ch.aaHand || 0);
+        ch.aaEmpowered = Boolean(ev.empowered);
+        ch.aaTargetKind = tgtKind;
+      }
+      const txW = tw ? tw.x : wp.x + Math.cos(aaYaw) * 2.1;
+      const tzW = tw ? tw.z : wp.z - Math.sin(aaYaw) * 2.1;
+      spawnAaSlashVfx(wp.x, wp.z, txW, tzW, ev.side, tgtKind, Boolean(ev.empowered));
+      if (ev.empowered && tw) {
+        spawnRingVfx(tw.x, tw.z, 0xf97316, 2.0, 0.38);
+      }
+    } else if (ev.type === "level_up") {
+      const lv = ev.level || 2;
+      const isFirst = Boolean(ev.first);
+      spawnLevelUpVfx(wp.x, wp.z, lv, isFirst);
+      let lvTxt = `LEVEL UP! Lv${lv}`;
+      let lvCol = "#e9d5ff";
+      let lvSize = 13;
+      let lvDur = 1.25;
+      if (lv === 2 && isFirst) {
+        lvTxt = "LV 2 先行!";
+        lvCol = "#fde047";
+        lvSize = 16;
+        lvDur = 1.6;
+      } else if (lv === 6 && isFirst) {
+        lvTxt = "LV 6 先行! (R解禁)";
+        lvCol = "#fde047";
+        lvSize = 17;
+        lvDur = 1.8;
+      } else if (lv === 6) {
+        lvTxt = "LEVEL 6! (R解禁)";
+        lvCol = "#fbbf24";
+        lvSize = 15;
+        lvDur = 1.5;
+      } else if (isFirst) {
+        lvTxt = `LV ${lv} 先行!`;
+        lvCol = "#fde047";
+        lvSize = 14;
+        lvDur = 1.4;
+      }
+      spawnFloatText(wp.x, 5.4, wp.z, lvTxt, lvCol, lvSize, lvDur);
     } else if (ev.type === "dash") {
       const pFrom = laneToWorld(ev.from, ev.from_lat || 0.0);
       const pTo = laneToWorld(ev.to, ev.to_lat || 0.0);
@@ -2862,13 +3253,15 @@ function animate(now) {
     ch.worldZ = wp.z;
 
     let targetYaw;
-    if (!jumpReset && mDist > 0.08 && ch.aaTimer <= 0 && ch.skillTimer <= 0 && (c0.e_spin || 0) <= 0) {
+    if (ch.aaTimer > 0 && ch.aaYaw !== null && (c0.e_spin || 0) <= 0) {
+      targetYaw = ch.aaYaw;
+    } else if (!jumpReset && mDist > 0.08 && ch.aaTimer <= 0 && ch.skillTimer <= 0 && (c0.e_spin || 0) <= 0) {
       targetYaw = Math.atan2(-mdz, mdx);
     } else {
       const useFacing = c1.facing !== undefined ? c1.facing : (c0.facing !== undefined ? c0.facing : (side === 0 ? 0 : Math.PI));
       targetYaw = worldDirToYaw(localFacingToWorldDir(iPos, useFacing));
     }
-    ch.worldYaw = jumpReset ? targetYaw : lerpAngle(ch.worldYaw, targetYaw, 0.38);
+    ch.worldYaw = jumpReset ? targetYaw : lerpAngle(ch.worldYaw, targetYaw, ch.aaTimer > 0 ? 0.62 : 0.38);
 
     ch.root.position.set(wp.x, c0.dead ? -0.9 : 0, wp.z);
     ch.root.rotation.y = ch.worldYaw;
@@ -2893,13 +3286,50 @@ function animate(now) {
       ch.leftLeg.rotation.z = walkSwing;
       ch.rightLeg.rotation.z = -walkSwing;
       if (c0.e_spin > 0) {
+        ch.builtinRig.position.x = 0;
         ch.builtinRig.rotation.y += dt * 15.0;
-        ch.weaponPivot.rotation.y = 0.8;
+        ch.weaponPivot.rotation.set(0, 0.8, 0);
+        ch.offhandPivot.rotation.set(0, -0.8, 0);
+      } else if (ch.aaTimer > 0) {
+        const p = 1.0 - ch.aaTimer / Math.max(0.01, ch.aaDuration || 0.42);
+        let wZ = 0, wY = 0, bodyY = 0, lungeX = 0;
+        if (p < 0.30) {
+          // Windup: coil back and raise weapon
+          const u = p / 0.30;
+          wZ = 0.78 * u;
+          wY = -0.68 * u;
+          bodyY = -0.34 * u;
+          lungeX = -0.14 * u;
+        } else if (p < 0.62) {
+          // Strike: fast forward cleave + lunge
+          const u = (p - 0.30) / 0.32;
+          wZ = lerp(0.78, -1.42, u);
+          wY = lerp(-0.68, 1.18, u);
+          bodyY = lerp(-0.34, 0.50, u);
+          lungeX = lerp(-0.14, 0.40, u);
+        } else {
+          // Recovery: ease back to combat stance
+          const u = (p - 0.62) / 0.38;
+          wZ = lerp(-1.42, 0.0, u);
+          wY = lerp(1.18, 0.0, u);
+          bodyY = lerp(0.50, 0.0, u);
+          lungeX = lerp(0.40, 0.0, u);
+        }
+        const useOffhand = ch.offhandPivot.children.length > 0 && ch.aaHand === 1;
+        ch.builtinRig.position.x = lungeX;
+        ch.builtinRig.rotation.y = useOffhand ? -bodyY : bodyY;
+        if (useOffhand) {
+          ch.weaponPivot.rotation.set(0, 0, 0);
+          ch.offhandPivot.rotation.set(0, -wY, wZ);
+        } else {
+          ch.weaponPivot.rotation.set(0, wY, wZ);
+          ch.offhandPivot.rotation.set(0, 0, 0);
+        }
       } else {
+        ch.builtinRig.position.x = 0;
         ch.builtinRig.rotation.y = 0;
-        const swing = ch.aaTimer > 0 ? Math.sin((ch.aaTimer / 0.28) * Math.PI) * 1.15 : 0;
-        ch.weaponPivot.rotation.z = -swing;
-        ch.weaponPivot.rotation.y = swing * 0.4;
+        ch.weaponPivot.rotation.set(0, 0, 0);
+        ch.offhandPivot.rotation.set(0, 0, 0);
       }
       if (c0.recall > 0) {
         spawnRingVfx(wp.x, wp.z, 0x38bdf8, 1.8, 0.15);
@@ -2929,7 +3359,18 @@ function animate(now) {
       resFill.style.width = `${resPct}%`;
       resFill.style.background = c0.max_res > 0 ? "#eab308" : "#38bdf8";
 
+      const xpInfo = getXpInfo(c0);
+      const nearLvl = !xpInfo.maxLvl && xpInfo.rem <= 60;
+      const xpBox = oh.querySelector(".oh-xp-box");
+      if (xpBox) {
+        xpBox.classList.toggle("near-lvl", nearLvl);
+        xpBox.querySelector(".oh-xp-fill").style.width = `${xpInfo.pct.toFixed(1)}%`;
+      }
+
       const st = [];
+      if (nearLvl && (c0.lvl === 1 || c0.lvl === 2 || c0.lvl === 5)) {
+        st.push(`<span class="oh-lvl-pill">→Lv${c0.lvl + 1} (-${xpInfo.rem}xp)</span>`);
+      }
       if (aggroCount[side] > 0) st.push(`<span class="oh-aggro-pill">AGGRO ×${aggroCount[side]} (${aggroMaxT[side].toFixed(1)}s)</span>`);
       if (c0.silence > 0) st.push("<span>SILENCED</span>");
       if (c0.recall > 0) st.push(`<span>RECALL ${c0.recall.toFixed(1)}s</span>`);
@@ -3112,12 +3553,18 @@ function animate(now) {
     lastUiIdx = idx0;
     const b = f0.champs[0], r = f0.champs[1];
     document.getElementById("sb-clock").textContent = fmtTime(f0.t);
-    document.getElementById("sb-blue-txt").textContent = `${b.key} ${b.kills}/${b.deaths} | ${b.cs} CS | ${b.gold}g`;
-    document.getElementById("sb-red-txt").textContent = `${r.key} ${r.kills}/${r.deaths} | ${r.cs} CS | ${r.gold}g`;
+    document.getElementById("sb-blue-txt").textContent = `Lv${b.lvl} ${b.key} ${b.kills}/${b.deaths} | ${b.cs} CS | ${b.gold}g`;
+    document.getElementById("sb-red-txt").textContent = `Lv${r.lvl} ${r.key} ${r.kills}/${r.deaths} | ${r.cs} CS | ${r.gold}g`;
     const gd = b.gold - r.gold;
-    document.getElementById("sb-diff").textContent = `Gold Diff ${gd >= 0 ? "+" : ""}${gd}g`;
-    updateChampHud("hud-blue", b, f0.actions[0], true);
-    updateChampHud("hud-red", r, f0.actions[1], false);
+    document.getElementById("sb-diff").textContent = `Gold ${gd >= 0 ? "+" : ""}${gd}g`;
+    const xd = (b.xp || 0) - (r.xp || 0);
+    const xpEl = document.getElementById("sb-xp-diff");
+    const lvLeadTxt = b.lvl !== r.lvl ? `Lv${b.lvl}-${r.lvl} • ` : "";
+    xpEl.textContent = `${lvLeadTxt}XP ${xd >= 0 ? "+" : ""}${xd}`;
+    xpEl.classList.toggle("lead-blue", xd > 0);
+    xpEl.classList.toggle("lead-red", xd < 0);
+    updateChampHud("hud-blue", b, r, f0.actions[0], true);
+    updateChampHud("hud-red", r, b, f0.actions[1], false);
     updateTargetPanel(f0);
     drawMinimap(f0);
   }
