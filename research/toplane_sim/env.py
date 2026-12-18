@@ -16,7 +16,13 @@ except ImportError:  # pragma: no cover - tested in environments without gymnasi
     HAS_GYMNASIUM = False
 
 from .champions import CHAMPION_KITS, DEFAULT_RUNES, ChampionBaseStats, RuneConfig
-from .mechanics import NUM_ACTIONS, OBS_DIM, TopLaneSimEngine
+from .mechanics import (
+    BASE_OBS_DIM,
+    DEFAULT_DECISION_DT,
+    DEFAULT_FRAME_STACK,
+    NUM_ACTIONS,
+    TopLaneSimEngine,
+)
 from .opponents import ScriptedPolicy
 
 _BaseEnv = gym.Env if HAS_GYMNASIUM else object
@@ -51,14 +57,19 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         red_spell: str = "tp",
         champion_stats_override: dict[str, ChampionBaseStats] | None = None,
         calibration_weights: dict[str, Any] | None = None,
+        decision_dt: float = DEFAULT_DECISION_DT,
+        frame_stack: int = DEFAULT_FRAME_STACK,
         seed: int = 42,
     ) -> None:
+        self.decision_dt = float(decision_dt)
+        self.frame_stack = int(frame_stack)
+        self.obs_dim = BASE_OBS_DIM * self.frame_stack
         if HAS_GYMNASIUM:
             super().__init__()
             self.observation_space = spaces.Box(
                 low=-2.5,
                 high=2.5,
-                shape=(OBS_DIM,),
+                shape=(self.obs_dim,),
                 dtype=np.float32,
             )
             self.action_space = spaces.Discrete(NUM_ACTIONS)
@@ -113,6 +124,8 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
                 red_spell=red_spell,
                 champion_stats_override=champion_stats_override,
                 calibration_weights=cal,
+                decision_dt=self.decision_dt,
+                frame_stack=self.frame_stack,
                 seed=seed,
             )
             opp_champ = rc if self.agent_side == 0 else blue_champ

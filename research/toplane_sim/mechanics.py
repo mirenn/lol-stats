@@ -74,8 +74,12 @@ XP_THRESHOLDS: tuple[int, ...] = (
     7300,  # Lv 11
 )
 
-OBS_DIM = 56 + MAX_CHAMPION_SLOTS
-NUM_ACTIONS = 12
+SIM_VERSION = "v2"
+DEFAULT_DECISION_DT = 0.5
+DEFAULT_FRAME_STACK = 2
+BASE_OBS_DIM = 76 + MAX_CHAMPION_SLOTS
+OBS_DIM = BASE_OBS_DIM * DEFAULT_FRAME_STACK
+NUM_ACTIONS = 14
 
 
 class Action(IntEnum):
@@ -91,6 +95,8 @@ class Action(IntEnum):
     RECALL = 9
     TELEPORT_LANE = 10
     BUSH_STEP = 11
+    POKE_AA = 12
+    SIDESTEP = 13
 
 
 ACTION_NAMES: tuple[str, ...] = (
@@ -106,6 +112,8 @@ ACTION_NAMES: tuple[str, ...] = (
     "RECALL",
     "TELEPORT_LANE",
     "BUSH_STEP",
+    "POKE_AA",
+    "SIDESTEP",
 )
 
 
@@ -178,6 +186,7 @@ class ChampionState:
 
     # Cooldowns
     aa_cd: float = 0.0
+    last_aa_target: str = ""  # "" | "champ" | "minion" | "turret"
     q_cd: float = 0.0
     w_cd: float = 0.0
     e_cd: float = 0.0
@@ -426,11 +435,20 @@ class TopLaneSimEngine:
         red_spell: str = "tp",
         champion_stats_override: dict[str, ChampionBaseStats] | None = None,
         calibration_weights: dict[str, float] | None = None,
+        decision_dt: float = DEFAULT_DECISION_DT,
+        frame_stack: int = DEFAULT_FRAME_STACK,
         record_replay: bool = False,
         seed: int = 42,
     ) -> None:
         if blue_spell not in {"tp", "ignite"} or red_spell not in {"tp", "ignite"}:
             raise ValueError(f"Spells must be 'tp' or 'ignite', got {blue_spell!r}, {red_spell!r}")
+        if decision_dt <= 0.0 or decision_dt > 1.0:
+            raise ValueError(f"decision_dt must be in (0, 1.0], got {decision_dt!r}")
+        if frame_stack < 1:
+            raise ValueError(f"frame_stack must be >= 1, got {frame_stack!r}")
+        self.decision_dt: float = float(decision_dt)
+        self.frame_stack: int = int(frame_stack)
+        self.obs_dim: int = BASE_OBS_DIM * self.frame_stack
         self.blue_champ_key = blue_champ
         self.red_champ_key = red_champ
         self.blue_runes = blue_runes or DEFAULT_RUNES.get(blue_champ, RuneConfig())
@@ -470,6 +488,7 @@ class TopLaneSimEngine:
         self.replay_frames: list[dict[str, Any]] = []
         self._pending_events: list[dict[str, Any]] = []
         self._subtick_start_pos: list[tuple[float, float]] | None = None
+        self._obs_history: list[list[list[float]]] = [[], []]
 
         self.reset(seed=seed)
 
@@ -557,9 +576,27 @@ class TopLaneSimEngine:
         self.replay_frames = []
         self._pending_events = []
         self._subtick_start_pos = None
+        self._obs_history = [[], []]
         self._record_minute_snapshot(minute=1)
         self._last_snapshot_minute = 1
+        self._init_obs_history()
         return self.get_observation(0)
+
+    def _init_obs_history(self) -> None:
+        for side in (0, 1):
+            single = self.get_single_observation(side)
+            self._obs_history[side] = [list(single) for _ in range(self.frame_stack)]
+
+    def _push_obs_history(self) -> None:
+        for side in (0, 1):
+            single = self.get_single_observation(side)
+            hist = self._obs_history[side]
+            if not hist:
+                self._obs_history[side] = [list(single) for _ in range(self.frame_stack)]
+            else:
+                hist.insert(0, single)
+                if len(hist) > self.frame_stack:
+                    del hist[self.frame_stack :]
 
     def _log_replay_event(self, ev: dict[str, Any]) -> None:
         if self.record_replay:
@@ -1295,13 +1332,25 @@ class TopLaneSimEngine:
             c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
 
         dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+        ref_pos, ref_lat = opp.pos, opp.lat
+        if stage == 0 and getattr(self, "_subtick_start_pos", None):
+            ref_pos, ref_lat = self._subtick_start_pos[1 - c.side]
         if not opp.is_dead:
-            self._face_target(c, opp.pos, opp.lat)
+            self._face_target(c, ref_pos, ref_lat)
 
         base_dmg = (10.0 + 15.0 * (c.q_rank - 1)) + (0.60 + 0.05 * (c.q_rank - 1)) * c.total_ad()
         hit = False
         sweet_spot = False
-        if not opp.is_dead and dist <= q_range:
+        q1_aligned = True
+        if stage == 0 and not opp.is_dead and getattr(self, "_subtick_start_pos", None):
+            dx = opp.pos - c.pos
+            dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
+            cos_f = math.cos(c.facing)
+            sin_f = math.sin(c.facing)
+            fwd_proj = dx * cos_f + dy * sin_f
+            perp_dist = abs(-dx * sin_f + dy * cos_f)
+            q1_aligned = (-0.006 <= fwd_proj <= q_range) and (perp_dist <= 0.022)
+        if not opp.is_dead and dist <= q_range and q1_aligned:
             hit = True
             sweet_spot = sweet_mins[stage] <= dist <= sweet_maxs[stage]
             raw = base_dmg * stage_mult * (1.50 if sweet_spot else 1.0)
@@ -1442,12 +1491,16 @@ class TopLaneSimEngine:
             hit = False
             if not opp.is_dead:
                 self._face_target(c, opp.pos, opp.lat)
+            aa_reset = False
             if dist <= GAREN_Q_RANGE and not opp.is_dead:
                 hit = True
+                aa_reset = c.aa_cd > 0.05
                 raw = 30.0 + 30.0 * (c.q_rank - 1) + 1.50 * c.total_ad()
                 self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical", is_aa=True)
                 ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
                 opp.silence_rem = max(opp.silence_rem, 1.5 * ten)
+                c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                c.last_aa_target = "champ"
             self._log_replay_event({
                 "type": "cast",
                 "side": c.side,
@@ -1457,7 +1510,7 @@ class TopLaneSimEngine:
                 "tx": round(opp.pos, 4),
                 "tlat": round(opp.lat, 3),
                 "hit": hit,
-                "aa_reset": bool(hit and c.aa_cd > 0.05),
+                "aa_reset": aa_reset,
             })
             return
 
@@ -1773,6 +1826,7 @@ class TopLaneSimEngine:
                     heal = dealt * lifesteal * (0.6 if c.grievous_rem > 0.0 else 1.0)
                     c.hp = min(c.max_hp, c.hp + heal)
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                c.last_aa_target = "champ"
                 self._log_replay_event({
                     "type": "aa",
                     "side": c.side,
@@ -1800,6 +1854,7 @@ class TopLaneSimEngine:
                     dmg = max(dmg, target_minion.hp)
                 target_minion.hp -= dmg
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                c.last_aa_target = "minion"
                 self._log_replay_event({
                     "type": "aa",
                     "side": c.side,
@@ -1993,6 +2048,7 @@ class TopLaneSimEngine:
                     if dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= MELEE_RANGE + 0.02 and c.aa_cd <= 0.0:
                         self._damage_turret(enemy_turret, c.total_ad() * 0.75, c)
                         c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                        c.last_aa_target = "turret"
                         self._log_replay_event({
                             "type": "aa",
                             "side": c.side,
@@ -2018,6 +2074,41 @@ class TopLaneSimEngine:
                 stand = (0.045, 0.038, 0.022)[max(0, min(2, ch.aatrox_q_stage))]
                 return q_r, q_r + AATROX_E_DASH, stand
             return GAREN_Q_RANGE, GAREN_E_RANGE, MELEE_RANGE * 0.9
+
+        if action == Action.POKE_AA:
+            if not opp.is_dead:
+                if c.aa_cd <= 0.0:
+                    target_p = opp.pos
+                    if enemy_turret.hp > 0.0 and (opp.hp / max(1.0, opp.max_hp)) > 0.25:
+                        target_p = min(target_p, max_safe_under_turret) if c.side == 0 else max(target_p, max_safe_under_turret)
+                    if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > MELEE_RANGE * 0.85:
+                        _move_toward_2d(target_p, opp.lat)
+                    self._perform_aa(c, opp, None, dt)
+                else:
+                    # Hit-and-run spacing during AA cooldown
+                    kite_pos = max(0.04, min(0.96, opp.pos - fwd * 0.042))
+                    kite_lat = max(-0.85, min(0.85, c.lat + (0.28 if c.lat <= opp.lat else -0.28)))
+                    _move_toward_2d(kite_pos, kite_lat)
+            return
+
+        if action == Action.SIDESTEP:
+            if not opp.is_dead:
+                # Sharp perpendicular juke to dodge linear skillshots (Aatrox Q1 / Ambessa Q2) while holding spacing
+                if abs(c.lat) > 0.65:
+                    target_lat = -math.copysign(0.45, c.lat)
+                else:
+                    lat_dir = -1.0 if opp.lat >= c.lat else 1.0
+                    target_lat = max(-0.88, min(0.88, c.lat + 0.70 * lat_dir))
+                desired_gap = 0.046 if (opp.e_spin_rem > 0.0 or opp.aatrox_q_stage >= 1 or opp.ambessa_q2_window > 0.0) else 0.036
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                if cur_d < desired_gap:
+                    target_pos = max(0.04, min(0.96, opp.pos - fwd * desired_gap))
+                else:
+                    target_pos = _clamp_lane_safe(c.pos)
+                _move_toward_2d(target_pos, target_lat)
+            else:
+                _move_toward_2d(lane_wait_pos, 0.0)
+            return
 
         if action == Action.TRADE_Q:
             if not opp.is_dead:
@@ -2287,6 +2378,8 @@ class TopLaneSimEngine:
             return
 
         c.aa_cd = max(0.0, c.aa_cd - dt)
+        if c.aa_cd <= 0.0:
+            c.last_aa_target = ""
         c.q_cd = max(0.0, c.q_cd - dt)
         c.w_cd = max(0.0, c.w_cd - dt)
         c.e_cd = max(0.0, c.e_cd - dt)
@@ -2496,8 +2589,13 @@ class TopLaneSimEngine:
         prev_spent = self.champs[agent_side].item_gold_spent
         prev_recall_ch = self.champs[agent_side].recall_channel
 
-        sub_dt = 0.5
-        for _ in range(2):
+        if self.decision_dt <= 0.5 + 1e-9:
+            n_sub = 1
+            sub_dt = self.decision_dt
+        else:
+            n_sub = max(1, int(round(self.decision_dt / 0.5)))
+            sub_dt = self.decision_dt / n_sub
+        for _ in range(n_sub):
             if self.t >= self.next_wave_time and self.t < self.end_time:
                 self._spawn_wave()
                 self.next_wave_time += 30.0
@@ -2512,6 +2610,8 @@ class TopLaneSimEngine:
             self.t += sub_dt
             if self.record_replay:
                 self._snapshot_replay_frame(int(action_blue), int(action_red))
+
+        self._push_obs_history()
 
         curr_minute = int(round(self.t / 60.0))
         if curr_minute > self._last_snapshot_minute and curr_minute <= 14:
@@ -2735,11 +2835,23 @@ class TopLaneSimEngine:
         )
         mask[Action.TELEPORT_LANE] = (c.summoner_spell == "tp") and at_fountain and c.tp_cd <= 0.0
         mask[Action.BUSH_STEP] = 0.26 <= c.pos <= 0.74
+        mask[Action.POKE_AA] = (
+            not opp.is_dead
+            and not at_fountain
+            and c.e_spin_rem <= 0.0
+            and dist_opp <= 0.095
+            and c.aa_cd <= self.decision_dt + 1e-6
+        )
+        mask[Action.SIDESTEP] = (
+            not opp.is_dead
+            and not at_fountain
+            and dist_opp <= 0.14
+        )
         if at_fountain and c.hp < c.max_hp * 0.92:
             mask[Action.HOLD_SPACE] = True
         return mask
 
-    def get_observation(self, side: int) -> list[float]:
+    def get_single_observation(self, side: int) -> list[float]:
         c = self.champs[side]
         opp = self.champs[1 - side]
         own_turret = self.turrets[side]
@@ -2761,6 +2873,54 @@ class TopLaneSimEngine:
             wave_front = sum(self._s_self(m.pos, side) for m in enemy_near) / len(enemy_near)
         else:
             wave_front = 0.50
+
+        # v2 Trading Stance & micro features
+        opp_lh_thresh = max(opp.total_ad() * 2.1, 150.0)
+        low_allies = [m for m in ally_near if m.hp <= opp_lh_thresh]
+        if low_allies and not opp.is_dead:
+            nearest_low_ally_to_opp = min(dist_2d(m.pos, m.lat, opp.pos, opp.lat) for m in low_allies)
+        else:
+            nearest_low_ally_to_opp = 1.0
+
+        aggro_on_self = sum(1 for m in self.minions if m.side != side and m.hp > 0.0 and m.aggro_target == "champ")
+        aggro_on_opp = sum(1 for m in self.minions if m.side == side and m.hp > 0.0 and m.aggro_target == "champ")
+
+        self_aa_interval = 1.0 / max(0.5, c.attack_speed())
+        opp_aa_interval = 1.0 / max(0.5, opp.attack_speed())
+        ally_tanking_enemy_turret = any(
+            m.side == side and m.hp > 0.0 and dist_2d(m.pos, m.lat, enemy_turret.pos, enemy_turret.lat) <= TURRET_RANGE
+            for m in self.minions
+        )
+        turret_aggro_danger = (
+            1.0
+            if (
+                not c.is_dead
+                and enemy_turret.hp > 0.0
+                and dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= TURRET_RANGE
+                and (c.attacked_enemy_champ_timer > 0.0 or not ally_tanking_enemy_turret)
+            )
+            else 0.0
+        )
+
+        def _keystone_prog(ch: ChampionState) -> float:
+            ks = ch.runes.keystone
+            if ks == "conqueror":
+                return min(1.0, ch.conq_stacks / 12.0)
+            if ks == "phase_rush":
+                return 1.0 if ch.pr_active_rem > 0.0 else min(1.0, ch.pr_hits / 3.0)
+            if ks == "grasp":
+                return min(1.0, ch.grasp_combat_sec / 4.0)
+            if ks == "electrocute":
+                return min(1.0, ch.elec_hits / 3.0)
+            return 0.0
+
+        def _keystone_cd_norm(ch: ChampionState) -> float:
+            ks = ch.runes.keystone
+            if ks == "phase_rush":
+                return min(1.0, ch.pr_cd / 30.0)
+            if ks == "electrocute":
+                return min(1.0, ch.elec_cd / 20.0)
+            return 0.0
 
         q_max = c.kit.q_cd[max(0, c.q_rank - 1)]
         w_max = c.kit.w_cd[max(0, c.w_rank - 1)]
@@ -2838,11 +2998,50 @@ class TopLaneSimEngine:
                 else (0.5 if opp.bp_active_rem > 0.0 else 0.0)
             ),
             _clip((XP_THRESHOLDS[opp.level] - opp.xp) / 280.0, 0.0, 1.0) if opp.level < 11 else 1.0,
+            # v2 micro/macro observations (indices 56..75)
+            _clip(c.aa_cd / max(0.2, self_aa_interval), 0.0, 1.0),
+            _clip(opp.aa_cd / max(0.2, opp_aa_interval), 0.0, 1.0),
+            1.0 if (opp.last_aa_target == "minion" and opp.aa_cd > 0.0) else 0.0,
+            _clip(len(low_allies) / 6.0, 0.0, 2.0),
+            _clip(nearest_low_ally_to_opp, 0.0, 1.0),
+            _clip(aggro_on_self / 6.0, 0.0, 2.0),
+            _clip(aggro_on_opp / 6.0, 0.0, 2.0),
+            _clip((self.next_wave_time - self.t) / 30.0, 0.0, 1.0),
+            1.0 if ((self.wave_index + 1) % 3) == 0 else 0.0,
+            _clip((XP_THRESHOLDS[c.level] - c.xp) / 280.0, 0.0, 1.0) if c.level < 11 else 1.0,
+            _clip((c.xp - opp.xp) / 280.0, -1.0, 1.0) if (c.level <= 2 and opp.level <= 2) else 0.0,
+            _clip((c.xp - opp.xp) / 680.0, -1.0, 1.0) if (4 <= max(c.level, opp.level) <= 6) else 0.0,
+            _keystone_prog(c),
+            _keystone_cd_norm(c),
+            _keystone_prog(opp),
+            (
+                1.0
+                if (c.runes.secondary_defense == "bone_plating" and c.bp_cd <= 0.0 and c.bp_active_rem <= 0.0)
+                else (0.5 if c.bp_active_rem > 0.0 else 0.0)
+            ),
+            1.0 if (opp.summoner_spell == "ignite" and opp.ignite_cd <= 0.0) else 0.0,
+            1.0 if (opp.summoner_spell == "tp" and opp.tp_cd <= 0.0) else 0.0,
+            1.0 if c.grievous_rem > 0.0 else 0.0,
+            turret_aggro_danger,
         ]
         opp_slot = CHAMPION_SLOT_ID.get(opp.champion_key, -1)
         obs.extend(1.0 if i == opp_slot else 0.0 for i in range(MAX_CHAMPION_SLOTS))
-        assert len(obs) == OBS_DIM
+        assert len(obs) == BASE_OBS_DIM
         return obs
+
+    def get_observation(self, side: int) -> list[float]:
+        cur = self.get_single_observation(side)
+        if self.frame_stack <= 1:
+            return cur
+        hist = self._obs_history[side]
+        stacked: list[float] = list(cur)
+        for k in range(1, self.frame_stack):
+            if k < len(hist):
+                stacked.extend(hist[k])
+            else:
+                stacked.extend(cur)
+        assert len(stacked) == self.obs_dim
+        return stacked
 
     def export_timeline_record(self, *, side: int = 0) -> dict[str, Any]:
         """Export simulation episode into a schema compatible with lol_stats.timeline."""

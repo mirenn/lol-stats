@@ -141,7 +141,8 @@ def _eval_3s_branch(
     init_self_hp = c0.hp / max(1.0, c0.max_hp)
     init_opp_hp = opp0.hp / max(1.0, opp0.max_hp)
     total_rew = 0.0
-    for step_idx in range(3):
+    n_probe_steps = max(1, int(round(3.0 / getattr(eng, "decision_dt", 0.5))))
+    for step_idx in range(n_probe_steps):
         ob_b, mb_b = eng.get_observation(0), eng.get_action_mask(0)
         ob_r, mb_r = eng.get_observation(1), eng.get_action_mask(1)
         if step_idx == 0:

@@ -60,6 +60,15 @@ class ScriptedPolicy:
         opp_e_spinning = len(obs) > 52 and obs[52] > 0.5
         opp_w_active_stance = len(obs) > 53 and obs[53] > 0.5
         opp_bp_mitigating = len(obs) > 54 and 0.4 < obs[54] < 0.6
+        self_aa_ready = (len(obs) <= 56) or (obs[56] <= 0.05)
+        opp_aa_on_cd = len(obs) > 57 and obs[57] > 0.20
+        opp_just_aa_minion = len(obs) > 58 and obs[58] > 0.5
+        low_hp_allies = obs[59] * 6.0 if len(obs) > 59 else 0.0
+        nearest_low_ally_opp = obs[60] if len(obs) > 60 else 1.0
+        aggro_on_self = obs[61] * 6.0 if len(obs) > 61 else 0.0
+        self_xp_to_next = obs[65] if len(obs) > 65 else 1.0
+        self_keystone_prog = obs[68] if len(obs) > 68 else 0.0
+        turret_danger = len(obs) > 75 and obs[75] > 0.5
 
         def _valid(act: Action) -> int:
             if mask is None or mask[int(act)]:
@@ -191,9 +200,58 @@ class ScriptedPolicy:
         if not opp_dead and self_hp < 0.55 and w_ready and dist_opp <= 0.055:
             return _valid(Action.DEFENSIVE_W)
 
+        # Immediate turret aggro safety retreat if diving without lethal
+        if turret_danger and (opp_dead or opp_hp > 0.25):
+            return _valid(Action.RETREAT)
+
+        # Sidestep active enemy spin / linear skillshot threat when W is unavailable
+        if (
+            not opp_dead
+            and opp_e_spinning
+            and dist_opp <= 0.068
+            and not w_ready
+            and self.profile in ("standard", "aggressive")
+            and (mask is None or mask[Action.SIDESTEP])
+        ):
+            return _valid(Action.SIDESTEP)
+
         # Farm-first priority: secure CS before non-lethal pokes
         if low_hp_minions >= 1.0 and (opp_dead or dist_opp > 0.042 or self_hp >= 0.45):
             return _valid(Action.LAST_HIT)
+
+        # v2 Trading Stance: punish opponent's AA cooldown / CS-step with skill-holding POKE_AA
+        if (
+            not opp_dead
+            and self.profile in ("standard", "aggressive")
+            and self_aa_ready
+            and self_hp >= 0.48
+            and aggro_on_self <= 2.0
+            and dist_opp <= 0.065
+            and (mask is None or mask[Action.POKE_AA])
+            and (
+                opp_just_aa_minion
+                or (opp_aa_on_cd and dist_opp <= 0.048)
+                or (low_hp_allies >= 1.0 and nearest_low_ally_opp <= 0.042 and ally_minions >= enemy_minions - 1.0)
+                or (self_keystone_prog >= 0.95 and dist_opp <= 0.052)
+            )
+            and not opp_e_spinning
+            and not opp_w_active_stance
+        ):
+            if self.profile == "aggressive" or self.rng.random() < 0.65:
+                return _valid(Action.POKE_AA)
+
+        # Lv2 / Lv6 spike push: grab the final minion XP to hit Lv2 or Lv6 first
+        if (
+            not opp_dead
+            and self.profile in ("standard", "aggressive")
+            and enemy_minions >= 1.0
+            and self_hp >= 0.45
+            and (
+                (self_lvl < 1.5 and opp_lvl < 1.5 and self_xp_to_next <= 0.25)
+                or (4.5 <= self_lvl < 5.5 and opp_lvl < 5.5 and self_xp_to_next <= 0.25)
+            )
+        ):
+            return _valid(Action.PUSH_WAVE)
 
         # Wave-aware trading when healthy and no urgent CS is dying
         min_trade_hp = 0.44 if self.profile == "aggressive" else 0.54

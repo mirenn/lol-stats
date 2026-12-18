@@ -19,6 +19,9 @@ for p in (RESEARCH_DIR, COLLECTOR_SRC):
         sys.path.insert(0, str(p))
 
 from toplane_sim import (  # noqa: E402
+    BASE_OBS_DIM,
+    DEFAULT_DECISION_DT,
+    DEFAULT_FRAME_STACK,
     ScriptedPolicy,
     TopLaneMatchupEnv,
     fetch_ddragon_champion_stats,
@@ -57,6 +60,9 @@ def parse_args() -> argparse.Namespace:
         help="Optional matchup_calibration.json",
     )
     parser.add_argument("--seed", type=int, default=2000)
+    parser.add_argument("--red-champ", choices=["Ambessa", "KSante", "Aatrox"], default="Ambessa")
+    parser.add_argument("--decision-dt", type=float, default=DEFAULT_DECISION_DT)
+    parser.add_argument("--frame-stack", type=int, default=DEFAULT_FRAME_STACK)
     parser.add_argument(
         "--view",
         choices=["3d", "2d", "both"],
@@ -118,17 +124,14 @@ def main() -> int:
         calibration_data = json.loads(args.calibration.read_text(encoding="utf-8"))
 
     garen_stats = fetch_ddragon_champion_stats("Garen")
-    ambessa_stats = fetch_ddragon_champion_stats("Ambessa")
+    red_stats = fetch_ddragon_champion_stats(args.red_champ)
 
-    env = TopLaneMatchupEnv(
-        blue_champ="Garen",
-        red_champ="Ambessa",
-        champion_stats_override={"Garen": garen_stats, "Ambessa": ambessa_stats},
-        calibration_weights=calibration_data,
-        seed=args.seed,
-    )
-
+    frame_stack = args.frame_stack
     if args.model is not None:
+        loaded_blue = MaskablePPO.load(str(args.model))
+        obs_n = int(loaded_blue.observation_space.shape[0])
+        if obs_n % BASE_OBS_DIM == 0 and obs_n >= BASE_OBS_DIM:
+            frame_stack = obs_n // BASE_OBS_DIM
         blue_policy = _load_ppo_policy(args.model)
         blue_label = f"MaskablePPO Garen ({args.model.name})"
     else:
@@ -137,10 +140,20 @@ def main() -> int:
 
     if args.opponent_model is not None:
         red_policy = _load_ppo_policy(args.opponent_model)
-        red_label = f"MaskablePPO Ambessa ({args.opponent_model.name})"
+        red_label = f"MaskablePPO {args.red_champ} ({args.opponent_model.name})"
     else:
-        red_policy = ScriptedPolicy("Ambessa", profile=args.opponent_profile, seed=2)
-        red_label = f"Scripted Ambessa ({args.opponent_profile})"
+        red_policy = ScriptedPolicy(args.red_champ, profile=args.opponent_profile, seed=2)
+        red_label = f"Scripted {args.red_champ} ({args.opponent_profile})"
+
+    env = TopLaneMatchupEnv(
+        blue_champ="Garen",
+        red_champ=args.red_champ,
+        champion_stats_override={"Garen": garen_stats, args.red_champ: red_stats},
+        calibration_weights=calibration_data,
+        decision_dt=args.decision_dt,
+        frame_stack=frame_stack,
+        seed=args.seed,
+    )
 
     replay_data = record_episode_replay(env.engine, blue_policy, red_policy, seed=args.seed)
     summary = replay_data["meta"]["summary"]

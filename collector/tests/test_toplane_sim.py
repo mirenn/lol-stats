@@ -5,11 +5,15 @@ import math
 from pathlib import Path
 
 from toplane_sim import (
+    BASE_OBS_DIM,
     CHAMPION_SLOT_ID,
     DEFAULT_CHAMPION_STATS,
+    DEFAULT_DECISION_DT,
+    DEFAULT_FRAME_STACK,
     MAX_CHAMPION_SLOTS,
     NUM_ACTIONS,
     OBS_DIM,
+    SIM_VERSION,
     Action,
     OpponentPoolPolicy,
     RUNE_PRESETS,
@@ -75,7 +79,7 @@ def test_lol_stat_growth_formula() -> None:
 def test_wave_spawning_and_level_progression() -> None:
     eng = TopLaneSimEngine(seed=7)
     # Wave 1 spawns at t=65s (6 blue + 6 red = 12)
-    for _ in range(10):
+    while eng.t < 70.0:
         eng.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
     assert len(eng.minions) == 12
     assert eng.wave_index == 1
@@ -195,14 +199,16 @@ def test_recall_interruption_shop_and_teleport() -> None:
     assert garen.recall_channel == 0.0
 
     # Complete uninterrupted 8s recall -> heals & buys Plated Steelcaps or Boots+Armor
-    for _ in range(9):
+    t_start = eng.t
+    while eng.t < t_start + 9.0:
         eng.step(Action.RECALL, Action.HOLD_SPACE)
     assert garen.at_fountain()
     assert len(garen.recalls) == 1
     assert garen.item_gold_spent > 450
 
     # Teleport back to own outer turret (4s channel)
-    for _ in range(5):
+    t_tp = eng.t
+    while eng.t < t_tp + 5.0:
         eng.step(Action.TELEPORT_LANE, Action.HOLD_SPACE)
     assert abs(garen.pos - BLUE_TURRET_POS) < 0.05
 
@@ -394,9 +400,13 @@ def test_replay_recording_and_html_export(tmp_path: Path) -> None:
 
 
 def test_2d_bush_aggro_drop_and_3d_replay(tmp_path: Path) -> None:
-    assert OBS_DIM == 56 + MAX_CHAMPION_SLOTS == 72
-    assert NUM_ACTIONS == 12
+    assert SIM_VERSION == "v2"
+    assert BASE_OBS_DIM == 76 + MAX_CHAMPION_SLOTS == 92
+    assert OBS_DIM == BASE_OBS_DIM * DEFAULT_FRAME_STACK == 184
+    assert NUM_ACTIONS == 14
     assert Action.BUSH_STEP == 11
+    assert Action.POKE_AA == 12
+    assert Action.SIDESTEP == 13
     assert len(TOP_BUSHES) == 3
 
     assert math.isclose(dist_2d(0.4, 0.0, 0.5, 0.0), 0.1, rel_tol=1e-6)
@@ -445,7 +455,7 @@ def test_2d_bush_aggro_drop_and_3d_replay(tmp_path: Path) -> None:
     eng2 = TopLaneSimEngine(seed=100)
     eng2.champs[0].pos = 0.50
     eng2.champs[0].lat = 0.0
-    for _ in range(3):
+    while eng2.t < 63.0:
         eng2.step(Action.BUSH_STEP, Action.HOLD_SPACE)
     assert eng2.champs[0].lat < -0.58
     assert eng2.champs[0].in_bush is True
@@ -972,8 +982,8 @@ def test_universal_multi_matchup_env_obs_slots_replay_and_playbook(tmp_path: Pat
         rc = info["red_champ"]
         seen_reds.add(rc)
         slot = CHAMPION_SLOT_ID[rc]
-        one_hot = list(obs[56:])
-        assert len(obs) == OBS_DIM == 72
+        one_hot = list(obs[76:BASE_OBS_DIM])
+        assert len(obs) == OBS_DIM == 184
         assert len(one_hot) == MAX_CHAMPION_SLOTS == 16
         assert one_hot[slot] == 1.0
         assert sum(one_hot) == 1.0
@@ -1119,6 +1129,80 @@ def test_replay_aa_motion_cooldown_and_xp_level_up(tmp_path: Path) -> None:
     render_replay_html(rec, out_2d)
     txt_2d = out_2d.read_text(encoding="utf-8")
     assert "sb-xp-diff" in txt_2d and "xpProgress" in txt_2d
+
+
+def test_v2_micro_obs_frame_stack_poke_aa_sidestep_and_dt() -> None:
+    # 1. Configurable decision_dt (0.5s default and 0.25s high-freq) & frame_stack
+    eng_05 = TopLaneSimEngine(decision_dt=DEFAULT_DECISION_DT, frame_stack=2, seed=50)
+    t0 = eng_05.t
+    obs1, _, _, _, _ = eng_05.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+    assert math.isclose(eng_05.t, t0 + 0.5, rel_tol=1e-6)
+    assert len(obs1) == BASE_OBS_DIM * 2 == 184
+    # Previous frame time (t=60 -> 0.0) sits in second stack slice; current frame sits in first slice
+    assert obs1[0] > obs1[BASE_OBS_DIM]
+
+    eng_025 = TopLaneSimEngine(decision_dt=0.25, frame_stack=1, seed=50)
+    obs_single, _, _, _, _ = eng_025.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+    assert math.isclose(eng_025.t, 60.25, rel_tol=1e-6)
+    assert len(obs_single) == BASE_OBS_DIM == 92
+
+    # 2. Trading stance observations: opp_just_aa_minion, opp_aa_cd, low_hp_allies, aggro
+    eng = TopLaneSimEngine(decision_dt=0.5, frame_stack=2, seed=51)
+    garen, ambessa = eng.champs[0], eng.champs[1]
+    garen.pos, garen.lat = 0.49, 0.0
+    ambessa.pos, ambessa.lat = 0.515, 0.0
+    ally_low = MinionEntity(
+        uid=7001,
+        side=0,
+        kind="melee",
+        pos=0.505,
+        lat=0.0,
+        hp=45.0,
+        max_hp=477.0,
+        ad=12.0,
+        attack_range=0.018,
+        gold_value=21,
+        xp_value=60,
+        aggro_target="champ",
+        aggro_timer=2.0,
+    )
+    eng.minions = [ally_low]
+    obs_before = eng.get_observation(0)
+    assert obs_before[59] > 0.0  # low_hp_allies > 0
+    assert obs_before[60] < 0.05  # nearest_low_ally_to_opp_dist is small
+    assert obs_before[62] > 0.0  # aggro_on_opp > 0
+
+    # Ambessa AAs the ally minion -> Garen observes opp_aa_cd > 0 and opp_just_aa_minion == 1.0
+    eng._perform_aa(ambessa, None, ally_low, 0.5)
+    obs_after_aa = eng.get_observation(0)
+    assert obs_after_aa[57] > 0.5  # opp_aa_cd_norm
+    assert obs_after_aa[58] == 1.0  # opp_just_aa_minion
+
+    # 3. POKE_AA lands AA without spending Q/W/E/R cooldowns, and Garen Q resets AA then puts AA on CD
+    eng.minions = []
+    garen.pos, ambessa.pos = 0.50, 0.515
+    garen.aa_cd = 0.0
+    garen.q_cd = 0.0
+    hp_before = ambessa.hp
+    assert eng.get_action_mask(0)[Action.POKE_AA] is True
+    eng.step(Action.POKE_AA, Action.HOLD_SPACE)
+    assert ambessa.hp < hp_before
+    assert garen.q_cd == 0.0  # Q was held!
+    assert garen.aa_cd > 0.0  # AA went on cooldown
+
+    # Garen Q immediately after AA triggers AA reset and refreshes aa_cd
+    garen.pos, ambessa.pos = 0.50, 0.515
+    eng._cast_q(garen, ambessa)
+    assert garen.aa_cd > 0.8
+
+    # 4. SIDESTEP shifts champion laterally away from opponent
+    eng_ss = TopLaneSimEngine(decision_dt=0.5, frame_stack=2, seed=52)
+    eng_ss.champs[0].pos, eng_ss.champs[0].lat = 0.50, 0.0
+    eng_ss.champs[1].pos, eng_ss.champs[1].lat = 0.525, 0.1
+    assert eng_ss.get_action_mask(0)[Action.SIDESTEP] is True
+    eng_ss.step(Action.SIDESTEP, Action.HOLD_SPACE)
+    assert abs(eng_ss.champs[0].lat) > 0.15
+
 
 
 

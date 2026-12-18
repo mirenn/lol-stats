@@ -34,9 +34,14 @@ for p in (RESEARCH_DIR, COLLECTOR_SRC):
 
 from toplane_sim import (  # noqa: E402
     ACTION_NAMES,
+    BASE_OBS_DIM,
+    DEFAULT_DECISION_DT,
+    DEFAULT_FRAME_STACK,
     DEFAULT_RUNES,
+    NUM_ACTIONS,
     OBS_DIM,
     RUNE_PRESETS,
+    SIM_VERSION,
     OpponentPoolPolicy,
     ScriptedPolicy,
     TopLaneMatchupEnv,
@@ -100,6 +105,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--red-rune-preset", default=None, choices=sorted(RUNE_PRESETS))
     parser.add_argument("--blue-spell", default="tp", choices=["tp", "ignite"])
     parser.add_argument("--red-spell", default="tp", choices=["tp", "ignite"])
+    parser.add_argument(
+        "--decision-dt",
+        type=float,
+        default=DEFAULT_DECISION_DT,
+        help="RL decision interval in seconds (default: 0.5; supports 0.25, 0.5, 1.0)",
+    )
+    parser.add_argument(
+        "--frame-stack",
+        type=int,
+        default=DEFAULT_FRAME_STACK,
+        help="Number of stacked observation frames for short-term memory (default: 2)",
+    )
     return parser.parse_args()
 
 
@@ -277,16 +294,24 @@ def main() -> int:
         },
     }
     cfg = preset_cfgs[args.preset]
+    dt_scale = max(1.0, 1.0 / max(0.25, args.decision_dt))
     stage_steps = cfg["stage_steps"]
     amb_stage_steps = cfg["amb_stage_steps"]
     self_play_steps = cfg["self_play_steps"]
     eval_episodes = args.eval_episodes if args.eval_episodes is not None else cfg["default_eval"]
     net_arch = list(args.net_arch) if args.net_arch else list(cfg["default_arch"])
-    ppo_n_steps = cfg["ppo_n_steps"]
+    ppo_n_steps = (
+        cfg["ppo_n_steps"]
+        if args.preset == "custom"
+        else int(min(2048, round(cfg["ppo_n_steps"] * dt_scale)))
+    )
     ppo_batch_size = cfg["ppo_batch_size"]
     ppo_n_epochs = cfg["ppo_n_epochs"]
+    gamma_eff = round(0.995 ** args.decision_dt, 5)
+    expected_obs_dim = BASE_OBS_DIM * args.frame_stack
     device_label = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU"
     print(
+        f"Sim={SIM_VERSION} (dt={args.decision_dt}s, stack={args.frame_stack}, obs={expected_obs_dim}, act={NUM_ACTIONS}, gamma={gamma_eff}) | "
         f"Device: {device_label} (cpus={os.cpu_count() or 1}) | Preset: {args.preset} | "
         f"StageSteps={stage_steps} | SelfPlay={self_play_steps:,} | NetArch={net_arch} | "
         f"Envs={args.n_envs} (subproc={bool(args.subproc and args.n_envs >= 2)})"
@@ -327,7 +352,7 @@ def main() -> int:
         stats_override[rc] = fetch_ddragon_champion_stats(rc)
 
     blue_runes = RUNE_PRESETS[args.blue_rune_preset]
-    print(f"OBS_DIM={OBS_DIM} | Blue={blue_champ} ({args.blue_spell.upper()}, {blue_runes.summary()})")
+    print(f"OBS_DIM={expected_obs_dim} (base={BASE_OBS_DIM} x stack={args.frame_stack}) | Blue={blue_champ} ({args.blue_spell.upper()}, {blue_runes.summary()})")
     for rc, w in zip(red_champs, champ_weights):
         st = stats_override[rc]
         print(
@@ -345,6 +370,8 @@ def main() -> int:
             red_spell=args.red_spell,
             champion_stats_override=stats_override,
             calibration_weights=calibration_data,
+            decision_dt=args.decision_dt,
+            frame_stack=args.frame_stack,
             seed=s,
         ).engine
 
@@ -430,6 +457,8 @@ def main() -> int:
                     opponent_policy_by_champ=opponent_policy_by_champ,
                     champion_stats_override=stats_override,
                     calibration_weights=calibration_data,
+                    decision_dt=args.decision_dt,
+                    frame_stack=args.frame_stack,
                     seed=args.seed + idx,
                 )
                 return ActionMasker(env, _mask_fn)
@@ -446,10 +475,12 @@ def main() -> int:
             raise FileNotFoundError(f"{role_label} checkpoint not found: {ckpt_path}")
         loaded = MaskablePPO.load(str(ckpt_path), env=env)
         obs_shape = tuple(getattr(loaded.observation_space, "shape", ()))
-        if obs_shape != (OBS_DIM,):
+        act_n = int(getattr(loaded.action_space, "n", -1))
+        if obs_shape != (expected_obs_dim,) or act_n != NUM_ACTIONS:
             raise ValueError(
-                f"{role_label} checkpoint {ckpt_path} has observation_space={obs_shape}, "
-                f"expected ({OBS_DIM},). Train a fresh universal base model for OBS_DIM={OBS_DIM}."
+                f"{role_label} checkpoint {ckpt_path} has obs={obs_shape}, actions={act_n}, "
+                f"expected obs=({expected_obs_dim},), actions={NUM_ACTIONS} for Sim {SIM_VERSION}. "
+                f"Train a fresh {SIM_VERSION} base model without --resume-blue-model."
             )
         return loaded
 
@@ -512,7 +543,7 @@ def main() -> int:
                     n_steps=ppo_n_steps,
                     batch_size=ppo_batch_size,
                     n_epochs=ppo_n_epochs,
-                    gamma=0.995,
+                    gamma=gamma_eff,
                     gae_lambda=0.95,
                     clip_range=0.15,
                     ent_coef=0.012,
@@ -645,7 +676,7 @@ def main() -> int:
                             n_steps=sp_n_steps,
                             batch_size=ppo_batch_size,
                             n_epochs=ppo_n_epochs,
-                            gamma=0.995,
+                            gamma=gamma_eff,
                             gae_lambda=0.95,
                             clip_range=0.15,
                             ent_coef=0.012,
@@ -1036,9 +1067,14 @@ def main() -> int:
     summary_path.write_text(
         json.dumps(
             {
+                "sim_version": SIM_VERSION,
+                "decision_dt": args.decision_dt,
+                "frame_stack": args.frame_stack,
+                "gamma": gamma_eff,
                 "elapsed_sec": round(time.monotonic() - t0, 2),
                 "preset": args.preset,
-                "obs_dim": OBS_DIM,
+                "obs_dim": expected_obs_dim,
+                "num_actions": NUM_ACTIONS,
                 "blue_champ": blue_champ,
                 "red_champ": primary_red,
                 "red_champs": red_champs,

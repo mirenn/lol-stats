@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .champions import ITEMS
-from .mechanics import ACTION_NAMES, XP_THRESHOLDS, TopLaneSimEngine
+from .mechanics import ACTION_NAMES, SIM_VERSION, XP_THRESHOLDS, TopLaneSimEngine
 
 
 def record_episode_replay(
@@ -39,6 +39,9 @@ def record_episode_replay(
 
     return {
         "meta": {
+            "sim_version": SIM_VERSION,
+            "decision_dt": engine.decision_dt,
+            "frame_stack": engine.frame_stack,
             "blue_champ": engine.blue_champ_key,
             "red_champ": engine.red_champ_key,
             "seed": engine.base_seed,
