@@ -12,6 +12,7 @@ dependencies = [
   "boto3>=1.35",
   "python-dotenv>=1.0",
   "mcp>=1.2.0",
+  "google-auth[requests]>=2.35",
 ]
 
 [project.scripts]

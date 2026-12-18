@@ -14,6 +14,8 @@ from .db import load_ai_guides_for_patch, upsert_ai_guide
 
 logger = logging.getLogger(__name__)
 
+CLOUD_PLATFORM_SCOPES: tuple[str, ...] = ("https://www.googleapis.com/auth/cloud-platform",)
+
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_GUIDE_MODEL = "gemini-4-neon"
 USD_TO_JPY_REF = 155.0
@@ -387,6 +389,44 @@ def build_generate_content_url(
     return f"{GEMINI_API_BASE}/{model}:generateContent"
 
 
+def load_vertex_service_account_credentials(
+    *,
+    credentials_path: str = "",
+    credentials_json: str = "",
+) -> tuple[Any, str]:
+    """Load Google Service Account credentials and return (credentials, detected_project_id)."""
+    from google.oauth2 import service_account
+
+    info: dict[str, Any] | None = None
+    if credentials_json.strip():
+        info = json.loads(credentials_json)
+    elif credentials_path.strip():
+        path = Path(credentials_path.strip()).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"Service account JSON file not found: {path}")
+        info = json.loads(path.read_text(encoding="utf-8"))
+
+    if not info:
+        return None, ""
+
+    creds = service_account.Credentials.from_service_account_info(
+        info, scopes=list(CLOUD_PLATFORM_SCOPES)
+    )
+    project_id = str(info.get("project_id") or "").strip()
+    return creds, project_id
+
+
+def get_bearer_token(credentials: Any) -> str:
+    """Refresh (if needed) and return an OAuth2 Bearer token from google-auth credentials."""
+    from google.auth.transport.requests import Request
+
+    if not credentials.valid or not credentials.token:
+        credentials.refresh(Request())
+    if not credentials.token:
+        raise RuntimeError("Failed to obtain OAuth2 access token from service account credentials")
+    return str(credentials.token)
+
+
 def call_gemini_generate_guide(
     client: httpx.Client,
     *,
@@ -395,6 +435,7 @@ def call_gemini_generate_guide(
     prompt: str,
     vertex_project: str = "",
     vertex_location: str = "global",
+    bearer_token: str = "",
     max_retries: int = 2,
 ) -> tuple[dict[str, Any], int, int]:
     """Call Gemini REST API (AI Studio or Vertex AI) with structured JSON output."""
@@ -419,10 +460,11 @@ def call_gemini_generate_guide(
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         "generationConfig": generation_config,
     }
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": api_key,
-    }
+    headers = {"Content-Type": "application/json"}
+    if bearer_token:
+        headers["Authorization"] = f"Bearer {bearer_token}"
+    else:
+        headers["x-goog-api-key"] = api_key
 
     last_exc: Exception | None = None
     for attempt in range(max_retries + 1):
@@ -599,10 +641,12 @@ def generate_ai_guides(
     conn: sqlite3.Connection,
     *,
     output_dir: Path,
-    api_key: str,
+    api_key: str = "",
     model: str = DEFAULT_GUIDE_MODEL,
     vertex_project: str = "",
     vertex_location: str = "global",
+    credentials_path: str = "",
+    credentials_json: str = "",
     patch: str | None = None,
     max_guides: int = 20,
     max_cost_usd: float = 0.50,
@@ -715,9 +759,16 @@ def generate_ai_guides(
             "updatedJsonFiles": updated_files,
         }
 
-    if not api_key:
+    sa_creds, sa_project = load_vertex_service_account_credentials(
+        credentials_path=credentials_path,
+        credentials_json=credentials_json,
+    )
+    effective_vertex_project = vertex_project.strip() or (sa_project if sa_creds else "")
+
+    if not api_key and sa_creds is None:
         raise ValueError(
-            "GEMINI_API_KEY is required to generate AI guides (set it in .env or environment)."
+            "GEMINI_API_KEY or Google Service Account credentials "
+            "(GOOGLE_APPLICATION_CREDENTIALS / GOOGLE_APPLICATION_CREDENTIALS_JSON) is required."
         )
 
     generated = 0
@@ -761,13 +812,15 @@ def generate_ai_guides(
             )
 
             try:
+                bearer = get_bearer_token(sa_creds) if sa_creds is not None else ""
                 raw_json, p_tok, o_tok = call_gemini_generate_guide(
                     client,
                     api_key=api_key,
                     model=model,
                     prompt=prompt,
-                    vertex_project=vertex_project,
+                    vertex_project=effective_vertex_project,
                     vertex_location=vertex_location,
+                    bearer_token=bearer,
                 )
                 guide = normalize_guide_payload(
                     raw_json,

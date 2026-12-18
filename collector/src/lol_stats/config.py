@@ -84,6 +84,8 @@ class Settings:
     gemini_guide_model: str = "gemini-4-neon"
     gemini_vertex_project: str = ""
     gemini_vertex_location: str = "global"
+    google_credentials_path: str = ""
+    google_credentials_json: str = ""
 
 
 def load_settings(
@@ -144,4 +146,6 @@ def load_settings(
         gemini_vertex_location=(
             os.getenv("GEMINI_VERTEX_LOCATION", "global").strip() or "global"
         ),
+        google_credentials_path=os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "").strip(),
+        google_credentials_json=os.getenv("GOOGLE_APPLICATION_CREDENTIALS_JSON", "").strip(),
     )

@@ -1,7 +1,11 @@
-# Environment variables
+# Environment variables & service account secrets
 .env
 .env.*
 !.env.example
+secrets/
+*service-account*.json
+gcp-*.json
+gen-lang-client-*.json
 
 # Python / Collector / Research
 __pycache__/

@@ -358,6 +358,8 @@ def main(argv: list[str] | None = None) -> int:
                     else settings.gemini_vertex_project
                 ),
                 vertex_location=args.vertex_location or settings.gemini_vertex_location,
+                credentials_path=settings.google_credentials_path,
+                credentials_json=settings.google_credentials_json,
                 patch=args.patch,
                 max_guides=args.max_guides,
                 max_cost_usd=args.max_cost_usd,

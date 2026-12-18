@@ -33,6 +33,7 @@ jobs:
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
         run: |
           if [ -z "$RIOT_API_KEY" ]; then
             echo "::warning::RIOT_API_KEY secret is not configured yet. Skipping collection and deployment."
@@ -50,7 +51,7 @@ jobs:
           else
             echo "has_cf=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ -n "$GEMINI_API_KEY" ]; then
+          if [ -n "$GEMINI_API_KEY" ] || [ -n "$GOOGLE_APPLICATION_CREDENTIALS_JSON" ]; then
             echo "has_gemini=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_gemini=false" >> "$GITHUB_OUTPUT"
@@ -101,6 +102,7 @@ jobs:
         working-directory: collector
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
           GEMINI_GUIDE_MODEL: ${{ vars.GEMINI_GUIDE_MODEL || 'gemini-4-neon' }}
           GEMINI_VERTEX_PROJECT: ${{ vars.GEMINI_VERTEX_PROJECT || '' }}
           GEMINI_VERTEX_LOCATION: ${{ vars.GEMINI_VERTEX_LOCATION || 'global' }}
