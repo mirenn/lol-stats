@@ -777,14 +777,14 @@ def test_ksante_stats_kit_q3_w_e_r_all_out() -> None:
     assert ks.ksante_q_stacks == 0
     assert garen.suppress_rem > 0.0
 
-    # W (Path Maker) gives 45% DR & E (Footwork) gives shield
+    # W (Path Maker) gives 40% DR & E (Footwork) gives shield
     eng._cast_w(ks)
     assert ks.w_dr_rem > 0.0
     raw_in = 200.0
     hp_before = garen.hp
     ks.hp = ks.max_hp
     dealt_during_w = eng._deal_damage_to_champ(0, ks, raw_in, damage_type="true")
-    assert math.isclose(dealt_during_w, raw_in * 0.55, rel_tol=1e-5)
+    assert math.isclose(dealt_during_w, raw_in * 0.60, rel_tol=1e-5)
     ks.hp = ks.max_hp
     eng._cast_e(ks, garen)
     assert ks.shield >= 50.0
@@ -847,4 +847,32 @@ def test_garen_vs_ksante_env_replay_and_playbook(tmp_path: Path) -> None:
     assert pb_path.is_file()
     assert "パスメーカー" in report
     assert "オールアウト" in report
+
+
+def test_shop_never_rebuys_superseded_components_or_boots() -> None:
+    eng = TopLaneSimEngine(blue_champ="Garen", red_champ="KSante", seed=77)
+    garen, ks = eng.champs[0], eng.champs[1]
+
+    # Simulate multiple recalls with abundant gold for both Garen and K'Sante
+    for _ in range(5):
+        garen.current_gold += 2500.0
+        ks.current_gold += 2500.0
+        eng._complete_recall_and_shop(garen, from_channel=True)
+        eng._complete_recall_and_shop(ks, from_channel=True)
+
+    # Neither champion may ever re-buy Boots (1001) once upgraded to Plated Steelcaps (3047)
+    assert 3047 in ks.items and 1001 not in ks.items
+    assert 3047 in garen.items and 1001 not in garen.items
+    # K'Sante must not re-buy Cloth Armor (1029), Chain Vest (1031), or Kindlegem (3067) after Iceborn/Thornmail/Jak'Sho
+    assert 6662 in ks.items
+    assert 1029 not in ks.items and 1031 not in ks.items and 3067 not in ks.items
+    assert len(ks.items) <= 6 and len(garen.items) <= 6
+    assert len(ks.items) == len(set(ks.items))
+    assert len(garen.items) == len(set(garen.items))
+    # Subsequent recall with extra gold spends nothing (no duplicate items left in build path)
+    gold_before = ks.current_gold
+    assert eng._can_afford_any_item(ks) is False
+    eng._complete_recall_and_shop(ks, from_channel=True)
+    assert ks.current_gold == gold_before
+
 

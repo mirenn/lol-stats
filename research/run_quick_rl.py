@@ -634,8 +634,8 @@ def main() -> int:
         amb_final_env.close()
 
         # Stage 4d: Symmetric final Blue counter-tune vs updated Red pool
-        model.lr_schedule = lambda _: 7.5e-5
-        garen_final_pool = OpponentPoolPolicy(
+        model.lr_schedule = lambda _: 1.0e-4
+        blue_final_pool = OpponentPoolPolicy(
             [
                 ScriptedPolicy(red_champ, profile="standard", seed=args.seed + 30),
                 ScriptedPolicy(red_champ, profile="aggressive", seed=args.seed + 31),
@@ -644,13 +644,13 @@ def main() -> int:
             weights=[0.25, 0.25, 0.50],
             seed=args.seed + 32,
         )
-        garen_final_env = build_vec_env("standard", agent_side=0, opponent_policy=garen_final_pool)
+        garen_final_env = build_vec_env("standard", agent_side=0, opponent_policy=blue_final_pool)
         model.set_env(garen_final_env)
-        print(f"[Stage 4d] Final symmetric counter-tuning {blue_champ} vs {red_champ} Pool ({final_amb_steps:,} steps)...")
+        print(f"[Stage 4d] Final symmetric counter-tuning {blue_champ} vs {red_champ} Pool ({self_play_steps:,} steps)...")
         model.learn(
-            total_timesteps=final_amb_steps,
+            total_timesteps=self_play_steps,
             reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4d-Gar", final_amb_steps),
+            callback=_StepProgressCallback("Stage 4d-Gar", self_play_steps),
         )
         garen_final_env.close()
 

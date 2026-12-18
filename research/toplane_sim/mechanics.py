@@ -47,9 +47,9 @@ AMBESSA_Q1_RANGE = 0.056
 AMBESSA_Q2_RANGE = 0.062
 AMBESSA_E_RANGE = 0.048
 R_AMBESSA_RANGE = 0.075
-KSANTE_Q_RANGE = 0.050
-KSANTE_W_RANGE = 0.055
-KSANTE_E_RANGE = 0.045
+KSANTE_Q_RANGE = 0.044
+KSANTE_W_RANGE = 0.042
+KSANTE_E_RANGE = 0.040
 R_KSANTE_RANGE = 0.055
 MINION_BODY_RADIUS = 0.010
 
@@ -165,6 +165,7 @@ class ChampionState:
     solo_kills: int = 0
     plates_taken: int = 0
     items: list[int] = field(default_factory=list)
+    purchased_items: set[int] = field(default_factory=set)
 
     # Cooldowns
     aa_cd: float = 0.0
@@ -465,7 +466,8 @@ class TopLaneSimEngine:
         stats = self.stats_catalog[champ_key]
         kit = CHAMPION_KITS[champ_key]
         starter = ITEMS[starting_item]
-        start_pos = 0.27 if side == 0 else 0.73  # Walking to lane at 1:00
+        start_pos = (0.27 if side == 0 else 0.73) + self.rng.uniform(-0.008, 0.008)
+        start_lat = self.rng.uniform(-0.12, 0.12)
         start_facing = 0.0 if side == 0 else math.pi
         c = ChampionState(
             side=side,
@@ -476,7 +478,7 @@ class TopLaneSimEngine:
             skill_order=skill_order,
             starting_item=starting_item,
             pos=start_pos,
-            lat=0.0,
+            lat=start_lat,
             facing=start_facing,
             in_bush=False,
             hp=stats.hp,
@@ -484,6 +486,7 @@ class TopLaneSimEngine:
             resource=stats.max_resource,
             max_resource=stats.max_resource,
             items=[starting_item],
+            purchased_items={starting_item},
             item_gold_spent=starter.cost,
             current_gold=500.0 - starter.cost,
             total_gold=500.0,
@@ -740,7 +743,7 @@ class TopLaneSimEngine:
         if is_aa:
             dmg *= target.aa_mitigation_mult()
         if target.w_dr_rem > 0.0:
-            dmg *= 0.55 if target.champion_key == "KSante" else 0.70
+            dmg *= 0.60 if target.champion_key == "KSante" else 0.70
 
         if attacker_side is not None and not from_minion and not from_turret and trigger_runes:
             if target.bp_active_rem > 0.0 and target.bp_procs_rem > 0:
@@ -880,11 +883,19 @@ class TopLaneSimEngine:
             "lat": round(death_lat, 3),
         })
 
+    def _is_item_owned_or_superseded(self, c: ChampionState, target_id: int) -> bool:
+        if target_id in c.purchased_items or c.has_item(target_id):
+            return True
+        return any(target_id in ITEMS[owned].replaces for owned in c.items if owned in ITEMS)
+
     def _can_afford_any_item(self, c: ChampionState) -> bool:
         for target_id in c.build_path:
-            if c.has_item(target_id):
+            if self._is_item_owned_or_superseded(c, target_id):
                 continue
             spec = ITEMS[target_id]
+            replaced_count = sum(1 for rep_id in spec.replaces if rep_id in c.items)
+            if replaced_count == 0 and len(c.items) >= 6:
+                continue
             refund = sum(ITEMS[rep_id].cost for rep_id in spec.replaces if rep_id in c.items)
             effective_cost = max(0, spec.cost - refund)
             if c.current_gold >= effective_cost:
@@ -909,7 +920,7 @@ class TopLaneSimEngine:
 
         bought: list[int] = []
         for target_id in c.build_path:
-            if c.has_item(target_id):
+            if self._is_item_owned_or_superseded(c, target_id):
                 continue
             spec = ITEMS[target_id]
             refund = 0
@@ -918,12 +929,16 @@ class TopLaneSimEngine:
                 if rep_id in c.items:
                     refund += ITEMS[rep_id].cost
                     replaced_ids.append(rep_id)
+            if not replaced_ids and len(c.items) >= 6:
+                continue
             effective_cost = max(0, spec.cost - refund)
             if c.current_gold >= effective_cost:
                 c.current_gold -= effective_cost
                 for rep_id in replaced_ids:
                     c.items.remove(rep_id)
                 c.items.append(target_id)
+                c.purchased_items.add(target_id)
+                c.purchased_items.update(spec.replaces)
                 c.item_gold_spent += effective_cost
                 bought.append(target_id)
                 old_max = c.max_hp
@@ -1060,28 +1075,28 @@ class TopLaneSimEngine:
             self._face_target(c, opp.pos, opp.lat)
 
         hit = False
-        if not opp.is_dead and dist <= (KSANTE_Q_RANGE + (0.012 if is_q3 else 0.0)):
+        if not opp.is_dead and dist <= (KSANTE_Q_RANGE + (0.010 if is_q3 else 0.0)):
             hit = True
-            raw = 70.0 + 25.0 * (c.q_rank - 1) + 0.40 * c.total_ad() + 0.35 * (c.bonus_armor() + c.bonus_mr())
+            raw = 50.0 + 25.0 * (c.q_rank - 1) + 0.35 * c.total_ad() + 0.30 * (c.bonus_armor() + c.bonus_mr())
             dealt = self._deal_damage_to_champ(
                 c.side,
                 opp,
                 raw,
                 damage_type="physical",
-                armor_pen_pct=0.25 if c.ksante_all_out_rem > 0.0 else 0.0,
+                armor_pen_pct=0.20 if c.ksante_all_out_rem > 0.0 else 0.0,
             )
             if c.ksante_all_out_rem > 0.0 and dealt > 0.0:
-                c.hp = min(c.max_hp, c.hp + dealt * 0.12)
+                c.hp = min(c.max_hp, c.hp + dealt * 0.10)
             c.ksante_mark_rem = 4.0
             ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
-            opp.slow_rem = max(opp.slow_rem, 1.2 * ten)
+            opp.slow_rem = max(opp.slow_rem, 0.6 * ten)
             if is_q3:
-                opp.suppress_rem = max(opp.suppress_rem, 0.55 * ten)
+                opp.suppress_rem = max(opp.suppress_rem, 0.45 * ten)
                 dx = c.pos - opp.pos
                 if abs(dx) > 1e-4:
-                    opp.pos = max(0.03, min(0.97, opp.pos + math.copysign(min(0.014, abs(dx)), dx)))
+                    opp.pos = max(0.03, min(0.97, opp.pos + math.copysign(min(0.010, abs(dx)), dx)))
 
-        minion_dmg = 65.0 + 20.0 * (c.q_rank - 1) + 0.35 * (c.bonus_armor() + c.bonus_mr())
+        minion_dmg = 55.0 + 20.0 * (c.q_rank - 1) + 0.25 * (c.bonus_armor() + c.bonus_mr())
         for m in self.minions:
             if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= KSANTE_Q_RANGE:
                 m.hp -= minion_dmg
@@ -1100,30 +1115,30 @@ class TopLaneSimEngine:
         })
 
     def _cast_w_ksante(self, c: ChampionState, opp: ChampionState) -> None:
-        c.w_dr_rem = 1.25
+        c.w_dr_rem = 1.0
         defensive = (c.hp / max(1.0, c.max_hp)) < 0.35 or opp.e_spin_rem > 0.0
-        self._ksante_dash(c, opp, 0.020, defensive=defensive)
+        self._ksante_dash(c, opp, 0.014, defensive=defensive)
         hit = False
-        if not defensive and not opp.is_dead and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= KSANTE_W_RANGE:
+        if not defensive and not opp.is_dead and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= 0.036:
             hit = True
             raw = (
-                45.0
-                + 25.0 * (c.w_rank - 1)
-                + 0.50 * (c.bonus_armor() + c.bonus_mr())
-                + 0.06 * opp.max_hp
+                40.0
+                + 20.0 * (c.w_rank - 1)
+                + 0.40 * (c.bonus_armor() + c.bonus_mr())
+                + 0.05 * opp.max_hp
             )
             dealt = self._deal_damage_to_champ(
                 c.side,
                 opp,
                 raw,
                 damage_type="physical",
-                armor_pen_pct=0.25 if c.ksante_all_out_rem > 0.0 else 0.0,
+                armor_pen_pct=0.20 if c.ksante_all_out_rem > 0.0 else 0.0,
             )
             if c.ksante_all_out_rem > 0.0 and dealt > 0.0:
-                c.hp = min(c.max_hp, c.hp + dealt * 0.12)
+                c.hp = min(c.max_hp, c.hp + dealt * 0.10)
             c.ksante_mark_rem = 4.0
             ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
-            opp.suppress_rem = max(opp.suppress_rem, 0.65 * ten)
+            opp.suppress_rem = max(opp.suppress_rem, 0.50 * ten)
         self._log_replay_event({
             "type": "cast",
             "side": c.side,
@@ -1134,10 +1149,10 @@ class TopLaneSimEngine:
         })
 
     def _cast_e_ksante(self, c: ChampionState, opp: ChampionState) -> None:
-        c.w_shield_rem = 2.5
-        c.shield = max(c.shield, 50.0 + 35.0 * (c.e_rank - 1) + 0.10 * c.bonus_hp())
+        c.w_shield_rem = 2.0
+        c.shield = max(c.shield, 50.0 + 30.0 * (c.e_rank - 1) + 0.08 * c.bonus_hp())
         defensive = (c.hp / max(1.0, c.max_hp)) < 0.45 or opp.e_spin_rem > 0.0
-        self._ksante_dash(c, opp, 0.024, defensive=defensive)
+        self._ksante_dash(c, opp, 0.018, defensive=defensive)
         self._log_replay_event({
             "type": "cast",
             "side": c.side,
@@ -1153,7 +1168,7 @@ class TopLaneSimEngine:
         c.resource -= c.kit.r_cost
         c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
         res_pool = c.bonus_armor() + c.bonus_mr()
-        c.ksante_all_out_rem = 15.0
+        c.ksante_all_out_rem = 12.0
         c.ksante_r_bonus_ad = 12.0 * c.r_rank + 0.35 * res_pool
         c.max_hp = c.computed_max_hp()
         c.hp = min(c.hp, c.max_hp)
@@ -1174,9 +1189,9 @@ class TopLaneSimEngine:
             opp,
             raw,
             damage_type="physical",
-            armor_pen_pct=0.25,
+            armor_pen_pct=0.20,
         )
-        c.hp = min(c.max_hp, c.hp + dealt * 0.12)
+        c.hp = min(c.max_hp, c.hp + dealt * 0.10)
         self._try_cast_ignite(c, opp)
         self._log_replay_event({
             "type": "cast",
@@ -1486,7 +1501,7 @@ class TopLaneSimEngine:
                         c.resource = min(c.max_resource, c.resource + 55.0)
                 elif c.champion_key == "KSante":
                     if c.ksante_all_out_rem > 0.0:
-                        armor_pen = 0.25
+                        armor_pen = 0.20
                     if c.ksante_mark_rem > 0.0:
                         mark_pct = 0.02 if c.ksante_all_out_rem > 0.0 else 0.015
                         raw += 15.0 + 3.0 * c.level + mark_pct * target_champ.max_hp
@@ -1505,7 +1520,7 @@ class TopLaneSimEngine:
                     armor_pen_pct=armor_pen,
                 )
                 if c.champion_key == "KSante" and c.ksante_all_out_rem > 0.0 and dealt > 0.0:
-                    c.hp = min(c.max_hp, c.hp + dealt * 0.12)
+                    c.hp = min(c.max_hp, c.hp + dealt * 0.10)
                 lifesteal = sum(ITEMS[iid].lifesteal for iid in c.items if iid in ITEMS)
                 if lifesteal > 0.0:
                     heal = dealt * lifesteal * (0.6 if c.grievous_rem > 0.0 else 1.0)

@@ -250,7 +250,7 @@ def _probe_counterfactual_micro_rules(
     if red_champ == "KSante":
         scenarios = [
             (0, int(Action.TRADE_Q), 4, "ガレン Q vs カサンテ W(パスメーカー)軽減中", "相手W軽減中", "相手W CD中", _s_ks_w_up, _s_ks_w_down,
-             "カサンテが `W`（パスメーカー 45%軽減）構え中は `TRADE_Q` を叩き込まず、終了後の CD 窓まで `HOLD_SPACE`/`LAST_HIT` で待つ"),
+             "カサンテが `W`（パスメーカー 40%軽減）構え中は `TRADE_Q` を叩き込まず、終了後の CD 窓まで `HOLD_SPACE`/`LAST_HIT` で待つ"),
             (0, int(Action.EXTENDED_E), 4, "ガレン E vs カサンテ W構え/ボーンアーマー", "相手防御展開中", "相手防御CD中", _s_amb_bp_up, _s_amb_bp_down,
              "カサンテの軽減ウィンドウ中に `E` を吐くとアーマー低下も通しづらいため、防御が切れてから `E` 回転で防御を削る"),
             (1, int(Action.EXTENDED_E), 4, "カサンテ E/Q仕掛け vs ガレン Q温存", "相手Q(サイレンス)可能", "相手Q CD中", _s_garen_q_up, _s_garen_q_down,
@@ -258,7 +258,7 @@ def _probe_counterfactual_micro_rules(
             (1, int(Action.ALL_IN_R), 6, "Lv6 カサンテ R(オールアウト) vs ガレン E回転中", "相手E回転中", "相手E CD中", _s_garen_e_spin, _s_garen_e_down,
              "ガレンの `E` 回転中に `R`（最大HPが65%に減少）を切ると逆に確殺ラインへ入るため、`E` 終了まで `W` や `Q` で耐えてから `R` を切る"),
             (0, int(Action.ALL_IN_R), 6, "Lv6 ガレン R(敵HP42%) vs カサンテ Eシールド+W軽減", "相手W+E防御中", "相手防御CD中", _s_low_ks_def_up, _s_low_ks_def_down,
-             "確定ダメージのガレン `R` でもカサンテ `E` シールドと `W` 軽減(45%)には吸われるため、両方を吐かせた直後に `R` を叩き込む"),
+             "確定ダメージのガレン `R` でもカサンテ `E` シールドと `W` 軽減(40%)には吸われるため、両方を吐かせた直後に `R` を叩き込む"),
         ]
     else:
         scenarios = [

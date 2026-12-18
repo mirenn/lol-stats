@@ -219,8 +219,8 @@ CHAMPION_KITS: dict[str, ChampionKit] = {
     ),
     "KSante": ChampionKit(
         key="KSante",
-        q_cd=(3.5, 3.5, 3.5, 3.5, 3.5),
-        q_cost=20.0,
+        q_cd=(4.0, 3.75, 3.5, 3.25, 3.0),
+        q_cost=28.0,
         w_cd=(14.0, 13.0, 12.0, 11.0, 10.0),
         w_cost=45.0,
         e_cd=(10.0, 9.5, 9.0, 8.5, 8.0),
