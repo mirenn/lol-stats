@@ -54,11 +54,12 @@ from toplane_sim import (  # noqa: E402
     render_replay_html,
 )
 
-VALID_RED_CHAMPS = ("Ambessa", "KSante", "Aatrox")
+VALID_RED_CHAMPS = ("Ambessa", "KSante", "Aatrox", "Teemo")
 DEFAULT_RED_RUNE_PRESET = {
     "Ambessa": "ambessa_conqueror",
     "KSante": "ksante_grasp",
     "Aatrox": "aatrox_conqueror",
+    "Teemo": "teemo_grasp",
 }
 
 

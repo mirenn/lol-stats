@@ -3,7 +3,7 @@ param(
     [string]$Gpu = "T4",
     [ValidateSet("quick", "colab_pro", "deep", "custom")]
     [string]$Preset = "colab_pro",
-    [ValidateSet("Ambessa", "KSante", "Aatrox")]
+    [ValidateSet("Ambessa", "KSante", "Aatrox", "Teemo")]
     [string]$RedChamp = "Ambessa",
     [string]$RedChamps = "",
     [string]$FocusChamp = "",

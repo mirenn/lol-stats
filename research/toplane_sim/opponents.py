@@ -148,6 +148,11 @@ class ScriptedPolicy:
                     q_window_open = engine is not None and engine.champs[side].aatrox_q_window > 0.0
                     if q_ready and (q_window_open or self.rng.random() < 0.45):
                         return _valid(Action.TRADE_Q)
+                elif self.champion_key == "Teemo":
+                    if dist_opp <= 0.055 and self_aa_ready and (mask is None or mask[Action.POKE_AA]) and self.rng.random() < 0.50:
+                        return _valid(Action.POKE_AA)
+                    if q_ready and dist_opp <= 0.052 and self.rng.random() < 0.35:
+                        return _valid(Action.TRADE_Q)
                 else:
                     if q_ready and self.rng.random() < 0.35:
                         return _valid(Action.TRADE_Q)
@@ -189,6 +194,9 @@ class ScriptedPolicy:
         if not opp_dead and dist_opp <= 0.095 and self_hp >= 0.40:
             if self.champion_key == "Aatrox":
                 if self_lvl >= 6.0 and r_ready and opp_hp < (0.68 if self.profile == "aggressive" else 0.58) and dist_opp <= 0.09:
+                    return _valid(Action.ALL_IN_R)
+            elif self.champion_key == "Teemo":
+                if self_lvl >= 6.0 and r_ready and dist_opp <= 0.065 and self_res >= 0.25 and (opp_hp < 0.72 or dist_opp <= 0.036):
                     return _valid(Action.ALL_IN_R)
             else:
                 if self_lvl >= 6.0 and r_ready and opp_hp < (0.45 if self.profile == "aggressive" else 0.38):
@@ -315,6 +323,24 @@ class ScriptedPolicy:
                     if q_ready and e_ready and 0.035 <= dist_opp <= 0.074 and (mask is None or mask[Action.EXTENDED_E]):
                         return _valid(Action.EXTENDED_E)
                     if q_ready and dist_opp <= 0.056 and (self.profile == "aggressive" or self.rng.random() < 0.65):
+                        return _valid(Action.TRADE_Q)
+            elif self.champion_key == "Teemo":
+                # Ranged top-lane spacing: kite with W if melee gap-closes, save Blind Q for melee engage, poke AA at max range
+                if dist_opp <= 0.034:
+                    if q_ready and self_res >= 0.22 and (mask is None or mask[Action.TRADE_Q]):
+                        return _valid(Action.TRADE_Q)
+                    if w_ready and (mask is None or mask[Action.DEFENSIVE_W]):
+                        return _valid(Action.DEFENSIVE_W)
+                    if mask is None or mask[Action.SIDESTEP]:
+                        return _valid(Action.SIDESTEP)
+                if 0.032 <= dist_opp <= 0.056 and aggro_on_self <= 3.0:
+                    if self_aa_ready and (mask is None or mask[Action.POKE_AA]) and (
+                        self.profile == "aggressive" or self.rng.random() < 0.75
+                    ):
+                        return _valid(Action.POKE_AA)
+                    if q_ready and self_res >= 0.35 and dist_opp <= 0.054 and (
+                        self.profile == "aggressive" or self.rng.random() < 0.40
+                    ):
                         return _valid(Action.TRADE_Q)
             else:
                 if (

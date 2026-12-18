@@ -1204,6 +1204,129 @@ def test_v2_micro_obs_frame_stack_poke_aa_sidestep_and_dt() -> None:
     assert abs(eng_ss.champs[0].lat) > 0.15
 
 
+def test_teemo_ranged_blind_poison_traps_replay_and_playbook(tmp_path: Path) -> None:
+    env = TopLaneMatchupEnv(
+        blue_champ="Garen",
+        red_champ="Teemo",
+        blue_runes=RUNE_PRESETS["garen_phase_rush"],
+        red_runes=RUNE_PRESETS["teemo_grasp"],
+        seed=111,
+    )
+    eng = env.engine
+    garen, teemo = eng.champs[0], eng.champs[1]
+    assert teemo.stats.champion_id == 17
+    assert teemo.is_ranged() is True
+    assert teemo.starting_item == 1056  # Doran's Ring
+    assert teemo.total_ap() >= 18.0
+    assert CHAMPION_SLOT_ID["Teemo"] == 4
+
+    # 1. Ranged AA hits from 0.042 (beyond melee 0.022) and applies E Toxic Shot poison DoT
+    garen.pos, teemo.pos = 0.500, 0.542
+    garen.lat = teemo.lat = 0.0
+    hp_g0 = garen.hp
+    eng._perform_aa(teemo, garen, None, 0.5)
+    assert garen.hp < hp_g0
+    assert garen.poison_dot_rem > 3.0 and garen.poison_dps > 0.0
+    hp_after_aa = garen.hp
+    eng._step_champ_timers_and_dots(garen, teemo, 1.0)
+    assert garen.hp < hp_after_aa  # Poison ticked
+
+    # 2. Q Blinding Dart blinds Garen -> Garen AA & Q miss (0 dmg), while Garen E & R still hit
+    eng._grant_xp(garen, 2500)
+    eng._grant_xp(teemo, 2500)
+    garen.pos, teemo.pos = 0.500, 0.515
+    teemo.hp = teemo.max_hp
+    teemo.resource = teemo.max_resource
+    teemo.q_cd = 0.0
+    eng._cast_q(teemo, garen)
+    assert garen.blind_rem > 1.5
+    assert eng.get_observation(0)[18] == 1.0  # Garen observes blind
+
+    hp_t_before_blind_hits = teemo.hp
+    garen.aa_cd = 0.0
+    eng._perform_aa(garen, teemo, None, 0.5)
+    assert teemo.hp == hp_t_before_blind_hits  # AA missed!
+    garen.q_cd = 0.0
+    eng._cast_q(garen, teemo)
+    assert teemo.hp == hp_t_before_blind_hits  # Garen Q missed!
+    assert teemo.silence_rem == 0.0
+
+    # Garen E and R pierce Blind
+    garen.e_cd = 0.0
+    eng._cast_e(garen, teemo)
+    eng._step_champ_timers_and_dots(garen, teemo, 0.5)
+    assert teemo.hp < hp_t_before_blind_hits
+    hp_before_r = teemo.hp
+    garen.r_cd = 0.0
+    eng._cast_r(garen, teemo)
+    assert teemo.hp < hp_before_r
+
+    # 3. W Move Quick & Guerrilla Warfare bush exit AS boost
+    teemo.hp = teemo.max_hp
+    teemo.in_bush = True
+    teemo.teemo_was_in_bush = True
+    as_before = teemo.attack_speed()
+    teemo.in_bush = False
+    eng._step_champ_timers_and_dots(teemo, garen, 0.5)
+    assert teemo.teemo_passive_as_rem > 0.0
+    assert teemo.attack_speed() > as_before
+
+    ms_before = teemo.move_speed_norm()
+    teemo.w_cd = 0.0
+    teemo.resource = teemo.max_resource
+    eng._cast_w(teemo)
+    assert teemo.move_speed_norm() > ms_before
+
+    # 4. R Noxious Trap arms and detonates when Garen walks onto it
+    teemo.r_cd = 0.0
+    teemo.resource = teemo.max_resource
+    garen.pos, teemo.pos = 0.500, 0.530
+    garen.poison_dot_rem = 0.0
+    garen.slow_rem = 0.0
+    eng._cast_r(teemo, garen)
+    assert len(eng.traps) == 1
+    tr = eng.traps[0]
+    tr.arm_timer = 0.0
+    garen.pos, garen.lat = tr.pos, tr.lat
+    eng._step_minions_and_turrets(0.5)
+    assert len(eng.traps) == 0
+    assert garen.slow_rem > 2.0 and garen.poison_dot_rem > 2.0
+
+    # 5. Replay 3D & Playbook & 4-champion Universal Env sampling
+    def make_teemo_eng(s: int) -> TopLaneSimEngine:
+        return TopLaneMatchupEnv(
+            blue_champ="Garen",
+            red_champ="Teemo",
+            blue_runes=RUNE_PRESETS["garen_phase_rush"],
+            red_runes=RUNE_PRESETS["teemo_grasp"],
+            seed=s,
+        ).engine
+
+    pb = ScriptedPolicy("Garen", profile="standard", seed=1)
+    pr = ScriptedPolicy("Teemo", profile="standard", seed=2)
+    rec = record_episode_replay(make_teemo_eng(77), pb, pr, seed=77)
+    out_3d = tmp_path / "garen_vs_teemo_3d.html"
+    render_replay_3d_html(rec, out_3d)
+    html_txt = out_3d.read_text(encoding="utf-8")
+    for marker in ("makeBlowgun", "BlindingDart", "spawnAaDartVfx", "trapPool", "SHROOM"):
+        assert marker in html_txt
+
+    pb_path = tmp_path / "teemo_playbook.md"
+    report = generate_matchup_playbook(
+        make_teemo_eng,
+        pb,
+        pr,
+        n_episodes=2,
+        base_seed=500,
+        blue_label="Scripted Garen",
+        red_label="Scripted Teemo",
+        output_path=pb_path,
+    )
+    assert pb_path.is_file()
+    assert "ブラインド" in report
+
+
+
 
 
 

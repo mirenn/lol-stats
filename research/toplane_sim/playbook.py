@@ -287,6 +287,37 @@ def _probe_counterfactual_micro_rules(
         r.q_cd = 9.0
         r.w_cd = 16.0
 
+    def _s_teemo_blind_on(e: TopLaneSimEngine) -> None:
+        e.champs[0].blind_rem = 2.0
+        e.champs[1].q_cd = 6.5
+
+    def _s_teemo_blind_off(e: TopLaneSimEngine) -> None:
+        e.champs[0].blind_rem = 0.0
+        e.champs[1].q_cd = 6.5
+
+    def _s_teemo_q_up(e: TopLaneSimEngine) -> None:
+        e.champs[1].q_cd = 0.0
+        e.champs[1].resource = e.champs[1].max_resource
+
+    def _s_teemo_q_down(e: TopLaneSimEngine) -> None:
+        e.champs[1].q_cd = 6.5
+
+    def _s_teemo_w_up(e: TopLaneSimEngine) -> None:
+        e.champs[1].teemo_w_active_rem = 2.5
+
+    def _s_teemo_w_down(e: TopLaneSimEngine) -> None:
+        e.champs[1].teemo_w_active_rem = 0.0
+        e.champs[1].w_cd = 12.0
+
+    def _s_low_teemo_q_up(e: TopLaneSimEngine) -> None:
+        e.champs[1].hp = e.champs[1].max_hp * 0.42
+        e.champs[0].blind_rem = 2.0
+
+    def _s_low_teemo_q_down(e: TopLaneSimEngine) -> None:
+        e.champs[1].hp = e.champs[1].max_hp * 0.42
+        e.champs[0].blind_rem = 0.0
+        e.champs[1].q_cd = 6.5
+
     if red_champ == "KSante":
         scenarios = [
             (0, int(Action.TRADE_Q), 4, "ガレン Q vs カサンテ W(パスメーカー)軽減中", "相手W軽減中", "相手W CD中", _s_ks_w_up, _s_ks_w_down,
@@ -312,6 +343,19 @@ def _probe_counterfactual_micro_rules(
              "ガレンの `E`（ジャッジメント）継続ダメージ中に正面で足を止めず、少し引いて `E` 終了直後から `R`＋`Q` で吸血反転する"),
             (0, int(Action.ALL_IN_R), 6, "Lv6 ガレン R(敵HP42%) vs エイトロックス R吸血+W鎖", "相手R回復+W鎖中", "相手R/W CD中", _s_low_aa_r_up, _s_low_aa_r_down,
              "ワールドエンダー中は通常攻撃・Qの大量回復で確殺ラインから逃げられやすいため、`R`/パッシブAAが落ちた瞬間に `R` 確定斬りを叩き込む"),
+        ]
+    elif red_champ == "Teemo":
+        scenarios = [
+            (0, int(Action.TRADE_Q), 4, "ガレン Q vs ティーモ Q(ブラインド効果中)", "ブラインド中", "ブラインド終了後", _s_teemo_blind_on, _s_teemo_blind_off,
+             "ブラインド中にガレン `Q` を振るとミス（0ダメージ＋サイレンス不発）になるため、ブラインド中は `E` 回転で削り、解除直後に `Q` を叩き込む"),
+            (0, int(Action.EXTENDED_E), 4, "ガレン E vs ティーモ W(駆け足)展開中", "相手W加速中", "相手W CD中", _s_teemo_w_up, _s_teemo_w_down,
+             "ティーモが `W`（駆け足）で高速カイトしている最中に無理追いせず、効果切れやブッシュ経由で間合いを詰めて `E` を合わせる"),
+            (1, int(Action.POKE_AA), 4, "ティーモ AAハラス vs ガレン Q温存(接近圏内)", "相手Q(接近)可能", "相手Q CD中", _s_garen_q_up, _s_garen_q_down,
+             "ガレンが `Q`（スロウ解除＋加速）を温存している間は最大射程を保ちつつ `Q` ブラインドを残し、消費後の窓に毒AAを差し込む"),
+            (1, int(Action.TRADE_Q), 4, "ティーモ Q(ブラインド) vs ガレン E回転中", "相手E回転中", "相手E CD中", _s_garen_e_spin, _s_garen_e_down,
+             "ガレン `E` はブラインドを貫通してヒットするため、`E` 回転中は `W` や `SIDESTEP` で引き撃ちし、`Q` は次の接近/AA合わせに温存する"),
+            (0, int(Action.ALL_IN_R), 6, "Lv6 ガレン R+Q(敵HP42%) vs ブラインド残存", "ブラインド中", "ブラインド切れ", _s_low_teemo_q_up, _s_low_teemo_q_down,
+             "ガレン `R`（デマーシアの正義）はブラインドを無視して必中するため、削り切りは `E`＋`R` で決め、AA/Q はブラインド解除に合わせる"),
         ]
     else:
         scenarios = [

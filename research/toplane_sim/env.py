@@ -107,7 +107,11 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         self._engines_by_red: dict[str, TopLaneSimEngine] = {}
         self._policies_by_red: dict[str, Callable[[list[float], list[bool], TopLaneSimEngine, int], int]] = {}
         for rc_idx, rc in enumerate(resolved_reds):
-            rc_start = (1054 if rc == "KSante" else 1055) if red_starting_item is None else red_starting_item
+            rc_start = (
+                (1056 if rc == "Teemo" else (1054 if rc == "KSante" else 1055))
+                if red_starting_item is None
+                else red_starting_item
+            )
             rc_runes = (red_runes_by_champ or {}).get(rc, red_runes if len(resolved_reds) == 1 and red_runes is not None else DEFAULT_RUNES.get(rc))
             self._engines_by_red[rc] = TopLaneSimEngine(
                 blue_champ=blue_champ,

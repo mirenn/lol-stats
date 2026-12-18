@@ -58,6 +58,10 @@ AATROX_Q2_RANGE = 0.048
 AATROX_Q3_RANGE = 0.034
 AATROX_W_RANGE = 0.058
 AATROX_E_DASH = 0.022
+TEEMO_AA_RANGE = 0.045
+TEEMO_Q_RANGE = 0.056
+TEEMO_R_RANGE = 0.048
+TEEMO_TRAP_TRIGGER_RANGE = 0.018
 MINION_BODY_RADIUS = 0.010
 
 XP_THRESHOLDS: tuple[int, ...] = (
@@ -153,6 +157,18 @@ class TurretState:
 
 
 @dataclass(slots=True)
+class TrapEntity:
+    uid: int
+    side: int
+    pos: float
+    lat: float
+    rank: int = 1
+    ap: float = 0.0
+    rem: float = 180.0
+    arm_timer: float = 1.0
+
+
+@dataclass(slots=True)
 class ChampionState:
     side: int
     champion_key: str
@@ -203,8 +219,14 @@ class ChampionState:
 
     # Active timers & state
     silence_rem: float = 0.0
+    blind_rem: float = 0.0
     slow_rem: float = 0.0
     suppress_rem: float = 0.0
+    poison_dot_rem: float = 0.0
+    poison_dps: float = 0.0
+    teemo_w_active_rem: float = 0.0
+    teemo_passive_as_rem: float = 0.0
+    teemo_was_in_bush: bool = False
     w_shield_rem: float = 0.0
     w_dr_rem: float = 0.0
     w_counter_ready: bool = False
@@ -276,14 +298,37 @@ class ChampionState:
     def at_fountain(self) -> bool:
         return self.pos <= 0.10 if self.side == 0 else self.pos >= 0.90
 
+    def is_ranged(self) -> bool:
+        return self.stats.attack_range >= 350.0
+
+    def aa_range(self) -> float:
+        if self.champion_key == "Teemo":
+            return TEEMO_AA_RANGE
+        return MELEE_RANGE + (0.018 if self.ambessa_empowered_aa else 0.0)
+
+    def total_ap(self) -> float:
+        ap = sum(ITEMS[iid].ap for iid in self.items if iid in ITEMS)
+        if self.champion_key == "Teemo":
+            if self.runes.shard_offense == "adaptive":
+                ap += 9.0
+            if self.runes.shard_flex == "adaptive":
+                ap += 9.0
+            if self.conq_stacks > 0:
+                ap += (1.8 + 0.2 * (self.level - 1)) * self.conq_stacks
+        return ap
+
+    def magic_pen_flat(self) -> float:
+        return sum(ITEMS[iid].magic_pen_flat for iid in self.items if iid in ITEMS)
+
     def bonus_ad(self) -> float:
         ad = sum(ITEMS[iid].ad for iid in self.items if iid in ITEMS)
-        if self.runes.shard_offense == "adaptive":
-            ad += 5.4
-        if self.runes.shard_flex == "adaptive":
-            ad += 5.4
-        if self.conq_stacks > 0:
-            ad += (1.08 + 0.12 * (self.level - 1)) * self.conq_stacks
+        if self.champion_key != "Teemo":
+            if self.runes.shard_offense == "adaptive":
+                ad += 5.4
+            if self.runes.shard_flex == "adaptive":
+                ad += 5.4
+            if self.conq_stacks > 0:
+                ad += (1.08 + 0.12 * (self.level - 1)) * self.conq_stacks
         if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
             ad += self.ksante_r_bonus_ad
         return ad
@@ -363,7 +408,12 @@ class ChampionState:
         shard_bonus = 10.0 if self.runes.shard_offense == "attack_speed" else 0.0
         amb_bonus = 50.0 if (self.champion_key == "Ambessa" and self.ambessa_passive_charges > 0) else 0.0
         ks_bonus = 35.0 if (self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0) else 0.0
-        return self.stats.attack_speed * (1.0 + (lvl_bonus + item_bonus + shard_bonus + amb_bonus + ks_bonus) / 100.0)
+        teemo_bonus = 0.0
+        if self.champion_key == "Teemo" and self.teemo_passive_as_rem > 0.0:
+            teemo_bonus = 60.0 if self.level >= 11 else (40.0 if self.level >= 6 else 20.0)
+        return self.stats.attack_speed * (
+            1.0 + (lvl_bonus + item_bonus + shard_bonus + amb_bonus + ks_bonus + teemo_bonus) / 100.0
+        )
 
     def move_speed_norm(self) -> float:
         item_ms = sum(ITEMS[iid].move_speed for iid in self.items if iid in ITEMS)
@@ -372,6 +422,11 @@ class ChampionState:
             ms += 25.0
         if self.champion_key == "Aatrox" and self.aatrox_r_rem > 0.0:
             ms *= 1.20
+        if self.champion_key == "Teemo" and self.w_rank > 0:
+            if self.teemo_w_active_rem > 0.0:
+                ms *= 1.0 + 0.20 + 0.08 * (self.w_rank - 1)
+            elif self.passive_ooc_timer >= 5.0:
+                ms *= 1.0 + 0.10 + 0.04 * (self.w_rank - 1)
         if self.runes.shard_flex == "move_speed":
             ms *= 1.02
         if self.champion_key == "Garen" and self.q_cd > (self.kit.q_cd[max(0, self.q_rank - 1)] - 1.5):
@@ -480,6 +535,8 @@ class TopLaneSimEngine:
         self.wave_index: int = 0
         self.next_minion_uid: int = 1
         self.minions: list[MinionEntity] = []
+        self.next_trap_uid: int = 1
+        self.traps: list[TrapEntity] = []
         self.turrets: list[TurretState] = []
         self.champs: list[ChampionState] = []
         self.minute_snapshots: list[dict[str, Any]] = []
@@ -547,6 +604,8 @@ class TopLaneSimEngine:
         self.wave_index = 0
         self.next_minion_uid = 1
         self.minions = []
+        self.next_trap_uid = 1
+        self.traps = []
         self.turrets = [
             TurretState(side=0, pos=BLUE_TURRET_POS),
             TurretState(side=1, pos=RED_TURRET_POS),
@@ -784,25 +843,27 @@ class TopLaneSimEngine:
                     )
         elif ks == "grasp" and is_aa and attacker.grasp_combat_sec >= 4.0:
             attacker.grasp_combat_sec = 0.0
+            ranged_mult = 0.60 if attacker.is_ranged() else 1.0
             self._deal_damage_to_champ(
                 attacker.side,
                 target,
-                0.035 * attacker.max_hp,
+                0.035 * ranged_mult * attacker.max_hp,
                 damage_type="magic",
                 trigger_runes=False,
             )
             old_max = attacker.max_hp
-            attacker.grasp_bonus_hp += 7.0
+            hp_gain = round(7.0 * ranged_mult, 1)
+            attacker.grasp_bonus_hp += hp_gain
             attacker.max_hp = attacker.computed_max_hp()
             attacker.hp = min(
                 attacker.max_hp,
-                attacker.hp + attacker.max_hp * 0.013 * heal_mult + max(0.0, attacker.max_hp - old_max),
+                attacker.hp + attacker.max_hp * 0.013 * ranged_mult * heal_mult + max(0.0, attacker.max_hp - old_max),
             )
             self._log_replay_event({
                 "type": "rune_proc",
                 "side": attacker.side,
                 "rune": "grasp",
-                "hp": 7,
+                "hp": hp_gain,
                 "pos": round(attacker.pos, 4),
                 "lat": round(attacker.lat, 3),
             })
@@ -827,7 +888,9 @@ class TopLaneSimEngine:
         if damage_type == "physical":
             dmg *= physical_damage_multiplier(target.total_armor(), armor_pen_pct)
         elif damage_type == "magic":
-            dmg *= 100.0 / (100.0 + target.total_mr())
+            mpen = self.champs[attacker_side].magic_pen_flat() if attacker_side is not None else 0.0
+            eff_mr = max(0.0, target.total_mr() - mpen)
+            dmg *= 100.0 / (100.0 + eff_mr)
 
         if is_aa:
             dmg *= target.aa_mitigation_mult()
@@ -960,6 +1023,11 @@ class TopLaneSimEngine:
         victim.aatrox_q_window = 0.0
         victim.aatrox_w_tether_rem = 0.0
         victim.aatrox_r_rem = 0.0
+        victim.blind_rem = 0.0
+        victim.poison_dot_rem = 0.0
+        victim.poison_dps = 0.0
+        victim.teemo_w_active_rem = 0.0
+        victim.teemo_passive_as_rem = 0.0
         victim.iceborn_cd = 0.0
         victim.max_hp = victim.computed_max_hp()
         victim.deaths += 1
@@ -1472,6 +1540,90 @@ class TopLaneSimEngine:
             "hit": True,
         })
 
+    def _cast_q_teemo(self, c: ChampionState, opp: ChampionState) -> None:
+        if c.resource < c.kit.q_cost or opp.is_dead:
+            return
+        dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+        if dist > TEEMO_Q_RANGE:
+            return
+        c.resource -= c.kit.q_cost
+        c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+        self._face_target(c, opp.pos, opp.lat)
+        raw = 80.0 + 45.0 * (c.q_rank - 1) + 0.70 * c.total_ap()
+        self._deal_damage_to_champ(c.side, opp, raw, damage_type="magic")
+        ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+        blind_dur = (2.0 + 0.25 * (c.q_rank - 1)) * ten
+        opp.blind_rem = max(opp.blind_rem, blind_dur)
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "Q",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "tx": round(opp.pos, 4),
+            "tlat": round(opp.lat, 3),
+            "hit": True,
+            "blind": round(blind_dur, 2),
+        })
+
+    def _cast_w_teemo(self, c: ChampionState) -> None:
+        c.teemo_w_active_rem = 3.0
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "W",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+        })
+
+    def _cast_r_teemo(self, c: ChampionState, opp: ChampionState) -> None:
+        if c.resource < c.kit.r_cost:
+            return
+        c.resource -= c.kit.r_cost
+        c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
+        fwd = self._dir_forward(c.side)
+        if not opp.is_dead:
+            dx = opp.pos - c.pos
+            dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
+            d = math.hypot(dx, dy)
+            throw_d = min(TEEMO_R_RANGE, max(0.014, d * 0.75))
+            if d > 1e-5:
+                t_pos = max(0.12, min(0.88, c.pos + (dx / d) * throw_d))
+                t_lat = max(-0.85, min(0.85, c.lat + ((dy / d) * throw_d) / (LANE_WIDTH_NORM * 0.5)))
+            else:
+                t_pos = max(0.12, min(0.88, c.pos + fwd * 0.02))
+                t_lat = c.lat
+            self._face_target(c, t_pos, t_lat)
+        else:
+            t_pos = max(0.12, min(0.88, c.pos + fwd * 0.025))
+            t_lat = c.lat
+        own_traps = [tr for tr in self.traps if tr.side == c.side]
+        if len(own_traps) >= 4:
+            self.traps.remove(own_traps[0])
+        trap = TrapEntity(
+            uid=self.next_trap_uid,
+            side=c.side,
+            pos=t_pos,
+            lat=t_lat,
+            rank=max(1, c.r_rank),
+            ap=c.total_ap(),
+            rem=180.0,
+            arm_timer=1.0,
+        )
+        self.next_trap_uid += 1
+        self.traps.append(trap)
+        self._try_cast_ignite(c, opp)
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "R",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "tx": round(t_pos, 4),
+            "tlat": round(t_lat, 3),
+            "hit": True,
+        })
+
     def _cast_q(self, c: ChampionState, opp: ChampionState) -> None:
         if c.q_rank <= 0 or c.q_cd > 0.0 or c.silence_rem > 0.0:
             return
@@ -1481,6 +1633,9 @@ class TopLaneSimEngine:
         if c.champion_key == "Aatrox":
             self._cast_q_aatrox(c, opp)
             return
+        if c.champion_key == "Teemo":
+            self._cast_q_teemo(c, opp)
+            return
         if c.champion_key == "Garen":
             if c.resource < c.kit.q_cost:
                 return
@@ -1489,16 +1644,20 @@ class TopLaneSimEngine:
             dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
             c.slow_rem = 0.0
             hit = False
+            missed = False
             if not opp.is_dead:
                 self._face_target(c, opp.pos, opp.lat)
             aa_reset = False
             if dist <= GAREN_Q_RANGE and not opp.is_dead:
-                hit = True
                 aa_reset = c.aa_cd > 0.05
-                raw = 30.0 + 30.0 * (c.q_rank - 1) + 1.50 * c.total_ad()
-                self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical", is_aa=True)
-                ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
-                opp.silence_rem = max(opp.silence_rem, 1.5 * ten)
+                if c.blind_rem > 0.0:
+                    missed = True
+                else:
+                    hit = True
+                    raw = 30.0 + 30.0 * (c.q_rank - 1) + 1.50 * c.total_ad()
+                    self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical", is_aa=True)
+                    ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+                    opp.silence_rem = max(opp.silence_rem, 1.5 * ten)
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                 c.last_aa_target = "champ"
             self._log_replay_event({
@@ -1510,6 +1669,7 @@ class TopLaneSimEngine:
                 "tx": round(opp.pos, 4),
                 "tlat": round(opp.lat, 3),
                 "hit": hit,
+                "missed": missed,
                 "aa_reset": aa_reset,
             })
             return
@@ -1615,6 +1775,8 @@ class TopLaneSimEngine:
             self._cast_w_ksante(c, self.champs[1 - c.side])
         elif c.champion_key == "Aatrox":
             self._cast_w_aatrox(c, self.champs[1 - c.side])
+        elif c.champion_key == "Teemo":
+            self._cast_w_teemo(c)
         else:
             c.ambessa_passive_charges = min(3, c.ambessa_passive_charges + 1)
             c.w_shield_rem = 1.5
@@ -1650,6 +1812,9 @@ class TopLaneSimEngine:
             self._cast_e_ksante(c, opp)
         elif c.champion_key == "Aatrox":
             self._cast_e_aatrox(c, opp)
+        elif c.champion_key == "Teemo":
+            # Toxic Shot is passive-only; EXTENDED_E represents sustained ranged kiting pressure
+            return
         else:
             c.ambessa_passive_charges = min(3, c.ambessa_passive_charges + 1)
             hit = False
@@ -1722,6 +1887,9 @@ class TopLaneSimEngine:
         elif c.champion_key == "Aatrox":
             if dist <= 0.14:
                 self._cast_r_aatrox(c, opp)
+        elif c.champion_key == "Teemo":
+            if dist <= 0.14:
+                self._cast_r_teemo(c, opp)
         else:
             if dist > R_AMBESSA_RANGE:
                 return
@@ -1768,13 +1936,33 @@ class TopLaneSimEngine:
     ) -> None:
         if c.aa_cd > 0.0 or c.suppress_rem > 0.0 or c.e_spin_rem > 0.0:
             return
+        base_range = c.aa_range()
         if target_champ is not None and not target_champ.is_dead:
-            if dist_2d(c.pos, c.lat, target_champ.pos, target_champ.lat) <= (MELEE_RANGE + (0.018 if c.ambessa_empowered_aa else 0.0)):
+            if dist_2d(c.pos, c.lat, target_champ.pos, target_champ.lat) <= base_range:
                 self._face_target(c, target_champ.pos, target_champ.lat)
+                tx, tlat = target_champ.pos, target_champ.lat
+                if c.blind_rem > 0.0:
+                    c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                    c.last_aa_target = "champ"
+                    self._log_replay_event({
+                        "type": "aa",
+                        "side": c.side,
+                        "pos": round(c.pos, 4),
+                        "lat": round(c.lat, 3),
+                        "tx": round(tx, 4),
+                        "tlat": round(tlat, 3),
+                        "empowered": False,
+                        "ranged": c.is_ranged(),
+                        "target": "champ",
+                        "missed": True,
+                        "dmg": 0.0,
+                    })
+                    return
                 emp = (
                     (c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0)
                     or (c.champion_key == "KSante" and c.ksante_mark_rem > 0.0)
                     or (c.champion_key == "Aatrox" and c.aatrox_passive_cd <= 0.0)
+                    or (c.champion_key == "Teemo" and c.e_rank > 0)
                 )
                 raw = c.total_ad()
                 armor_pen = 0.0
@@ -1803,7 +1991,6 @@ class TopLaneSimEngine:
                     raw += lol_stat_at_level(c.stats.ad, c.stats.ad_per_level, c.level)
                     c.iceborn_cd = 2.0
                     target_champ.slow_rem = max(target_champ.slow_rem, 1.2)
-                tx, tlat = target_champ.pos, target_champ.lat
                 dealt = self._deal_damage_to_champ(
                     c.side,
                     target_champ,
@@ -1812,6 +1999,23 @@ class TopLaneSimEngine:
                     is_aa=True,
                     armor_pen_pct=armor_pen,
                 )
+                if c.champion_key == "Teemo" and not target_champ.is_dead:
+                    ap = c.total_ap()
+                    onhit_magic = (14.0 + 13.0 * (c.e_rank - 1) + 0.30 * ap) if c.e_rank > 0 else 0.0
+                    if c.has_item(3115):
+                        onhit_magic += 15.0 + 0.15 * ap
+                    if onhit_magic > 0.0:
+                        dealt += self._deal_damage_to_champ(
+                            c.side,
+                            target_champ,
+                            onhit_magic,
+                            damage_type="magic",
+                            trigger_runes=False,
+                        )
+                    if c.e_rank > 0 and not target_champ.is_dead:
+                        e_dps = 6.0 + 6.0 * (c.e_rank - 1) + 0.10 * ap
+                        target_champ.poison_dot_rem = max(target_champ.poison_dot_rem, 4.0)
+                        target_champ.poison_dps = max(target_champ.poison_dps, e_dps)
                 if c.champion_key == "KSante" and c.ksante_all_out_rem > 0.0 and dealt > 0.0:
                     c.hp = min(c.max_hp, c.hp + dealt * 0.10)
                 if c.champion_key == "Aatrox" and dealt > 0.0:
@@ -1835,21 +2039,41 @@ class TopLaneSimEngine:
                     "tx": round(tx, 4),
                     "tlat": round(tlat, 3),
                     "empowered": emp,
+                    "ranged": c.is_ranged(),
                     "target": "champ",
                     "dmg": round(dealt, 1),
                 })
                 return
 
         if target_minion is not None and target_minion.hp > 0.0:
-            reach = MELEE_RANGE + (0.018 if c.ambessa_empowered_aa else (0.016 if last_hit_execute else 0.008))
+            reach = base_range + (0.014 if last_hit_execute else 0.008)
             if dist_2d(c.pos, c.lat, target_minion.pos, target_minion.lat) <= reach:
                 self._face_target(c, target_minion.pos, target_minion.lat)
-                emp = c.ambessa_passive_charges > 0
+                if c.blind_rem > 0.0:
+                    c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                    c.last_aa_target = "minion"
+                    self._log_replay_event({
+                        "type": "aa",
+                        "side": c.side,
+                        "pos": round(c.pos, 4),
+                        "lat": round(c.lat, 3),
+                        "tx": round(target_minion.pos, 4),
+                        "tlat": round(target_minion.lat, 3),
+                        "empowered": False,
+                        "ranged": c.is_ranged(),
+                        "target": "minion",
+                        "missed": True,
+                        "dmg": 0.0,
+                    })
+                    return
+                emp = (c.ambessa_passive_charges > 0) or (c.champion_key == "Teemo" and c.e_rank > 0)
                 dmg = c.total_ad()
-                if c.champion_key == "Ambessa" and emp:
+                if c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0:
                     dmg += 18.0 + 4.5 * c.level
                     c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
                     c.resource = min(c.max_resource, c.resource + 55.0)
+                elif c.champion_key == "Teemo" and c.e_rank > 0:
+                    dmg += 14.0 + 13.0 * (c.e_rank - 1) + 0.30 * c.total_ap()
                 if last_hit_execute and target_minion.hp <= dmg * 1.45 + 15.0:
                     dmg = max(dmg, target_minion.hp)
                 target_minion.hp -= dmg
@@ -1863,6 +2087,7 @@ class TopLaneSimEngine:
                     "tx": round(target_minion.pos, 4),
                     "tlat": round(target_minion.lat, 3),
                     "empowered": emp,
+                    "ranged": c.is_ranged(),
                     "target": "minion",
                     "dmg": round(dmg, 1),
                 })
@@ -2005,11 +2230,16 @@ class TopLaneSimEngine:
             _move_toward_2d(_clamp_lane_safe(anchor), 0.0)
             return
 
-        aa_est = c.total_ad() + (18.0 + 4.5 * c.level if (c.champion_key == "Ambessa" and c.ambessa_empowered_aa) else 0.0)
+        aa_est = c.total_ad() + (
+            18.0 + 4.5 * c.level
+            if (c.champion_key == "Ambessa" and c.ambessa_empowered_aa)
+            else (14.0 + 13.0 * (c.e_rank - 1) + 0.30 * c.total_ap() if (c.champion_key == "Teemo" and c.e_rank > 0) else 0.0)
+        )
         lh_win = aa_est * 1.45 + 15.0
+        ranged_standoff = (c.aa_range() * 0.80) if c.is_ranged() else 0.010
 
         if action == Action.FREEZE_THIN:
-            anchor = wave_enemy.pos - fwd * 0.025 if wave_enemy else lane_wait_pos
+            anchor = wave_enemy.pos - fwd * (max(0.025, ranged_standoff)) if wave_enemy else lane_wait_pos
             target_lat = wave_enemy.lat * 0.45 if wave_enemy else 0.0
             _move_toward_2d(_clamp_lane_safe(anchor), target_lat)
             if wave_enemy and wave_enemy.hp <= aa_est * 1.35 + 12.0:
@@ -2018,7 +2248,7 @@ class TopLaneSimEngine:
 
         if action == Action.LAST_HIT:
             if wave_enemy:
-                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * 0.010), wave_enemy.lat)
+                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * ranged_standoff), wave_enemy.lat)
                 if wave_enemy.hp <= lh_win:
                     self._perform_aa(c, None, wave_enemy, dt, last_hit_execute=True)
             else:
@@ -2027,7 +2257,7 @@ class TopLaneSimEngine:
 
         if action == Action.PUSH_WAVE:
             if wave_enemy:
-                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * 0.01), wave_enemy.lat)
+                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * ranged_standoff), wave_enemy.lat)
                 self._perform_aa(c, None, wave_enemy, dt, last_hit_execute=(wave_enemy.hp <= aa_est * 1.35 + 12.0))
                 if c.champion_key == "Garen" and c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= GAREN_E_RANGE:
                     self._cast_e(c, opp)
@@ -2044,8 +2274,9 @@ class TopLaneSimEngine:
                     for m in self.minions
                 )
                 if ally_tanking:
-                    _move_toward_2d(enemy_turret.pos - fwd * 0.03, 0.0)
-                    if dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= MELEE_RANGE + 0.02 and c.aa_cd <= 0.0:
+                    turret_stand = max(0.03, c.aa_range() * 0.90)
+                    _move_toward_2d(enemy_turret.pos - fwd * turret_stand, 0.0)
+                    if dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= c.aa_range() + 0.02 and c.aa_cd <= 0.0:
                         self._damage_turret(enemy_turret, c.total_ad() * 0.75, c)
                         c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                         c.last_aa_target = "turret"
@@ -2057,6 +2288,7 @@ class TopLaneSimEngine:
                             "tx": round(enemy_turret.pos, 4),
                             "tlat": round(enemy_turret.lat, 3),
                             "empowered": False,
+                            "ranged": c.is_ranged(),
                             "target": "turret",
                         })
                 else:
@@ -2073,20 +2305,29 @@ class TopLaneSimEngine:
                 q_r = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_RANGE)[max(0, min(2, ch.aatrox_q_stage))]
                 stand = (0.045, 0.038, 0.022)[max(0, min(2, ch.aatrox_q_stage))]
                 return q_r, q_r + AATROX_E_DASH, stand
+            if ch.champion_key == "Teemo":
+                return TEEMO_Q_RANGE, TEEMO_AA_RANGE, TEEMO_AA_RANGE * 0.88
             return GAREN_Q_RANGE, GAREN_E_RANGE, MELEE_RANGE * 0.9
 
         if action == Action.POKE_AA:
             if not opp.is_dead:
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                opt_range = c.aa_range() * 0.88 if c.is_ranged() else MELEE_RANGE * 0.85
                 if c.aa_cd <= 0.0:
-                    target_p = opp.pos
-                    if enemy_turret.hp > 0.0 and (opp.hp / max(1.0, opp.max_hp)) > 0.25:
-                        target_p = min(target_p, max_safe_under_turret) if c.side == 0 else max(target_p, max_safe_under_turret)
-                    if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > MELEE_RANGE * 0.85:
+                    if c.is_ranged() and cur_d < c.aa_range() * 0.72:
+                        # Ranged champion kites backward while firing AA
+                        kite_pos = max(0.04, min(0.96, opp.pos - fwd * opt_range))
+                        _move_toward_2d(kite_pos, c.lat)
+                    elif cur_d > opt_range:
+                        target_p = opp.pos - fwd * (opt_range * 0.75 if c.is_ranged() else 0.0)
+                        if enemy_turret.hp > 0.0 and (opp.hp / max(1.0, opp.max_hp)) > 0.25:
+                            target_p = min(target_p, max_safe_under_turret) if c.side == 0 else max(target_p, max_safe_under_turret)
                         _move_toward_2d(target_p, opp.lat)
                     self._perform_aa(c, opp, None, dt)
                 else:
                     # Hit-and-run spacing during AA cooldown
-                    kite_pos = max(0.04, min(0.96, opp.pos - fwd * 0.042))
+                    kite_gap = c.aa_range() * 1.08 if c.is_ranged() else 0.042
+                    kite_pos = max(0.04, min(0.96, opp.pos - fwd * kite_gap))
                     kite_lat = max(-0.85, min(0.85, c.lat + (0.28 if c.lat <= opp.lat else -0.28)))
                     _move_toward_2d(kite_pos, kite_lat)
             return
@@ -2113,7 +2354,10 @@ class TopLaneSimEngine:
         if action == Action.TRADE_Q:
             if not opp.is_dead:
                 q_range, _, standoff = _skill_ranges(c)
-                if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > standoff:
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                if c.is_ranged() and cur_d < c.aa_range() * 0.72:
+                    _move_toward_2d(max(0.04, min(0.96, opp.pos - fwd * standoff)), c.lat)
+                elif cur_d > standoff:
                     _move_toward_2d(opp.pos, opp.lat)
                 if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
                     self._cast_q(c, opp)
@@ -2135,7 +2379,12 @@ class TopLaneSimEngine:
                     standoff = KSANTE_E_RANGE - 0.006
                 elif c.champion_key == "Aatrox":
                     standoff = (0.045, 0.038, 0.022)[max(0, min(2, c.aatrox_q_stage))]
-                if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > standoff:
+                elif c.champion_key == "Teemo":
+                    standoff = TEEMO_AA_RANGE * 0.86
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                if c.is_ranged() and cur_d < c.aa_range() * 0.72:
+                    _move_toward_2d(max(0.04, min(0.96, opp.pos - fwd * standoff)), c.lat)
+                elif cur_d > standoff:
                     _move_toward_2d(opp.pos, opp.lat)
                 if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
                     self._cast_e(c, opp)
@@ -2150,8 +2399,14 @@ class TopLaneSimEngine:
 
         if action == Action.ALL_IN_R:
             if not opp.is_dead:
-                q_range, e_range, _ = _skill_ranges(c)
-                if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > MELEE_RANGE * 0.85:
+                q_range, e_range, standoff = _skill_ranges(c)
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                if c.is_ranged():
+                    if cur_d < c.aa_range() * 0.68:
+                        _move_toward_2d(max(0.04, min(0.96, opp.pos - fwd * standoff)), c.lat)
+                    elif cur_d > standoff:
+                        _move_toward_2d(opp.pos, opp.lat)
+                elif cur_d > MELEE_RANGE * 0.85:
                     _move_toward_2d(opp.pos, opp.lat)
                 if c.r_rank > 0 and c.r_cd <= 0.0:
                     self._cast_r(c, opp)
@@ -2160,7 +2415,7 @@ class TopLaneSimEngine:
                 if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
                     self._cast_e(c, opp)
                 w_reach = KSANTE_W_RANGE if c.champion_key == "KSante" else (AATROX_W_RANGE if c.champion_key == "Aatrox" else e_range)
-                if c.w_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= w_reach:
+                if c.w_cd <= 0.0 and (c.champion_key == "Teemo" or dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= w_reach):
                     self._cast_w(c)
                 self._perform_aa(c, opp, None, dt)
                 self._try_cast_ignite(c, opp)
@@ -2363,6 +2618,52 @@ class TopLaneSimEngine:
                         "target_champ": False,
                     })
 
+        # Step Teemo Noxious Traps (shrooms)
+        if self.traps:
+            surviving_traps: list[TrapEntity] = []
+            for tr in self.traps:
+                tr.rem -= dt
+                if tr.rem <= 0.0:
+                    continue
+                if tr.arm_timer > 0.0:
+                    tr.arm_timer = max(0.0, tr.arm_timer - dt)
+                    surviving_traps.append(tr)
+                    continue
+                enemy_c = self.champs[1 - tr.side]
+                champ_hit = (
+                    not enemy_c.is_dead
+                    and dist_2d(enemy_c.pos, enemy_c.lat, tr.pos, tr.lat) <= TEEMO_TRAP_TRIGGER_RANGE
+                )
+                minion_trigger = any(
+                    m.side != tr.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, tr.pos, tr.lat) <= TEEMO_TRAP_TRIGGER_RANGE
+                    for m in self.minions
+                )
+                if champ_hit or minion_trigger:
+                    total_shroom_dmg = 200.0 + 125.0 * (tr.rank - 1) + 0.50 * tr.ap
+                    if not enemy_c.is_dead and dist_2d(enemy_c.pos, enemy_c.lat, tr.pos, tr.lat) <= 0.030:
+                        ten = 0.90 if enemy_c.runes.shard_defense == "tenacity" else 1.0
+                        enemy_c.slow_rem = max(enemy_c.slow_rem, 4.0 * ten)
+                        shroom_dps = total_shroom_dmg / 4.0
+                        enemy_c.poison_dot_rem = max(enemy_c.poison_dot_rem, 4.0)
+                        enemy_c.poison_dps = max(enemy_c.poison_dps, shroom_dps)
+                        # Initial detonation tick
+                        self._deal_damage_to_champ(tr.side, enemy_c, shroom_dps * 0.5, damage_type="magic", trigger_runes=False)
+                    for m in self.minions:
+                        if m.side != tr.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, tr.pos, tr.lat) <= 0.030:
+                            m.hp -= total_shroom_dmg * 0.70
+                            if m.hp <= 0.0:
+                                self._award_minion_death(m, killer_side=tr.side)
+                    self._log_replay_event({
+                        "type": "trap_detonate",
+                        "side": tr.side,
+                        "pos": round(tr.pos, 4),
+                        "lat": round(tr.lat, 3),
+                        "hit_champ": champ_hit,
+                    })
+                else:
+                    surviving_traps.append(tr)
+            self.traps = surviving_traps
+
         self.minions = [m for m in self.minions if m.hp > 0.0]
 
     def _step_champ_timers_and_dots(self, c: ChampionState, opp: ChampionState, dt: float) -> None:
@@ -2389,8 +2690,15 @@ class TopLaneSimEngine:
         c.tp_cd = max(0.0, c.tp_cd - dt)
 
         c.silence_rem = max(0.0, c.silence_rem - dt)
+        c.blind_rem = max(0.0, c.blind_rem - dt)
         c.slow_rem = max(0.0, c.slow_rem - dt)
         c.suppress_rem = max(0.0, c.suppress_rem - dt)
+        c.teemo_w_active_rem = max(0.0, c.teemo_w_active_rem - dt)
+        c.teemo_passive_as_rem = max(0.0, c.teemo_passive_as_rem - dt)
+        if c.champion_key == "Teemo":
+            if c.teemo_was_in_bush and not c.in_bush:
+                c.teemo_passive_as_rem = 3.0
+            c.teemo_was_in_bush = c.in_bush
         c.w_dr_rem = max(0.0, c.w_dr_rem - dt)
         c.armor_shred_rem = max(0.0, c.armor_shred_rem - dt)
         c.attacked_enemy_champ_timer = max(0.0, c.attacked_enemy_champ_timer - dt)
@@ -2501,6 +2809,13 @@ class TopLaneSimEngine:
         if c.ignite_dot_rem > 0.0:
             c.ignite_dot_rem = max(0.0, c.ignite_dot_rem - dt)
             self._deal_damage_to_champ(opp.side, c, c.ignite_dps * dt, damage_type="true")
+
+        # Teemo Toxic Shot / Noxious Trap Magic Poison DoT
+        if c.poison_dot_rem > 0.0:
+            c.poison_dot_rem = max(0.0, c.poison_dot_rem - dt)
+            self._deal_damage_to_champ(opp.side, c, c.poison_dps * dt, damage_type="magic", trigger_runes=False)
+            if c.poison_dot_rem <= 0.0:
+                c.poison_dps = 0.0
 
         # Resource regen (Energy or Mana)
         if c.max_resource > 0.0:
@@ -2691,6 +3006,9 @@ class TopLaneSimEngine:
                         "e_spin": round(c.e_spin_rem, 1),
                         "w_shield": round(c.w_shield_rem, 1),
                         "silence": round(c.silence_rem, 1),
+                        "blind": round(c.blind_rem, 1),
+                        "poison": round(c.poison_dot_rem, 1),
+                        "ranged": c.is_ranged(),
                         "aa_cd": round(c.aa_cd, 2),
                         "q_cd": round(c.q_cd, 1),
                         "w_cd": round(c.w_cd, 1),
@@ -2698,6 +3016,7 @@ class TopLaneSimEngine:
                         "r_cd": round(c.r_cd, 1),
                         "ranks": [c.q_rank, c.w_rank, c.e_rank, c.r_rank],
                         "ad": round(c.total_ad(), 1),
+                        "ap": round(c.total_ap(), 1),
                         "ar": round(c.total_armor(), 1),
                         "mr": round(c.total_mr(), 1),
                         "as": round(c.attack_speed(), 2),
@@ -2753,6 +3072,16 @@ class TopLaneSimEngine:
                     }
                     for m in self.minions
                     if m.hp > 0.0
+                ],
+                "traps": [
+                    {
+                        "uid": tr.uid,
+                        "side": tr.side,
+                        "pos": round(tr.pos, 4),
+                        "lat": round(tr.lat, 3),
+                        "armed": tr.arm_timer <= 0.0,
+                    }
+                    for tr in self.traps
                 ],
                 "events": list(self._pending_events),
             }
@@ -2839,7 +3168,7 @@ class TopLaneSimEngine:
             not opp.is_dead
             and not at_fountain
             and c.e_spin_rem <= 0.0
-            and dist_opp <= 0.095
+            and dist_opp <= max(0.095, c.aa_range() + 0.05)
             and c.aa_cd <= self.decision_dt + 1e-6
         )
         mask[Action.SIDESTEP] = (
@@ -2949,7 +3278,7 @@ class TopLaneSimEngine:
             1.0 if c.flash_cd <= 0.0 else 0.0,
             1.0 if c.recall_channel > 0.0 else 0.0,
             1.0 if c.is_dead else 0.0,
-            1.0 if c.silence_rem > 0.0 else 0.0,
+            1.0 if (c.silence_rem > 0.0 or c.blind_rem > 0.0) else 0.0,
             1.0 if c.w_shield_rem > 0.0 else 0.0,
             1.0 if c.e_spin_rem > 0.0 else 0.0,
             _clip(opp.hp / max(1.0, opp.max_hp), 0.0, 1.0),
@@ -2983,6 +3312,7 @@ class TopLaneSimEngine:
                 or (c.champion_key == "Ambessa" and c.ambessa_empowered_aa)
                 or (c.champion_key == "KSante" and (c.ksante_mark_rem > 0.0 or c.ksante_q_stacks >= 2 or c.ksante_all_out_rem > 0.0))
                 or (c.champion_key == "Aatrox" and (c.aatrox_passive_cd <= 0.0 or c.aatrox_q_stage >= 2 or c.aatrox_r_rem > 0.0))
+                or (c.champion_key == "Teemo" and (c.teemo_passive_as_rem > 0.0 or (c.q_rank > 0 and c.q_cd <= 0.0)))
             )
             else 0.0,
             1.0 if c.champion_key == "Garen" else 0.0,
@@ -2991,7 +3321,7 @@ class TopLaneSimEngine:
             1.0 if c.in_bush else 0.0,
             1.0 if opp.in_bush else 0.0,
             1.0 if (opp.e_spin_rem > 0.0 or opp.ksante_all_out_rem > 0.0 or opp.aatrox_r_rem > 0.0 or opp.aatrox_q_stage >= 2) else 0.0,
-            1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0 or opp.aatrox_w_tether_rem > 0.0) else 0.0,
+            1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0 or opp.aatrox_w_tether_rem > 0.0 or opp.teemo_w_active_rem > 0.0) else 0.0,
             (
                 1.0
                 if (opp.runes.secondary_defense == "bone_plating" and opp.bp_cd <= 0.0 and opp.bp_active_rem <= 0.0)

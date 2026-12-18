@@ -39,9 +39,11 @@ class ItemSpec:
     name: str
     cost: int
     ad: float = 0.0
+    ap: float = 0.0
     hp: float = 0.0
     armor: float = 0.0
     mr: float = 0.0
+    magic_pen_flat: float = 0.0
     attack_speed_pct: float = 0.0
     ability_haste: float = 0.0
     move_speed: float = 0.0
@@ -112,6 +114,7 @@ DEFAULT_RUNES: dict[str, RuneConfig] = {
     "Ambessa": RuneConfig("conqueror", "bone_plating", "adaptive", "adaptive", "flat_hp"),
     "KSante": RuneConfig("grasp", "second_wind", "attack_speed", "scaling_hp", "scaling_hp"),
     "Aatrox": RuneConfig("conqueror", "bone_plating", "adaptive", "adaptive", "flat_hp"),
+    "Teemo": RuneConfig("grasp", "second_wind", "attack_speed", "adaptive", "flat_hp"),
 }
 
 RUNE_PRESETS: dict[str, RuneConfig] = {
@@ -125,6 +128,8 @@ RUNE_PRESETS: dict[str, RuneConfig] = {
     "ksante_conqueror": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
     "aatrox_conqueror": DEFAULT_RUNES["Aatrox"],
     "aatrox_grasp": RuneConfig("grasp", "second_wind", "adaptive", "scaling_hp", "flat_hp"),
+    "teemo_grasp": DEFAULT_RUNES["Teemo"],
+    "teemo_electrocute": RuneConfig("electrocute", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
     "none": RuneConfig("none", "none", "adaptive", "adaptive", "flat_hp"),
 }
 
@@ -134,6 +139,7 @@ CHAMPION_SLOT_ID: dict[str, int] = {
     "Ambessa": 1,
     "KSante": 2,
     "Aatrox": 3,
+    "Teemo": 4,
 }
 
 
@@ -222,6 +228,27 @@ DEFAULT_CHAMPION_STATS: dict[str, ChampionBaseStats] = {
         max_resource=0.0,
         resource_regen_per_sec=0.0,
     ),
+    "Teemo": ChampionBaseStats(
+        champion_id=17,
+        key="Teemo",
+        hp=615.0,
+        hp_per_level=104.0,
+        hp_regen_5=5.5,
+        hp_regen_per_level=0.65,
+        ad=54.0,
+        ad_per_level=3.0,
+        attack_speed=0.690,
+        attack_speed_per_level=3.38,
+        armor=24.0,
+        armor_per_level=4.95,
+        mr=30.0,
+        mr_per_level=1.3,
+        move_speed=330.0,
+        attack_range=500.0,
+        resource_type="Mana",
+        max_resource=334.0,
+        resource_regen_per_sec=1.92,
+    ),
 }
 
 CHAMPION_KITS: dict[str, ChampionKit] = {
@@ -272,6 +299,18 @@ CHAMPION_KITS: dict[str, ChampionKit] = {
         r_cd=(120.0, 100.0, 80.0),
         r_cost=0.0,
         default_skill_order=("Q", "E", "W", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
+    ),
+    "Teemo": ChampionKit(
+        key="Teemo",
+        q_cd=(7.0, 7.0, 7.0, 7.0, 7.0),
+        q_cost=70.0,
+        w_cd=(14.0, 14.0, 14.0, 14.0, 14.0),
+        w_cost=40.0,
+        e_cd=(2.0, 2.0, 2.0, 2.0, 2.0),
+        e_cost=0.0,
+        r_cd=(30.0, 25.0, 20.0),
+        r_cost=75.0,
+        default_skill_order=("E", "Q", "W", "E", "E", "R", "E", "Q", "E", "Q", "R"),
     ),
 }
 
@@ -383,12 +422,58 @@ ITEMS: dict[int, ItemSpec] = {
         ability_haste=10.0,
         replaces=(3133, 1028, 1036),
     ),
+    1056: ItemSpec(1056, "Doran's Ring", cost=400, ap=18.0, hp=90.0, is_starter=True),
+    1052: ItemSpec(1052, "Amplifying Tome", cost=400, ap=20.0),
+    1043: ItemSpec(1043, "Recurve Bow", cost=700, attack_speed_pct=15.0),
+    1026: ItemSpec(1026, "Blasting Wand", cost=850, ap=45.0),
+    3020: ItemSpec(
+        3020,
+        "Sorcerer's Shoes",
+        cost=1100,
+        move_speed=45.0,
+        magic_pen_flat=12.0,
+        replaces=(1001,),
+    ),
+    3111: ItemSpec(
+        3111,
+        "Mercury's Treads",
+        cost=1250,
+        mr=20.0,
+        move_speed=45.0,
+        replaces=(1001,),
+    ),
+    3115: ItemSpec(
+        3115,
+        "Nashor's Tooth",
+        cost=3000,
+        ap=90.0,
+        attack_speed_pct=50.0,
+        ability_haste=15.0,
+        replaces=(1043, 1026, 1052),
+    ),
+    3147: ItemSpec(
+        3147,
+        "Haunting Guise",
+        cost=1300,
+        ap=30.0,
+        hp=200.0,
+        replaces=(1052, 1028),
+    ),
+    6653: ItemSpec(
+        6653,
+        "Liandry's Torment",
+        cost=3000,
+        ap=70.0,
+        hp=300.0,
+        replaces=(3147, 1052, 1028),
+    ),
 }
 
 GAREN_BUILD_PATHS: dict[str, tuple[int, ...]] = {
     "standard": (1001, 1029, 3047, 3076, 3044, 6631),
     "defensive": (1029, 3076, 1001, 3047, 1028, 3044, 6631),
     "aggressive": (1001, 1036, 3044, 3047, 6631, 3071),
+    "vs_ap": (1001, 3111, 3044, 6631, 3071),
 }
 
 AMBESSA_BUILD_PATHS: dict[str, tuple[int, ...]] = {
@@ -406,11 +491,17 @@ AATROX_BUILD_PATHS: dict[str, tuple[int, ...]] = {
     "aggressive": (1036, 3133, 6692, 1001, 6610, 3047, 3071),
 }
 
+TEEMO_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (1001, 1043, 1026, 3020, 3115, 3147, 6653),
+    "aggressive": (1052, 1043, 3115, 3020, 6653),
+}
+
 CHAMPION_BUILD_PATHS: dict[str, dict[str, tuple[int, ...]]] = {
     "Garen": GAREN_BUILD_PATHS,
     "Ambessa": AMBESSA_BUILD_PATHS,
     "KSante": KSANTE_BUILD_PATHS,
     "Aatrox": AATROX_BUILD_PATHS,
+    "Teemo": TEEMO_BUILD_PATHS,
 }
 
 

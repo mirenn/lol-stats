@@ -60,7 +60,7 @@ def parse_args() -> argparse.Namespace:
         help="Optional matchup_calibration.json",
     )
     parser.add_argument("--seed", type=int, default=2000)
-    parser.add_argument("--red-champ", choices=["Ambessa", "KSante", "Aatrox"], default="Ambessa")
+    parser.add_argument("--red-champ", choices=["Ambessa", "KSante", "Aatrox", "Teemo"], default="Ambessa")
     parser.add_argument("--decision-dt", type=float, default=DEFAULT_DECISION_DT)
     parser.add_argument("--frame-stack", type=int, default=DEFAULT_FRAME_STACK)
     parser.add_argument(

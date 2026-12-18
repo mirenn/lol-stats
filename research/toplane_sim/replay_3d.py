@@ -1159,8 +1159,12 @@ function fmtTime(sec) {
 function ddChampImg(key) {
   return `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/champion/${key}.png`;
 }
+const SPELL_ICON_OVERRIDES = {
+  Teemo: { Q: "BlindingDart", W: "MoveQuick", E: "ToxicShot", R: "TeemoRCast" },
+};
 function ddSpellImg(key, letter) {
-  return `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/spell/${key}${letter}.png`;
+  const fname = (SPELL_ICON_OVERRIDES[key] && SPELL_ICON_OVERRIDES[key][letter]) || `${key}${letter}`;
+  return `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/spell/${fname}.png`;
 }
 function ddItemImg(id) {
   return `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${id}.png`;
@@ -1593,12 +1597,14 @@ function buildStylizedChampion(champKey, side) {
   const isGaren = champKey === "Garen";
   const isKSante = champKey === "KSante";
   const isAatrox = champKey === "Aatrox";
-  const primaryCol = isGaren ? 0x1d4ed8 : (isKSante ? 0x27272a : (isAatrox ? 0x7f1d1d : 0x991b1b));
-  const trimCol = isGaren ? 0xd97706 : (isKSante ? 0xf59e0b : (isAatrox ? 0xdc2626 : 0xd4af37));
-  const armorMat = new THREE.MeshStandardMaterial({ color: primaryCol, roughness: 0.45, metalness: 0.35 });
+  const isTeemo = champKey === "Teemo";
+  if (isTeemo) rig.scale.setScalar(0.92);
+  const primaryCol = isGaren ? 0x1d4ed8 : (isKSante ? 0x27272a : (isAatrox ? 0x7f1d1d : (isTeemo ? 0x15803d : 0x991b1b)));
+  const trimCol = isGaren ? 0xd97706 : (isKSante ? 0xf59e0b : (isAatrox ? 0xdc2626 : (isTeemo ? 0x84cc16 : 0xd4af37)));
+  const armorMat = new THREE.MeshStandardMaterial({ color: primaryCol, roughness: 0.45, metalness: isTeemo ? 0.1 : 0.35 });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.6, metalness: 0.3 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: trimCol, roughness: 0.32, metalness: 0.75 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: isGaren ? 0xeabf9f : (isKSante ? 0x6f432c : (isAatrox ? 0x991b1b : 0x9c6b4e)), roughness: 0.65 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: trimCol, roughness: 0.32, metalness: isTeemo ? 0.25 : 0.75 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: isGaren ? 0xeabf9f : (isKSante ? 0x6f432c : (isAatrox ? 0x991b1b : (isTeemo ? 0xd6b08a : 0x9c6b4e))), roughness: 0.65 });
 
   const footRing = new THREE.Mesh(
     new THREE.RingGeometry(0.95, 1.16, 28),
@@ -1641,10 +1647,24 @@ function buildStylizedChampion(champKey, side) {
   cape.rotation.z = 0.22;
   rig.add(cape);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 10), skinMat);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(isTeemo ? 0.34 : 0.26, 12, 10), skinMat);
   head.position.set(0.05, 1.78, 0);
   head.castShadow = true;
   rig.add(head);
+  if (isTeemo) {
+    const hatCap = new THREE.Mesh(
+      new THREE.ConeGeometry(0.42, 0.46, 10),
+      new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.75 })
+    );
+    hatCap.position.set(0.02, 2.16, 0);
+    const feather = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.32, 0.14),
+      new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.6 })
+    );
+    feather.position.set(-0.08, 2.24, 0.32);
+    feather.rotation.x = 0.35;
+    rig.add(hatCap, feather);
+  }
 
   const weaponPivot = new THREE.Group();
   weaponPivot.position.set(0.1, 1.25, 0.52);
@@ -1703,6 +1723,26 @@ function buildStylizedChampion(champKey, side) {
       return g;
     };
     weaponPivot.add(makeDarkinBlade());
+  } else if (isTeemo) {
+    const makeBlowgun = () => {
+      const g = new THREE.Group();
+      const tube = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055, 0.065, 1.35, 8),
+        new THREE.MeshStandardMaterial({ color: 0x65a30d, roughness: 0.65 })
+      );
+      tube.rotation.z = -Math.PI / 2;
+      tube.position.set(0.72, 0, 0);
+      tube.castShadow = true;
+      const tip = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.08, 0.14, 8),
+        new THREE.MeshStandardMaterial({ color: 0xa855f7, emissive: 0x6b21a8, roughness: 0.3 })
+      );
+      tip.rotation.z = -Math.PI / 2;
+      tip.position.set(1.36, 0, 0);
+      g.add(tube, tip);
+      return g;
+    };
+    weaponPivot.add(makeBlowgun());
   } else {
     const makeBlade = () => {
       const g = new THREE.Group();
@@ -2152,6 +2192,71 @@ function spawnMinionShot(x0, z0, x1, z1, side, kind, toChamp) {
       orb.position.set(lerp(x0, x1, p), lerp(0.75, toChamp ? 1.05 : 0.65, p), lerp(z0, z1, p));
     },
   });
+}
+
+function spawnAaDartVfx(x0, z0, x1, z1, colorHex = 0x84cc16, size = 0.18, duration = 0.24) {
+  const grp = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+  const body = new THREE.Mesh(new THREE.ConeGeometry(size, size * 3.4, 8), mat);
+  body.rotation.z = -Math.PI / 2;
+  grp.add(body);
+  const yaw = Math.atan2(-(z1 - z0), x1 - x0);
+  grp.rotation.y = yaw;
+  grp.position.set(x0, 1.15, z0);
+  scene.add(grp);
+  vfxList.push({
+    mesh: grp,
+    age: 0,
+    maxAge: duration,
+    update: (dt, age, p) => {
+      grp.position.set(lerp(x0, x1, p), lerp(1.15, 0.95, p), lerp(z0, z1, p));
+    },
+  });
+  const spMat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.85 });
+  const spark = new THREE.Mesh(new THREE.SphereGeometry(size * 1.3, 8, 8), spMat);
+  spark.position.set(x1, 0.95, z1);
+  scene.add(spark);
+  vfxList.push({
+    mesh: spark,
+    age: 0,
+    maxAge: duration + 0.12,
+    update: (dt, age, p) => {
+      spark.scale.setScalar(0.4 + p * 1.4);
+      spMat.opacity = 0.85 * (1.0 - p);
+    },
+  });
+}
+
+// Dynamic Teemo Noxious Trap (Mushroom) Pool
+const trapPool = new Map();
+function getOrCreateTrapObj(tr) {
+  let obj = trapPool.get(tr.uid);
+  if (obj) return obj;
+  const grp = new THREE.Group();
+  const stem = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.24, 0.36, 10),
+    new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 })
+  );
+  stem.position.y = 0.18;
+  const capMat = new THREE.MeshStandardMaterial({
+    color: 0x9333ea,
+    emissive: 0x4c1d95,
+    emissiveIntensity: 0.55,
+    roughness: 0.35,
+  });
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.46, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), capMat);
+  cap.position.y = 0.34;
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.75, 0.92, 22),
+    new THREE.MeshBasicMaterial({ color: 0x84cc16, side: THREE.DoubleSide, transparent: true, opacity: 0.35 })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.04;
+  grp.add(stem, cap, ring);
+  scene.add(grp);
+  obj = { grp, capMat, ring };
+  trapPool.set(tr.uid, obj);
+  return obj;
 }
 
 function spawnAaSlashVfx(x0, z0, x1, z1, side, targetKind, empowered) {
@@ -2799,6 +2904,9 @@ function updateTargetPanel(f) {
     if ((rs.bp_on || 0) > 0) tags.push(`Bone Plating ON`);
     if ((rs.sw || 0) > 0) tags.push(`Second Wind ${rs.sw.toFixed(0)}s`);
     if ((c.silence || 0) > 0) tags.push("SILENCED");
+    if ((c.blind || 0) > 0) tags.push(`BLINDED ${c.blind.toFixed(1)}s`);
+    if ((c.poison || 0) > 0) tags.push(`POISON ${c.poison.toFixed(1)}s`);
+    if ((c.ap || 0) > 0) tags.push(`AP ${Math.round(c.ap)}`);
     if (c.in_bush) tags.push("IN BUSH");
     const itemsHtml = (c.items || []).slice(0, 6).map((id) => {
       const nm = itemNames[String(id)] || id;
@@ -3006,21 +3114,33 @@ function triggerFrameEvents(fIdx) {
       const tw = ev.tx !== undefined ? laneToWorld(ev.tx, ev.tlat || 0.0) : wp;
       const wDir = localFacingToWorldDir(pPos, ev.facing !== undefined ? ev.facing : (ev.side === 0 ? 0 : Math.PI));
       const wYaw = worldDirToYaw(wDir);
+      const castChamp = f.champs && ev.side !== undefined && f.champs[ev.side] ? f.champs[ev.side].key : "";
       if (ev.skill === "Q" || ev.skill === "Q1") {
-        spawnArcSlashVfx(wp.x, wp.z, wYaw, ev.side === 0 ? 0xfacc15 : 0xef4444, 5.8);
+        if (castChamp === "Teemo") {
+          spawnAaDartVfx(wp.x, wp.z, tw.x, tw.z, 0xc084fc, 0.24, 0.28);
+          spawnRingVfx(tw.x, tw.z, 0xa855f7, 2.2, 0.45);
+        } else {
+          spawnArcSlashVfx(wp.x, wp.z, wYaw, ev.side === 0 ? 0xfacc15 : 0xef4444, 5.8);
+        }
       } else if (ev.skill === "Q2" || ev.skill === "Q3") {
         spawnQ2SlamVfx(wp.x, wp.z, wDir);
       } else if (ev.skill === "W") {
-        spawnRingVfx(wp.x, wp.z, ev.side === 0 ? 0xfbbf24 : 0xdc2626, 2.8, 0.55);
+        spawnRingVfx(wp.x, wp.z, castChamp === "Teemo" ? 0x84cc16 : (ev.side === 0 ? 0xfbbf24 : 0xdc2626), 2.8, 0.55);
       } else if (ev.skill === "E") {
         spawnRingVfx(wp.x, wp.z, ev.side === 0 ? 0xfde047 : 0xf87171, 5.2, 0.55);
       } else if (ev.skill === "R") {
         if (ev.side === 0 && metaBlue === "Garen") {
           spawnDemacianJusticeSword(tw.x, tw.z);
+        } else if (castChamp === "Teemo") {
+          spawnAaDartVfx(wp.x, wp.z, tw.x, tw.z, 0xa855f7, 0.28, 0.32);
+          spawnRingVfx(tw.x, tw.z, 0x84cc16, 2.4, 0.5);
         } else {
           spawnDashAfterimage(wp.x, wp.z, tw.x, tw.z, 0xdc2626);
           spawnRingVfx(tw.x, tw.z, 0xef4444, 5.2, 0.7);
         }
+      }
+      if (ev.missed) {
+        spawnFloatText(tw.x, 3.5, tw.z, "MISS (BLIND)", "#c084fc", 12, 0.95);
       }
       if (ev.aa_reset) {
         spawnFloatText(wp.x, 3.6, wp.z, "AA RESET!", "#38bdf8", 11, 0.95);
@@ -3042,10 +3162,21 @@ function triggerFrameEvents(fIdx) {
       }
       const txW = tw ? tw.x : wp.x + Math.cos(aaYaw) * 2.1;
       const tzW = tw ? tw.z : wp.z - Math.sin(aaYaw) * 2.1;
-      spawnAaSlashVfx(wp.x, wp.z, txW, tzW, ev.side, tgtKind, Boolean(ev.empowered));
-      if (ev.empowered && tw) {
+      if (ev.ranged) {
+        const dartCol = ev.empowered ? 0x84cc16 : (ev.side === 0 ? 0x93c5fd : 0xfca5a5);
+        spawnAaDartVfx(wp.x, wp.z, txW, tzW, dartCol, tgtKind === "champ" ? 0.19 : 0.14, 0.22);
+      } else {
+        spawnAaSlashVfx(wp.x, wp.z, txW, tzW, ev.side, tgtKind, Boolean(ev.empowered));
+      }
+      if (ev.missed) {
+        spawnFloatText(txW, 3.2, tzW, "MISS (BLIND)", "#c084fc", 11, 0.85);
+      } else if (ev.empowered && tw && !ev.ranged) {
         spawnRingVfx(tw.x, tw.z, 0xf97316, 2.0, 0.38);
       }
+    } else if (ev.type === "trap_detonate") {
+      spawnRingVfx(wp.x, wp.z, 0xa855f7, 4.2, 0.85);
+      spawnRingVfx(wp.x, wp.z, 0x84cc16, 2.8, 0.65);
+      spawnFloatText(wp.x, 3.4, wp.z, ev.hit_champ ? "SHROOM POISON!" : "SHROOM!", "#a3e635", 13, 1.2);
     } else if (ev.type === "level_up") {
       const lv = ev.level || 2;
       const isFirst = Boolean(ev.first);
@@ -3372,6 +3503,8 @@ function animate(now) {
         st.push(`<span class="oh-lvl-pill">→Lv${c0.lvl + 1} (-${xpInfo.rem}xp)</span>`);
       }
       if (aggroCount[side] > 0) st.push(`<span class="oh-aggro-pill">AGGRO ×${aggroCount[side]} (${aggroMaxT[side].toFixed(1)}s)</span>`);
+      if (c0.blind > 0) st.push(`<span style="color:#d8b4fe;">BLIND ${c0.blind.toFixed(1)}s</span>`);
+      if (c0.poison > 0) st.push(`<span style="color:#86efac;">POISON</span>`);
       if (c0.silence > 0) st.push("<span>SILENCED</span>");
       if (c0.recall > 0) st.push(`<span>RECALL ${c0.recall.toFixed(1)}s</span>`);
       if (c0.tp > 0) st.push(`<span>TP ${c0.tp.toFixed(1)}s</span>`);
@@ -3452,6 +3585,25 @@ function animate(now) {
       obj.aggroBeam.geometry.dispose();
       obj.dom.remove();
       minionPool.delete(uid);
+    }
+  }
+
+  // Update Teemo Noxious Traps
+  const activeTraps = new Set();
+  (f0.traps || []).forEach((tr) => {
+    activeTraps.add(tr.uid);
+    const obj = getOrCreateTrapObj(tr);
+    const wp = laneToWorld(tr.pos, tr.lat || 0);
+    obj.grp.position.set(wp.x, 0, wp.z);
+    const pulse = tr.armed ? (1.0 + Math.sin(now * 0.006 + tr.uid) * 0.08) : 0.72;
+    obj.grp.scale.setScalar(pulse);
+    obj.capMat.emissiveIntensity = tr.armed ? 0.65 : 0.2;
+    obj.ring.visible = Boolean(tr.armed);
+  });
+  for (const [uid, obj] of trapPool.entries()) {
+    if (!activeTraps.has(uid)) {
+      scene.remove(obj.grp);
+      trapPool.delete(uid);
     }
   }
 
