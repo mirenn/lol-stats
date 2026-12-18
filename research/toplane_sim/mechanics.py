@@ -705,6 +705,13 @@ class TopLaneSimEngine:
                     attacker.pr_cd = max(15.0, 30.0 - 1.2 * (attacker.level - 1))
                     attacker.pr_hits = 0
                     attacker.pr_window_rem = 0.0
+                    self._log_replay_event({
+                        "type": "rune_proc",
+                        "side": attacker.side,
+                        "rune": "phase_rush",
+                        "pos": round(attacker.pos, 4),
+                        "lat": round(attacker.lat, 3),
+                    })
         elif ks == "electrocute":
             if attacker.elec_cd <= 0.0:
                 attacker.elec_hits += 1
@@ -714,6 +721,14 @@ class TopLaneSimEngine:
                     attacker.elec_hits = 0
                     attacker.elec_window_rem = 0.0
                     burst = 50.0 + 12.0 * (attacker.level - 1) + 0.10 * attacker.bonus_ad()
+                    self._log_replay_event({
+                        "type": "rune_proc",
+                        "side": attacker.side,
+                        "rune": "electrocute",
+                        "dmg": round(burst, 1),
+                        "pos": round(target.pos, 4),
+                        "lat": round(target.lat, 3),
+                    })
                     self._deal_damage_to_champ(
                         attacker.side,
                         target,
@@ -737,6 +752,14 @@ class TopLaneSimEngine:
                 attacker.max_hp,
                 attacker.hp + attacker.max_hp * 0.013 * heal_mult + max(0.0, attacker.max_hp - old_max),
             )
+            self._log_replay_event({
+                "type": "rune_proc",
+                "side": attacker.side,
+                "rune": "grasp",
+                "hp": 7,
+                "pos": round(attacker.pos, 4),
+                "lat": round(attacker.lat, 3),
+            })
 
     def _deal_damage_to_champ(
         self,
@@ -773,6 +796,13 @@ class TopLaneSimEngine:
                 target.bp_active_rem = 1.5
                 target.bp_procs_rem = 3
                 target.bp_cd = max(30.0, 55.0 - 1.5 * (target.level - 1))
+                self._log_replay_event({
+                    "type": "rune_proc",
+                    "side": target.side,
+                    "rune": "bone_plating",
+                    "pos": round(target.pos, 4),
+                    "lat": round(target.lat, 3),
+                })
             if target.runes.secondary_defense == "second_wind":
                 target.sw_regen_rem = 10.0
 
@@ -1873,6 +1903,10 @@ class TopLaneSimEngine:
                 c.pos, c.lat = self._resolve_minion_block(c, old_pos, old_lat, next_pos, next_lat)
             c.pos = max(0.03, min(0.97, c.pos))
             c.lat = max(-0.95, min(0.95, c.lat))
+            act_dx = c.pos - old_pos
+            act_dy = (c.lat - old_lat) * (LANE_WIDTH_NORM * 0.5)
+            if math.hypot(act_dx, act_dy) > 1e-6:
+                c.facing = math.atan2(act_dy, act_dx)
             c.in_bush = bush_index(c.pos, c.lat) >= 0
 
         if action == Action.BUSH_STEP:
@@ -2544,6 +2578,15 @@ class TopLaneSimEngine:
                         "e_cd": round(c.e_cd, 1),
                         "r_cd": round(c.r_cd, 1),
                         "ranks": [c.q_rank, c.w_rank, c.e_rank, c.r_rank],
+                        "ad": round(c.total_ad(), 1),
+                        "ar": round(c.total_armor(), 1),
+                        "mr": round(c.total_mr(), 1),
+                        "as": round(c.attack_speed(), 2),
+                        "ah": int(round(c.ability_haste())),
+                        "ms": int(round(c.move_speed_norm() * LANE_UNITS_PER_NORM)),
+                        "spell": c.summoner_spell,
+                        "tp_cd": round(c.tp_cd, 1),
+                        "ig_cd": round(c.ignite_cd, 1),
                         "rune": {
                             "conq": c.conq_stacks,
                             "conq_t": round(c.conq_rem, 1),
@@ -2570,6 +2613,8 @@ class TopLaneSimEngine:
                         "hp": round(t.hp, 1),
                         "max_hp": t.max_hp,
                         "plates": t.plates_remaining,
+                        "ad": int(round(t.base_ad)),
+                        "heat": t.heat_stacks,
                     }
                     for t in self.turrets
                 ],
@@ -2582,6 +2627,7 @@ class TopLaneSimEngine:
                         "lat": round(m.lat, 3),
                         "hp": round(m.hp, 1),
                         "max_hp": round(m.max_hp, 1),
+                        "ad": round(m.ad, 1),
                         "aggro": m.aggro_target == "champ",
                         "aggro_t": round(m.aggro_timer, 1),
                         "atk": m.atk,

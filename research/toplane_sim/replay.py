@@ -44,6 +44,15 @@ def record_episode_replay(
             "seed": engine.base_seed,
             "duration_sec": round(engine.t, 1),
             "summary": engine.export_timeline_record(side=0),
+            "runes": [
+                {
+                    "keystone": c.runes.keystone,
+                    "secondary": c.runes.secondary_defense,
+                    "shards": [c.runes.shard_offense, c.runes.shard_flex, c.runes.shard_defense],
+                    "label": c.runes.summary(),
+                }
+                for c in engine.champs
+            ],
         },
         "action_names": list(ACTION_NAMES),
         "items": {str(iid): spec.name for iid, spec in ITEMS.items()},

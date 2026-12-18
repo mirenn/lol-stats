@@ -138,6 +138,7 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       z-index: 20;
       pointer-events: auto;
     }
+    .cam-panel { max-width: 268px; }
     .panel-box {
       background: var(--panel);
       border: 1px solid var(--border);
@@ -152,8 +153,12 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       color: var(--gold);
       letter-spacing: 0.04em;
       margin-bottom: 5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
-    .btn-row { display: flex; flex-wrap: wrap; gap: 5px; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 4px; }
+    .cam-btn { padding: 3px 7px; font-size: 11px; }
     button {
       background: #172338;
       color: var(--text);
@@ -431,6 +436,34 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       color: #f8fafc;
       text-shadow: 0 1px 2px #000;
     }
+    .hud-runes { display: flex; gap: 3px; align-items: center; }
+    .hud-rune-slot {
+      position: relative;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 1.5px solid #475569;
+      overflow: hidden;
+      background: #090d16;
+      flex-shrink: 0;
+    }
+    .hud-rune-slot.sec { width: 20px; height: 20px; }
+    .hud-rune-slot img { width: 100%; height: 100%; display: block; }
+    .hud-rune-slot.active { border-color: #fbbf24; box-shadow: 0 0 6px rgba(251, 191, 36, 0.7); }
+    .hud-rune-slot.grasp-rdy { border-color: #4ade80; box-shadow: 0 0 6px rgba(74, 222, 128, 0.75); }
+    .hud-rune-slot .rune-badge {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9px;
+      font-weight: 900;
+      color: #f8fafc;
+      background: rgba(2, 6, 23, 0.52);
+      text-shadow: 0 1px 2px #000;
+    }
+    .hud-rune-slot .rune-badge:empty { display: none; }
     .items-row { display: flex; gap: 3px; flex-wrap: wrap; }
     .item-slot {
       width: 24px;
@@ -447,7 +480,7 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
     .overhead-bar {
       position: absolute;
       transform: translate(-50%, -100%);
-      width: 132px;
+      width: 152px;
       pointer-events: none;
       will-change: left, top;
     }
@@ -455,12 +488,14 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 4px;
       font-size: 10.5px;
       font-weight: 800;
       color: #f8fafc;
       text-shadow: 0 1px 3px #000;
       margin-bottom: 2px;
     }
+    .oh-name { white-space: nowrap; }
     .oh-action {
       font-size: 9px;
       padding: 1px 5px;
@@ -585,20 +620,223 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       color: #fde047;
       text-shadow: 0 1px 3px #000;
       margin-top: 2px;
+      display: flex;
+      justify-content: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .oh-aggro-pill {
+      background: rgba(220, 38, 38, 0.88);
+      border: 1px solid #fca5a5;
+      color: #fff;
+      font-size: 8.5px;
+      font-weight: 900;
+      padding: 0 4px;
+      border-radius: 3px;
+      line-height: 13px;
+    }
+    .oh-rune-div {
+      width: 1px;
+      background: rgba(148, 163, 184, 0.35);
+      margin: 2px 1px;
+    }
+    .oh-rune {
+      position: relative;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 1.5px solid #475569;
+      overflow: hidden;
+      background: #090d16;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+    }
+    .oh-rune.sec { width: 16px; height: 16px; align-self: center; }
+    .oh-rune img { width: 100%; height: 100%; display: block; }
+    .oh-rune.dim img { filter: grayscale(0.65) brightness(0.65); }
+    .oh-rune.rune-active {
+      border-color: #fbbf24;
+      box-shadow: 0 0 7px rgba(251, 191, 36, 0.9);
+      transform: scale(1.08);
+    }
+    .oh-rune.rune-grasp {
+      border-color: #4ade80;
+      box-shadow: 0 0 7px rgba(74, 222, 128, 0.9);
+    }
+    .oh-rune.rune-pr {
+      border-color: #38bdf8;
+      box-shadow: 0 0 7px rgba(56, 189, 248, 0.9);
+    }
+    .oh-rune.rune-bp {
+      border-color: #a3e635;
+      box-shadow: 0 0 6px rgba(163, 230, 53, 0.85);
+    }
+    .oh-rune-sweep {
+      position: absolute;
+      inset: 0;
+      background: conic-gradient(rgba(2, 6, 23, 0.78) var(--rcp, 0deg), transparent 0);
+    }
+    .oh-rune-num {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 9px;
+      font-weight: 900;
+      color: #f8fafc;
+      text-shadow: 0 0 2px #000, 0 1px 2px #000;
     }
 
     .minion-oh {
       position: absolute;
       transform: translate(-50%, -100%);
       width: 34px;
-      height: 4px;
+      height: 5px;
+      pointer-events: none;
+    }
+    .minion-oh-track {
+      width: 100%;
+      height: 100%;
       background: rgba(9, 13, 22, 0.85);
       border: 1px solid rgba(15, 23, 42, 0.9);
       border-radius: 2px;
       overflow: hidden;
-      pointer-events: none;
     }
     .minion-oh-fill { height: 100%; }
+    .minion-aggro-bang {
+      display: none;
+      position: absolute;
+      left: 50%;
+      bottom: 6px;
+      transform: translateX(-50%);
+      background: #dc2626;
+      color: #fef08a;
+      border: 1px solid #fca5a5;
+      border-radius: 3px;
+      font-size: 9px;
+      font-weight: 900;
+      line-height: 11px;
+      padding: 0 3px;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.8);
+    }
+    .minion-oh.aggro .minion-aggro-bang { display: block; }
+    .minion-oh.aggro .minion-oh-track { border-color: #f97316; }
+
+    /* LoL-style Target Inspect Panel (Top-Left) */
+    .target-panel {
+      width: 256px;
+      padding: 8px 10px;
+      font-size: 11px;
+      border-color: #3b4f6e;
+      background: linear-gradient(180deg, rgba(11, 18, 32, 0.95) 0%, rgba(7, 11, 20, 0.96) 100%);
+    }
+    .tp-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .tp-ava {
+      position: relative;
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: 2px solid var(--gold);
+      background: #0f172a;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 12px;
+      color: #e2e8f0;
+    }
+    .tp-ava img { width: 100%; height: 100%; border-radius: 50%; display: block; }
+    .tp-lvl {
+      position: absolute;
+      bottom: -3px;
+      right: -3px;
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      background: #090d16;
+      border: 1px solid var(--gold);
+      color: var(--gold-bright);
+      font-size: 9px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .tp-title { flex: 1; min-width: 0; }
+    .tp-name { font-size: 12px; font-weight: 800; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tp-sub { font-size: 10px; color: var(--muted); }
+    .tp-close {
+      background: transparent;
+      border: 1px solid #334155;
+      color: #94a3b8;
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      font-size: 12px;
+      line-height: 18px;
+      border-radius: 4px;
+    }
+    .tp-bars { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+    .tp-hp-bg {
+      position: relative;
+      height: 12px;
+      background: #090d16;
+      border: 1px solid #2b3952;
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .tp-hp-fill { height: 100%; }
+    .tp-hp-txt {
+      position: absolute;
+      inset: 0;
+      font-size: 9px;
+      font-weight: 800;
+      line-height: 10px;
+      text-align: center;
+      color: #fff;
+      text-shadow: 0 1px 2px #000;
+    }
+    .tp-res-bg {
+      height: 4px;
+      background: #090d16;
+      border: 1px solid #1e293b;
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .tp-res-fill { height: 100%; }
+    .tp-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 3px 6px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid #1e293b;
+      border-radius: 5px;
+      padding: 4px 6px;
+      font-size: 10px;
+      font-variant-numeric: tabular-nums;
+      margin-bottom: 5px;
+    }
+    .tp-stat-k { color: #64748b; font-weight: 700; margin-right: 3px; }
+    .tp-stat-v { color: #e2e8f0; font-weight: 800; }
+    .tp-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    .tp-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+    .tp-tag {
+      font-size: 9.5px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(30, 41, 59, 0.85);
+      border: 1px solid #334155;
+      color: #cbd5e1;
+    }
+    .sb-team { cursor: pointer; }
+    .portrait-wrap { cursor: pointer; }
 
     .float-txt {
       position: absolute;
@@ -631,9 +869,9 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
     <p id="cdn-error-detail" style="margin:0;font-size:11px;color:#94a3b8;word-break:break-all;"></p>
   </div>
 
-  <!-- Top-left Camera Panel & Summoner's Rift Top-Lane Minimap -->
+  <!-- Top-left Camera Panel, Target Inspect Panel & Summoner's Rift Top-Lane Minimap -->
   <div class="left-rail">
-    <div class="panel-box">
+    <div class="panel-box cam-panel">
       <div class="cam-title" id="match-title">__TITLE__</div>
       <div class="btn-row">
         <button class="cam-btn active" data-cam="auto">Auto Duel</button>
@@ -642,9 +880,11 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
         <button class="cam-btn" data-cam="overview">Overview</button>
       </div>
       <div style="font-size:10px;color:#94a3b8;margin-top:4px;">
-        Drag Left: Pan | Right: Tilt | Wheel: Zoom | Space: Play/Pause
+        Click: Inspect | Drag Left: Pan | Right: Tilt | Wheel: Zoom
       </div>
     </div>
+
+    <div class="panel-box target-panel" id="target-panel" style="display:none;"></div>
 
     <div class="panel-box minimap-wrap">
       <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;font-weight:700;color:#cbd5e1;">
@@ -994,7 +1234,19 @@ scene.add(alcovePad);
 // Outer West & North Rift Cliffs + Inner Jungle Rock Walls & Trees
 const cliffMat = new THREE.MeshStandardMaterial({ color: 0x252d36, roughness: 0.92, flatShading: true });
 const treeLeafMat = new THREE.MeshStandardMaterial({ color: 0x1e4a2b, roughness: 0.85, flatShading: true });
-function addCliffRock(x, z, r = 3.6, h = 3.2) {
+const curveSamples = Array.from({ length: 141 }, (_, i) => topCurve.getPointAt(i / 140));
+function distToLaneCenter(x, z) {
+  let minD2 = Infinity;
+  for (let i = 0; i < curveSamples.length; i++) {
+    const dx = x - curveSamples[i].x;
+    const dz = z - curveSamples[i].z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < minD2) minD2 = d2;
+  }
+  return Math.sqrt(minD2);
+}
+function addCliffRock(x, z, r = 2.6, h = 2.5) {
+  if (distToLaneCenter(x, z) < LANE_HALF_WIDTH + r * 1.2 + 1.8) return;
   const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), cliffMat);
   rock.position.set(x, h * 0.42, z);
   rock.scale.set(1.25, h / (r * 1.4), 1.1);
@@ -1003,17 +1255,21 @@ function addCliffRock(x, z, r = 3.6, h = 3.2) {
   scene.add(rock);
 }
 function addRiftTree(x, z, scale = 1.0) {
+  if (distToLaneCenter(x, z) < LANE_HALF_WIDTH + 1.6 * scale + 1.5) return;
   const cone = new THREE.Mesh(new THREE.ConeGeometry(1.45 * scale, 3.6 * scale, 6), treeLeafMat);
   cone.position.set(x, 1.8 * scale, z);
   cone.castShadow = true;
   scene.add(cone);
 }
-// West outer wall (-X) & North outer wall (-Z)
-for (let z = 44; z >= -52; z -= 7.5) addCliffRock(-56.5, z, 3.8, 3.8 + (Math.abs(z) % 3) * 0.4);
-for (let x = -50; x <= 48; x += 7.5) addCliffRock(x, -56.5, 3.8, 3.8 + (Math.abs(x) % 3) * 0.4);
-// Alcove outer crescent wall around (-41, -44)
+// Curve-relative outer cliff wall (-lat side) staying well clear of the road & alcove opening
+for (let u = 0.04, idx = 0; u <= 0.96; u += 0.045, idx++) {
+  if (u >= 0.42 && u <= 0.58) continue;
+  const p = laneToWorld(u, -1.78);
+  addCliffRock(p.x, p.z, 2.3 + (idx % 3) * 0.25, 2.2 + (idx % 3) * 0.3);
+}
+// Alcove outer crescent wall
 for (let ang = -Math.PI * 0.92; ang <= -Math.PI * 0.15; ang += 0.35) {
-  addCliffRock(alcoveCenter.x + Math.cos(ang) * 7.6, alcoveCenter.z + Math.sin(ang) * 7.6, 2.2, 2.6);
+  addCliffRock(alcoveCenter.x + Math.cos(ang) * 8.4, alcoveCenter.z + Math.sin(ang) * 8.4, 1.8, 2.1);
 }
 // Inner Blue & Red Jungle Walls / Tri-bush & Topsides (stay clear of road & river)
 const innerWallPtsSR = [
@@ -1022,8 +1278,17 @@ const innerWallPtsSR = [
   [5200, 7200], [6400, 8600], [8800, 9200],
 ];
 innerWallPtsSR.forEach(([sx, sy], idx) => {
-  const [wx, wz] = srToXZ(sx, sy);
-  addCliffRock(wx, wz, 3.2 + (idx % 2) * 0.8, 3.0);
+  let [wx, wz] = srToXZ(sx, sy);
+  const r = 2.5 + (idx % 2) * 0.4;
+  const minClear = LANE_HALF_WIDTH + r * 1.2 + 1.8;
+  const d = distToLaneCenter(wx, wz);
+  if (d < minClear) {
+    const len = Math.hypot(wx, wz) || 1;
+    const shift = minClear - d + 0.8;
+    wx += (-wx / len) * shift;
+    wz += (-wz / len) * shift;
+  }
+  addCliffRock(wx, wz, r, 2.4);
   addRiftTree(wx + 2.8, wz + 2.2, 1.15);
   addRiftTree(wx - 2.6, wz + 2.4, 0.95);
 });
@@ -1567,25 +1832,44 @@ function getOrCreateMinionObj(m) {
   }
 
   const aggroRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.36, 0.44, 18),
-    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide })
+    new THREE.RingGeometry(0.42, 0.54, 18),
+    new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide })
   );
   aggroRing.rotation.x = -Math.PI / 2;
   aggroRing.position.y = 0.03;
   aggroRing.visible = false;
   grp.add(aggroRing);
 
+  const beamGeo = new THREE.BufferGeometry();
+  beamGeo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3));
+  const aggroBeam = new THREE.Line(
+    beamGeo,
+    new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.72 })
+  );
+  aggroBeam.frustumCulled = false;
+  aggroBeam.visible = false;
+  scene.add(aggroBeam);
+
   const dom = document.createElement("div");
   dom.className = "minion-oh";
-  dom.innerHTML = `<div class="minion-oh-fill" style="background:${m.side === 0 ? "#60a5fa" : "#f87171"}"></div>`;
+  dom.innerHTML = `<div class="minion-aggro-bang">!</div><div class="minion-oh-track"><div class="minion-oh-fill" style="background:${m.side === 0 ? "#60a5fa" : "#f87171"}"></div></div>`;
   document.getElementById("overlay-layer").appendChild(dom);
 
   const wp = laneToWorld(m.pos, m.lat || 0);
   scene.add(grp);
-  obj = { grp, aggroRing, dom, x: wp.x, z: wp.z };
+  obj = { grp, aggroRing, aggroBeam, dom, x: wp.x, z: wp.z, lungeTimer: 0, atkYaw: null };
   minionPool.set(m.uid, obj);
   return obj;
 }
+
+const selectionRing = new THREE.Mesh(
+  new THREE.RingGeometry(1.15, 1.38, 32),
+  new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
+);
+selectionRing.rotation.x = -Math.PI / 2;
+selectionRing.position.y = 0.06;
+selectionRing.visible = false;
+scene.add(selectionRing);
 
 // VFX & Projectiles
 const vfxList = [];
@@ -1696,6 +1980,25 @@ function spawnTurretShot(x0, z0, x1, z1, side, targetChamp) {
   });
 }
 
+function spawnMinionShot(x0, z0, x1, z1, side, kind, toChamp) {
+  const col = toChamp ? 0xfb923c : (side === 0 ? 0x60a5fa : 0xf87171);
+  const rad = kind === "cannon" ? 0.22 : (toChamp ? 0.16 : 0.12);
+  const orb = new THREE.Mesh(
+    new THREE.SphereGeometry(rad, 8, 8),
+    new THREE.MeshBasicMaterial({ color: col })
+  );
+  orb.position.set(x0, 0.75, z0);
+  scene.add(orb);
+  vfxList.push({
+    mesh: orb,
+    age: 0,
+    maxAge: 0.26,
+    update: (dt, age, p) => {
+      orb.position.set(lerp(x0, x1, p), lerp(0.75, toChamp ? 1.05 : 0.65, p), lerp(z0, z1, p));
+    },
+  });
+}
+
 const floatTexts = [];
 function spawnFloatText(wx, wy, wz, text, color, fontSize = 14, duration = 1.05) {
   const el = document.createElement("div");
@@ -1766,10 +2069,23 @@ function lastCastAt(side, i, t) {
   }
   return best;
 }
+const RUNE_META = {
+  conqueror: { name: "Conqueror", img: "https://ddragon.leagueoflegends.com/cdn/img/perk-images/Styles/Precision/Conqueror/Conqueror.png" },
+  phase_rush: { name: "Phase Rush", img: "https://ddragon.leagueoflegends.com/cdn/img/perk-images/Styles/Sorcery/PhaseRush/PhaseRush.png" },
+  grasp: { name: "Grasp of the Undying", img: "https://ddragon.leagueoflegends.com/cdn/img/perk-images/Styles/Resolve/GraspOfTheUndying/GraspOfTheUndying.png" },
+  electrocute: { name: "Electrocute", img: "https://ddragon.leagueoflegends.com/cdn/img/perk-images/Styles/Domination/Electrocute/Electrocute.png" },
+  bone_plating: { name: "Bone Plating", img: "https://ddragon.leagueoflegends.com/cdn/img/perk-images/Styles/Resolve/BonePlating/BonePlating.png" },
+  second_wind: { name: "Second Wind", img: "https://ddragon.leagueoflegends.com/cdn/img/perk-images/Styles/Resolve/SecondWind/SecondWind.png" },
+};
+const metaRunes = REPLAY.meta?.runes || [
+  { keystone: "phase_rush", secondary: "second_wind", label: "phase_rush + second_wind" },
+  { keystone: "conqueror", secondary: "bone_plating", label: "conqueror + bone_plating" },
+];
+
 const ohSkillEls = ohEls.map((el, side) => {
   const wrap = el.querySelector(".oh-skills");
   const champKey = frames.length ? frames[0].champs[side].key : "";
-  return SKILL_KEYS.map((sk) => {
+  const slots = SKILL_KEYS.map((sk) => {
     const slot = document.createElement("div");
     slot.className = "oh-sk";
     slot.innerHTML = `
@@ -1786,9 +2102,66 @@ const ohSkillEls = ohEls.map((el, side) => {
       flash: slot.querySelector(".oh-sk-flash"),
     };
   });
+  const rCfg = metaRunes[side] || {};
+  const ksMeta = RUNE_META[rCfg.keystone];
+  const secMeta = RUNE_META[rCfg.secondary];
+  let ksEl = null, secEl = null;
+  if (ksMeta || secMeta) {
+    const div = document.createElement("div");
+    div.className = "oh-rune-div";
+    wrap.appendChild(div);
+  }
+  const mkRuneSlot = (meta, isSec) => {
+    const d = document.createElement("div");
+    d.className = isSec ? "oh-rune sec" : "oh-rune";
+    d.innerHTML = `<img src="${meta.img}" alt="${meta.name}" /><div class="oh-rune-sweep"></div><div class="oh-rune-num"></div>`;
+    wrap.appendChild(d);
+    return { el: d, sweep: d.querySelector(".oh-rune-sweep"), num: d.querySelector(".oh-rune-num") };
+  };
+  if (ksMeta) ksEl = mkRuneSlot(ksMeta, false);
+  if (secMeta) secEl = mkRuneSlot(secMeta, true);
+  return { slots, ksEl, secEl, rCfg };
 });
+function computeRuneState(rCfg, rState) {
+  const rs = rState || {};
+  const ks = rCfg.keystone || "none";
+  const sec = rCfg.secondary || "none";
+  let ksCls = "", ksFrac = 0, ksTxt = "", ksDim = false;
+  if (ks === "conqueror") {
+    const st = rs.conq || 0;
+    ksDim = st <= 0;
+    if (st >= 12) { ksCls = "rune-active"; ksTxt = "12"; }
+    else if (st > 0) { ksTxt = String(st); }
+  } else if (ks === "grasp") {
+    const g = rs.grasp || 0;
+    if (g >= 4.0) { ksCls = "rune-grasp"; ksTxt = "RDY"; }
+    else if (g > 0) { ksFrac = 1 - g / 4.0; ksTxt = `${Math.floor(g)}`; }
+    else { ksDim = true; }
+  } else if (ks === "phase_rush") {
+    const on = rs.pr_on || 0, cd = rs.pr_cd || 0, hits = rs.pr_hits || 0;
+    if (on > 0) { ksCls = "rune-pr"; ksTxt = on.toFixed(1); }
+    else if (cd > 0.05) { ksDim = true; ksFrac = Math.min(1, cd / 30); ksTxt = cd < 1 ? cd.toFixed(1) : String(Math.ceil(cd)); }
+    else if (hits > 0) { ksTxt = `${hits}/3`; }
+  } else if (ks === "electrocute") {
+    const cd = rs.elec_cd || 0, hits = rs.elec_hits || 0;
+    if (cd > 0.05) { ksDim = true; ksFrac = Math.min(1, cd / 20); ksTxt = cd < 1 ? cd.toFixed(1) : String(Math.ceil(cd)); }
+    else if (hits > 0) { ksTxt = `${hits}/3`; }
+  }
+  let secCls = "", secFrac = 0, secTxt = "", secDim = false;
+  if (sec === "bone_plating") {
+    const on = rs.bp_on || 0, cd = rs.bp_cd || 0;
+    if (on > 0) { secCls = "rune-bp"; secTxt = "ON"; }
+    else if (cd > 0.05) { secDim = true; secFrac = Math.min(1, cd / 55); secTxt = String(Math.ceil(cd)); }
+  } else if (sec === "second_wind") {
+    const sw = rs.sw || 0;
+    if (sw > 0) { secCls = "rune-grasp"; secTxt = String(Math.ceil(sw)); }
+    else { secDim = true; }
+  }
+  return { ksCls, ksFrac, ksTxt, ksDim, secCls, secFrac, secTxt, secDim };
+}
 function updateOverheadSkills(side, c0, c1, alpha, tNow) {
-  ohSkillEls[side].forEach((s, i) => {
+  const pack = ohSkillEls[side];
+  pack.slots.forEach((s, i) => {
     const key = SKILL_KEYS[i].toLowerCase();
     const cdA = c0[`${key}_cd`] || 0;
     const cdB = c1[`${key}_cd`] || 0;
@@ -1808,6 +2181,17 @@ function updateOverheadSkills(side, c0, c1, alpha, tNow) {
     s.flash.style.opacity = fl.toFixed(2);
     s.slot.style.transform = fl > 0 ? `scale(${(1 + 0.25 * fl).toFixed(3)})` : "";
   });
+  const rst = computeRuneState(pack.rCfg, c0.rune);
+  if (pack.ksEl) {
+    pack.ksEl.el.className = `oh-rune${rst.ksDim ? " dim" : ""}${rst.ksCls ? " " + rst.ksCls : ""}`;
+    pack.ksEl.sweep.style.setProperty("--rcp", `${(rst.ksFrac * 360).toFixed(1)}deg`);
+    pack.ksEl.num.textContent = rst.ksTxt;
+  }
+  if (pack.secEl) {
+    pack.secEl.el.className = `oh-rune sec${rst.secDim ? " dim" : ""}${rst.secCls ? " " + rst.secCls : ""}`;
+    pack.secEl.sweep.style.setProperty("--rcp", `${(rst.secFrac * 360).toFixed(1)}deg`);
+    pack.secEl.num.textContent = rst.secTxt;
+  }
 }
 
 // Minimap Renderer (Summoner's Rift Top-Left + River View)
@@ -1976,6 +2360,9 @@ document.getElementById("ev-count").textContent = String(evCount);
 
 function updateChampHud(domId, c, actionIdx, isBlue) {
   const el = document.getElementById(domId);
+  const side = isBlue ? 0 : 1;
+  const rCfg = metaRunes[side] || {};
+  const rst = computeRuneState(rCfg, c.rune);
   const hpPct = Math.max(0, Math.min(100, (c.hp / Math.max(1, c.max_hp)) * 100));
   const actName = c.dead ? `RESPAWN ${Math.ceil(c.respawn)}s` : (actionNames[actionIdx] || "IDLE");
   const hpColor = isBlue ? "#2563eb" : "#dc2626";
@@ -1988,13 +2375,21 @@ function updateChampHud(domId, c, actionIdx, isBlue) {
         <div class="key-tag">${sk}</div>
       </div>`;
   }).join("");
+  const ksMeta = RUNE_META[rCfg.keystone];
+  const secMeta = RUNE_META[rCfg.secondary];
+  const runeTip = rCfg.label || `${rCfg.keystone || ""} + ${rCfg.secondary || ""}`;
+  const runesHtml = `
+    <div class="hud-runes" title="${runeTip}">
+      ${ksMeta ? `<div class="hud-rune-slot${rst.ksCls === "rune-active" ? " active" : (rst.ksCls === "rune-grasp" ? " grasp-rdy" : "")}"><img src="${ksMeta.img}" alt="${ksMeta.name}" /><div class="rune-badge">${rst.ksTxt}</div></div>` : ""}
+      ${secMeta ? `<div class="hud-rune-slot sec${rst.secCls ? " grasp-rdy" : ""}"><img src="${secMeta.img}" alt="${secMeta.name}" /><div class="rune-badge">${rst.secTxt}</div></div>` : ""}
+    </div>`;
   const itemsHtml = (c.items || []).slice(0, 6).map((id) => {
     const nm = itemNames[String(id)] || id;
     return `<div class="item-slot" title="${nm}"><img src="${ddItemImg(id)}" alt="${nm}" /></div>`;
   }).join("");
 
   el.innerHTML = `
-    <div class="portrait-wrap">
+    <div class="portrait-wrap" title="Click to inspect ${c.key}">
       <img src="${ddChampImg(c.key)}" alt="${c.key}" />
       <div class="lvl-badge">${c.lvl}</div>
     </div>
@@ -2009,11 +2404,197 @@ function updateChampHud(domId, c, actionIdx, isBlue) {
       </div>
       <div class="skill-item-row">
         <div class="skills">${skillsHtml}</div>
+        ${runesHtml}
         <div class="items-row">${itemsHtml}</div>
       </div>
     </div>
   `;
 }
+
+// LoL-style Left-Click Target Inspect Panel
+let selectedTarget = null; // null | { kind: "champ", side } | { kind: "minion", uid } | { kind: "turret", side }
+const targetPanelEl = document.getElementById("target-panel");
+targetPanelEl.onclick = (e) => {
+  if (e.target.closest("#tp-close")) {
+    selectedTarget = null;
+    targetPanelEl.style.display = "none";
+  }
+};
+document.getElementById("hud-blue").onclick = (e) => {
+  if (e.target.closest(".portrait-wrap")) { selectedTarget = { kind: "champ", side: 0 }; lastUiIdx = -1; }
+};
+document.getElementById("hud-red").onclick = (e) => {
+  if (e.target.closest(".portrait-wrap")) { selectedTarget = { kind: "champ", side: 1 }; lastUiIdx = -1; }
+};
+document.querySelector(".sb-blue").onclick = () => { selectedTarget = { kind: "champ", side: 0 }; lastUiIdx = -1; };
+document.querySelector(".sb-red").onclick = () => { selectedTarget = { kind: "champ", side: 1 }; lastUiIdx = -1; };
+
+function updateTargetPanel(f) {
+  if (!selectedTarget || !f) {
+    targetPanelEl.style.display = "none";
+    return;
+  }
+  if (selectedTarget.kind === "champ") {
+    const side = selectedTarget.side;
+    const c = f.champs[side];
+    if (!c) { targetPanelEl.style.display = "none"; return; }
+    const hpPct = Math.max(0, Math.min(100, (c.hp / Math.max(1, c.max_hp)) * 100));
+    const resPct = c.max_res > 0 ? Math.max(0, Math.min(100, (c.res / c.max_res) * 100)) : 100;
+    const hpCol = side === 0 ? "#2563eb" : "#dc2626";
+    const resCol = c.max_res > 0 ? "#eab308" : "#38bdf8";
+    const rCfg = metaRunes[side] || {};
+    const rs = c.rune || {};
+    const aggroN = (f.minions || []).filter((m) => m.aggro && m.side !== side).length;
+    const spellTxt = c.spell === "ignite"
+      ? `Ignite ${c.ig_cd > 0.1 ? Math.ceil(c.ig_cd) + "s" : "RDY"}`
+      : `TP ${c.tp_cd > 0.1 ? Math.ceil(c.tp_cd) + "s" : "RDY"}`;
+    const tags = [];
+    if (c.dead) tags.push(`DEAD (${Math.ceil(c.respawn)}s)`);
+    if (aggroN > 0) tags.push(`MINION AGGRO ×${aggroN}`);
+    if (rCfg.keystone === "conqueror" && (rs.conq || 0) > 0) tags.push(`Conq ${rs.conq}/12`);
+    if (rCfg.keystone === "grasp") tags.push(`Grasp +${Math.round(rs.grasp_hp || 0)} HP`);
+    if ((rs.pr_on || 0) > 0) tags.push(`Phase Rush ${rs.pr_on.toFixed(1)}s`);
+    if ((rs.bp_on || 0) > 0) tags.push(`Bone Plating ON`);
+    if ((rs.sw || 0) > 0) tags.push(`Second Wind ${rs.sw.toFixed(0)}s`);
+    if ((c.silence || 0) > 0) tags.push("SILENCED");
+    if (c.in_bush) tags.push("IN BUSH");
+    const itemsHtml = (c.items || []).slice(0, 6).map((id) => {
+      const nm = itemNames[String(id)] || id;
+      return `<div class="item-slot" style="width:20px;height:20px;" title="${nm}"><img src="${ddItemImg(id)}" alt="${nm}" /></div>`;
+    }).join("");
+    targetPanelEl.innerHTML = `
+      <div class="tp-head">
+        <div class="tp-ava" style="border-color:${side === 0 ? "#60a5fa" : "#f87171"}">
+          <img src="${ddChampImg(c.key)}" alt="${c.key}" />
+          <div class="tp-lvl">${c.lvl}</div>
+        </div>
+        <div class="tp-title">
+          <div class="tp-name">${c.key} <span style="color:#94a3b8;font-weight:600;font-size:10px;">(${side === 0 ? "Blue" : "Red"})</span></div>
+          <div class="tp-sub">${c.kills}/${c.deaths} • ${c.cs} CS • ${c.gold}g (${c.cur_gold ?? 0}g)</div>
+        </div>
+        <button class="tp-close" id="tp-close" title="Close (Esc)">×</button>
+      </div>
+      <div class="tp-bars">
+        <div class="tp-hp-bg"><div class="tp-hp-fill" style="width:${hpPct}%;background:${hpCol}"></div><div class="tp-hp-txt">${Math.round(c.hp)} / ${Math.round(c.max_hp)}${c.shield > 1 ? ` (+${Math.round(c.shield)})` : ""}</div></div>
+        <div class="tp-res-bg"><div class="tp-res-fill" style="width:${resPct}%;background:${resCol}"></div></div>
+      </div>
+      <div class="tp-stats">
+        <div><span class="tp-stat-k">AD</span><span class="tp-stat-v">${c.ad !== undefined ? Math.round(c.ad) : "-"}</span></div>
+        <div><span class="tp-stat-k">AR</span><span class="tp-stat-v">${c.ar !== undefined ? Math.round(c.ar) : "-"}</span></div>
+        <div><span class="tp-stat-k">MR</span><span class="tp-stat-v">${c.mr !== undefined ? Math.round(c.mr) : "-"}</span></div>
+        <div><span class="tp-stat-k">AS</span><span class="tp-stat-v">${c.as !== undefined ? c.as.toFixed(2) : "-"}</span></div>
+        <div><span class="tp-stat-k">AH</span><span class="tp-stat-v">${c.ah !== undefined ? c.ah : "-"}</span></div>
+        <div><span class="tp-stat-k">MS</span><span class="tp-stat-v">${c.ms !== undefined ? c.ms : "-"}</span></div>
+      </div>
+      <div class="tp-row">
+        <span style="font-size:10px;color:#cbd5e1;font-weight:700;">${rCfg.label || rCfg.keystone || "Runes"}</span>
+        <span class="tp-tag">${spellTxt}</span>
+      </div>
+      ${itemsHtml ? `<div class="items-row" style="margin-top:4px;">${itemsHtml}</div>` : ""}
+      ${tags.length ? `<div class="tp-tags">${tags.map((t) => `<span class="tp-tag">${t}</span>`).join("")}</div>` : ""}
+    `;
+    targetPanelEl.style.display = "block";
+  } else if (selectedTarget.kind === "minion") {
+    const m = (f.minions || []).find((x) => x.uid === selectedTarget.uid);
+    if (!m) {
+      selectedTarget = null;
+      targetPanelEl.style.display = "none";
+      return;
+    }
+    const hpPct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.max_hp)) * 100));
+    const kindLbl = m.kind === "cannon" ? "Cannon Minion" : (m.kind === "caster" ? "Caster Minion" : "Melee Minion");
+    targetPanelEl.innerHTML = `
+      <div class="tp-head">
+        <div class="tp-ava" style="border-color:${m.side === 0 ? "#60a5fa" : "#f87171"}">${m.kind[0].toUpperCase()}</div>
+        <div class="tp-title">
+          <div class="tp-name">${kindLbl} #${m.uid}</div>
+          <div class="tp-sub">${m.side === 0 ? "Blue Wave" : "Red Wave"}</div>
+        </div>
+        <button class="tp-close" id="tp-close" title="Close (Esc)">×</button>
+      </div>
+      <div class="tp-bars">
+        <div class="tp-hp-bg"><div class="tp-hp-fill" style="width:${hpPct}%;background:${m.side === 0 ? "#2563eb" : "#dc2626"}"></div><div class="tp-hp-txt">${Math.round(m.hp)} / ${Math.round(m.max_hp)}</div></div>
+      </div>
+      <div class="tp-stats">
+        <div><span class="tp-stat-k">AD</span><span class="tp-stat-v">${m.ad !== undefined ? Math.round(m.ad) : "-"}</span></div>
+        <div><span class="tp-stat-k">TGT</span><span class="tp-stat-v">${m.aggro ? "CHAMP" : (m.atk === "t" ? "TURRET" : "MINION")}</span></div>
+        <div><span class="tp-stat-k">AGGRO</span><span class="tp-stat-v">${m.aggro ? `${(m.aggro_t || 0).toFixed(1)}s` : "-"}</span></div>
+      </div>
+    `;
+    targetPanelEl.style.display = "block";
+  } else if (selectedTarget.kind === "turret") {
+    const t = f.turrets && f.turrets[selectedTarget.side];
+    if (!t) { targetPanelEl.style.display = "none"; return; }
+    const hpPct = Math.max(0, Math.min(100, (t.hp / Math.max(1, t.max_hp)) * 100));
+    targetPanelEl.innerHTML = `
+      <div class="tp-head">
+        <div class="tp-ava" style="border-color:${t.side === 0 ? "#60a5fa" : "#f87171"}">T1</div>
+        <div class="tp-title">
+          <div class="tp-name">${t.side === 0 ? "Blue" : "Red"} Outer Turret</div>
+          <div class="tp-sub">Plates Remaining: ${t.plates} / 5</div>
+        </div>
+        <button class="tp-close" id="tp-close" title="Close (Esc)">×</button>
+      </div>
+      <div class="tp-bars">
+        <div class="tp-hp-bg"><div class="tp-hp-fill" style="width:${hpPct}%;background:${t.side === 0 ? "#2563eb" : "#dc2626"}"></div><div class="tp-hp-txt">${Math.round(t.hp)} / ${Math.round(t.max_hp)}</div></div>
+      </div>
+      <div class="tp-stats">
+        <div><span class="tp-stat-k">AD</span><span class="tp-stat-v">${t.ad || 162}</span></div>
+        <div><span class="tp-stat-k">HEAT</span><span class="tp-stat-v">${t.heat || 0}</span></div>
+        <div><span class="tp-stat-k">PLATES</span><span class="tp-stat-v">${t.plates}</span></div>
+      </div>
+    `;
+    targetPanelEl.style.display = "block";
+  }
+}
+
+let ptrDownPos = null;
+renderer.domElement.addEventListener("pointerdown", (e) => {
+  if (e.button === 0) ptrDownPos = { x: e.clientX, y: e.clientY };
+});
+renderer.domElement.addEventListener("pointerup", (e) => {
+  if (e.button !== 0 || !ptrDownPos) return;
+  const dist = Math.hypot(e.clientX - ptrDownPos.x, e.clientY - ptrDownPos.y);
+  ptrDownPos = null;
+  if (dist >= 6 || !frames.length) return;
+  const idx = Math.max(0, Math.min(frames.length - 1, Math.floor(frameFloat)));
+  const f = frames[idx];
+  if (!f) return;
+
+  let best = null, bestDist = Infinity;
+  [0, 1].forEach((side) => {
+    const c = f.champs[side];
+    if (!c || c.dead) return;
+    const scr = projectToScreen(champObjs[side].worldX, 1.1, champObjs[side].worldZ);
+    if (!scr.visible) return;
+    const d = Math.hypot(e.clientX - scr.x, e.clientY - scr.y);
+    if (d <= 36 && d < bestDist) { bestDist = d; best = { kind: "champ", side }; }
+  });
+  if (!best) {
+    bestDist = Infinity;
+    (f.turrets || []).forEach((t, side) => {
+      if (!t || t.hp <= 0) return;
+      const wp = laneToWorld(t.pos, t.lat || 0);
+      const scr = projectToScreen(wp.x, 2.1, wp.z);
+      if (!scr.visible) return;
+      const d = Math.hypot(e.clientX - scr.x, e.clientY - scr.y);
+      if (d <= 36 && d < bestDist) { bestDist = d; best = { kind: "turret", side }; }
+    });
+  }
+  if (!best) {
+    bestDist = Infinity;
+    (f.minions || []).forEach((m) => {
+      const obj = minionPool.get(m.uid);
+      if (!obj) return;
+      const scr = projectToScreen(obj.x, 0.5, obj.z);
+      if (!scr.visible) return;
+      const d = Math.hypot(e.clientX - scr.x, e.clientY - scr.y);
+      if (d <= 22 && d < bestDist) { bestDist = d; best = { kind: "minion", uid: m.uid }; }
+    });
+  }
+  selectedTarget = best;
+  updateTargetPanel(f);
+});
 
 let frameFloat = 0;
 let playing = true;
@@ -2061,6 +2642,7 @@ document.querySelectorAll(".speed-btn").forEach((btn) => {
 });
 window.addEventListener("keydown", (e) => {
   if (e.code === "Space") { e.preventDefault(); document.getElementById("btn-play").click(); }
+  else if (e.code === "Escape" && selectedTarget) { selectedTarget = null; targetPanelEl.style.display = "none"; }
 });
 window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -2127,6 +2709,50 @@ function triggerFrameEvents(fIdx) {
       if (ev.target_champ && turretMeshes[ev.turret_side]) {
         turretMeshes[ev.turret_side].alertTimer = 1.2;
       }
+    } else if (ev.type === "minion_hit") {
+      const tc = f.champs && f.champs[ev.side];
+      if (tc) {
+        const tw = laneToWorld(tc.pos, tc.lat || 0.0);
+        const uid = ev.uid || 0;
+        const jx = ((uid % 5) - 2) * 0.25;
+        const jz = (((uid * 7) % 5) - 2) * 0.25;
+        spawnFloatText(tw.x + jx, 2.5, tw.z + jz, `-${Math.round(ev.dmg)}`, "#fdba74", 10, 0.65);
+      }
+    } else if (ev.type === "rune_proc") {
+      if (ev.rune === "grasp") spawnFloatText(wp.x, 3.8, wp.z, `+${ev.hp || 7} HP (GRASP)`, "#4ade80", 12, 1.15);
+      else if (ev.rune === "phase_rush") spawnFloatText(wp.x, 3.8, wp.z, "PHASE RUSH!", "#38bdf8", 12, 1.15);
+      else if (ev.rune === "electrocute") spawnFloatText(wp.x, 3.8, wp.z, `ELECTROCUTE -${Math.round(ev.dmg || 0)}`, "#f43f5e", 12, 1.15);
+      else if (ev.rune === "bone_plating") spawnFloatText(wp.x, 3.5, wp.z, "BONE PLATING", "#a3e635", 11, 1.0);
+    }
+  }
+  const curMinionMap = new Map((f.minions || []).map((m) => [m.uid, m]));
+  for (const m of f.minions || []) {
+    if (!m.atk) continue;
+    const obj = minionPool.get(m.uid) || getOrCreateMinionObj(m);
+    const mw = laneToWorld(m.pos, m.lat || 0);
+    let tw = null;
+    const toChamp = m.atk === "c";
+    if (toChamp) {
+      const tc = f.champs && f.champs[1 - m.side];
+      if (tc) tw = laneToWorld(tc.pos, tc.lat || 0);
+    } else if (m.atk === "t") {
+      const tt = f.turrets && f.turrets[1 - m.side];
+      if (tt) tw = laneToWorld(tt.pos, tt.lat || 0);
+    } else if (m.atk.startsWith("m")) {
+      const tm = curMinionMap.get(Number(m.atk.slice(1)));
+      if (tm) tw = laneToWorld(tm.pos, tm.lat || 0);
+    }
+    if (!tw) {
+      const tan = curveTangentAt(m.pos);
+      const fd = m.side === 0 ? tan : tan.clone().negate();
+      tw = mw.clone().addScaledVector(fd, 1.8);
+    }
+    obj.atkYaw = Math.atan2(-(tw.z - mw.z), tw.x - mw.x);
+    if (m.kind === "caster" || m.kind === "cannon") {
+      spawnMinionShot(mw.x, mw.z, tw.x, tw.z, m.side, m.kind, toChamp);
+    } else {
+      obj.lungeTimer = 0.22;
+      if (toChamp) spawnRingVfx(tw.x, tw.z, 0xfb923c, 0.9, 0.22);
     }
   }
 }
@@ -2145,7 +2771,7 @@ let lastUiIdx = -1;
 
 function animate(now) {
   requestAnimationFrame(animate);
-  const dt = Math.min(0.08, (now - lastTs) / 1000);
+  const dt = Math.max(0, Math.min(0.08, (now - lastTs) / 1000));
   lastTs = now;
 
   if (playing && frames.length > 1) {
@@ -2163,11 +2789,15 @@ function animate(now) {
     return;
   }
 
-  const idx0 = Math.min(frames.length - 1, Math.floor(frameFloat));
-  const idx1 = Math.min(frames.length - 1, idx0 + 1);
-  const alpha = frameFloat - idx0;
+  const idx0 = Math.max(0, Math.min(frames.length - 1, Math.floor(frameFloat)));
+  const idx1 = Math.max(0, Math.min(frames.length - 1, idx0 + 1));
+  const alpha = Math.max(0, Math.min(1, frameFloat - idx0));
   const f0 = frames[idx0];
   const f1 = frames[idx1];
+  if (!f0 || !f1) {
+    renderer.render(scene, camera);
+    return;
+  }
 
   if (idx0 !== lastAppliedEventFrame) {
     triggerFrameEvents(idx0);
@@ -2203,6 +2833,16 @@ function animate(now) {
     });
   });
 
+  const aggroCount = [0, 0];
+  const aggroMaxT = [0, 0];
+  (f0.minions || []).forEach((m) => {
+    if (m.aggro) {
+      const targetSide = 1 - m.side;
+      aggroCount[targetSide] += 1;
+      aggroMaxT[targetSide] = Math.max(aggroMaxT[targetSide], m.aggro_t || 0);
+    }
+  });
+
   const f1MinionMap = new Map((f1.minions || []).map((m) => [m.uid, m]));
   [0, 1].forEach((side) => {
     const c0 = f0.champs[side];
@@ -2213,12 +2853,22 @@ function animate(now) {
     const iPos = lerp(c0.pos, c1.pos, tAlpha);
     const iLat = lerp(c0.lat || 0, c1.lat || 0, tAlpha);
     const wp = laneToWorld(iPos, iLat);
+    const wp0 = laneToWorld(c0.pos, c0.lat || 0);
+    const wp1 = laneToWorld(c1.pos, c1.lat || 0);
+    const mdx = wp1.x - wp0.x, mdz = wp1.z - wp0.z;
+    const mDist = Math.hypot(mdx, mdz);
     const moved = Math.hypot(wp.x - ch.worldX, wp.z - ch.worldZ) > 0.004;
     ch.worldX = wp.x;
     ch.worldZ = wp.z;
 
-    const targetDir = localFacingToWorldDir(iPos, c0.facing !== undefined ? c0.facing : (side === 0 ? 0 : Math.PI));
-    ch.worldYaw = lerpAngle(ch.worldYaw, worldDirToYaw(targetDir), 0.28);
+    let targetYaw;
+    if (!jumpReset && mDist > 0.08 && ch.aaTimer <= 0 && ch.skillTimer <= 0 && (c0.e_spin || 0) <= 0) {
+      targetYaw = Math.atan2(-mdz, mdx);
+    } else {
+      const useFacing = c1.facing !== undefined ? c1.facing : (c0.facing !== undefined ? c0.facing : (side === 0 ? 0 : Math.PI));
+      targetYaw = worldDirToYaw(localFacingToWorldDir(iPos, useFacing));
+    }
+    ch.worldYaw = jumpReset ? targetYaw : lerpAngle(ch.worldYaw, targetYaw, 0.38);
 
     ch.root.position.set(wp.x, c0.dead ? -0.9 : 0, wp.z);
     ch.root.rotation.y = ch.worldYaw;
@@ -2280,10 +2930,11 @@ function animate(now) {
       resFill.style.background = c0.max_res > 0 ? "#eab308" : "#38bdf8";
 
       const st = [];
-      if (c0.silence > 0) st.push("SILENCED");
-      if (c0.recall > 0) st.push(`RECALL ${c0.recall.toFixed(1)}s`);
-      if (c0.tp > 0) st.push(`TP ${c0.tp.toFixed(1)}s`);
-      oh.querySelector(".oh-status").textContent = st.join(" • ");
+      if (aggroCount[side] > 0) st.push(`<span class="oh-aggro-pill">AGGRO ×${aggroCount[side]} (${aggroMaxT[side].toFixed(1)}s)</span>`);
+      if (c0.silence > 0) st.push("<span>SILENCED</span>");
+      if (c0.recall > 0) st.push(`<span>RECALL ${c0.recall.toFixed(1)}s</span>`);
+      if (c0.tp > 0) st.push(`<span>TP ${c0.tp.toFixed(1)}s</span>`);
+      oh.querySelector(".oh-status").innerHTML = st.join("");
       updateOverheadSkills(side, c0, c1, tAlpha, lerp(f0.t, f1.t, alpha));
 
       const execEl = oh.querySelector(".oh-exec-marker");
@@ -2313,22 +2964,81 @@ function animate(now) {
     const wp = laneToWorld(mp, ml);
     const tan = curveTangentAt(mp);
     const dir = m0.side === 0 ? tan : tan.clone().negate();
-    obj.grp.position.set(wp.x, 0, wp.z);
-    obj.grp.rotation.y = worldDirToYaw(dir);
+    let yaw = worldDirToYaw(dir);
+    if (m0.aggro && f0.champs[1 - m0.side] && !f0.champs[1 - m0.side].dead) {
+      const ec = champObjs[1 - m0.side];
+      yaw = Math.atan2(-(ec.worldZ - wp.z), ec.worldX - wp.x);
+    } else if (obj.atkYaw !== null && (m0.atk || obj.lungeTimer > 0)) {
+      yaw = obj.atkYaw;
+    }
+    let lx = 0, lz = 0;
+    if (obj.lungeTimer > 0) {
+      obj.lungeTimer = Math.max(0, obj.lungeTimer - dt);
+      const off = Math.sin((obj.lungeTimer / 0.22) * Math.PI) * 0.38;
+      lx = Math.cos(yaw) * off;
+      lz = -Math.sin(yaw) * off;
+    }
+    obj.x = wp.x;
+    obj.z = wp.z;
+    obj.grp.position.set(wp.x + lx, 0, wp.z + lz);
+    obj.grp.rotation.y = yaw;
     obj.aggroRing.visible = Boolean(m0.aggro);
+
+    const enemyChamp = f0.champs[1 - m0.side];
+    if (m0.aggro && enemyChamp && !enemyChamp.dead) {
+      const ec = champObjs[1 - m0.side];
+      const posAttr = obj.aggroBeam.geometry.getAttribute("position");
+      posAttr.setXYZ(0, wp.x, 0.72, wp.z);
+      posAttr.setXYZ(1, ec.worldX, 1.05, ec.worldZ);
+      posAttr.needsUpdate = true;
+      obj.aggroBeam.visible = true;
+    } else {
+      obj.aggroBeam.visible = false;
+    }
 
     const scr = projectToScreen(wp.x, 1.3, wp.z);
     obj.dom.style.display = scr.visible ? "block" : "none";
     obj.dom.style.left = `${scr.x}px`;
     obj.dom.style.top = `${scr.y}px`;
+    obj.dom.classList.toggle("aggro", Boolean(m0.aggro));
     const mHpPct = Math.max(0, Math.min(100, (m0.hp / Math.max(1, m0.max_hp)) * 100));
-    obj.dom.firstElementChild.style.width = `${mHpPct}%`;
+    obj.dom.querySelector(".minion-oh-fill").style.width = `${mHpPct}%`;
   });
   for (const [uid, obj] of minionPool.entries()) {
     if (!activeUids.has(uid)) {
       scene.remove(obj.grp);
+      scene.remove(obj.aggroBeam);
+      obj.aggroBeam.geometry.dispose();
       obj.dom.remove();
       minionPool.delete(uid);
+    }
+  }
+
+  selectionRing.visible = false;
+  if (selectedTarget) {
+    if (selectedTarget.kind === "champ") {
+      const c = f0.champs[selectedTarget.side];
+      const ch = champObjs[selectedTarget.side];
+      if (c && !c.dead && ch) {
+        selectionRing.position.set(ch.worldX, 0.06, ch.worldZ);
+        selectionRing.scale.setScalar(1.0);
+        selectionRing.visible = true;
+      }
+    } else if (selectedTarget.kind === "minion") {
+      const obj = minionPool.get(selectedTarget.uid);
+      if (obj) {
+        selectionRing.position.set(obj.x, 0.06, obj.z);
+        selectionRing.scale.setScalar(0.55);
+        selectionRing.visible = true;
+      }
+    } else if (selectedTarget.kind === "turret") {
+      const t = f0.turrets && f0.turrets[selectedTarget.side];
+      if (t && t.hp > 0) {
+        const wp = laneToWorld(t.pos, t.lat || 0);
+        selectionRing.position.set(wp.x, 0.06, wp.z);
+        selectionRing.scale.setScalar(1.7);
+        selectionRing.visible = true;
+      }
     }
   }
 
@@ -2408,6 +3118,7 @@ function animate(now) {
     document.getElementById("sb-diff").textContent = `Gold Diff ${gd >= 0 ? "+" : ""}${gd}g`;
     updateChampHud("hud-blue", b, f0.actions[0], true);
     updateChampHud("hud-red", r, f0.actions[1], false);
+    updateTargetPanel(f0);
     drawMinimap(f0);
   }
 

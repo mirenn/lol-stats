@@ -1017,3 +1017,44 @@ def test_universal_multi_matchup_env_obs_slots_replay_and_playbook(tmp_path: Pat
     assert "ワールドエンダー" in report
 
 
+def test_replay_runes_minion_attacks_and_target_inspect(tmp_path: Path) -> None:
+    eng = TopLaneMatchupEnv(
+        blue_champ="Garen",
+        red_champ="KSante",
+        blue_runes=RUNE_PRESETS["garen_grasp"],
+        red_runes=RUNE_PRESETS["ksante_conqueror"],
+        seed=77,
+    ).engine
+    rec = record_episode_replay(
+        eng,
+        ScriptedPolicy("Garen", profile="standard", seed=1),
+        ScriptedPolicy("KSante", profile="standard", seed=2),
+        seed=77,
+    )
+    meta_runes = rec["meta"]["runes"]
+    assert len(meta_runes) == 2
+    assert meta_runes[0]["keystone"] == "grasp"
+    assert meta_runes[1]["keystone"] == "conqueror"
+
+    f0 = rec["frames"][0]
+    for c in f0["champs"]:
+        for stat_key in ("ad", "ar", "mr", "as", "ah", "ms", "spell", "rune"):
+            assert stat_key in c
+    # Verify frames contain minion attack/aggro fields and rune/grasp activity
+    has_minion_fields = any(
+        "atk" in m and "aggro_t" in m and "ad" in m
+        for fr in rec["frames"]
+        for m in fr["minions"]
+    )
+    assert has_minion_fields
+    has_grasp_progress = any(fr["champs"][0]["rune"]["grasp"] > 0 for fr in rec["frames"])
+    assert has_grasp_progress
+
+    out_html = tmp_path / "grasp_replay_3d.html"
+    render_replay_3d_html(rec, out_html)
+    txt = out_html.read_text(encoding="utf-8")
+    for marker in ("id=\"target-panel\"", "oh-aggro-pill", "oh-rune", "spawnMinionShot", "updateTargetPanel"):
+        assert marker in txt
+
+
+
