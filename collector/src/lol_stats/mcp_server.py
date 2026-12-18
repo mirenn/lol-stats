@@ -647,6 +647,9 @@ def query_champion_build(
     if comp_section is not None:
         result["vsCompBuild"] = comp_section
 
+    if rs.get("aiGuide"):
+        result["aiGuide"] = rs["aiGuide"]
+
     if active_role in ("BOTTOM", "UTILITY") and rs.get("synergies"):
         result["botPartners"] = [
             {

@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 from .aggregator import aggregate_to_json
+from .ai_guides import generate_ai_guides
 from .collector import run_collect, run_collect_multi_region
 from .config import load_settings, parse_platforms
 from .db import cleanup_old_patches, connect_db, init_db
@@ -75,6 +76,57 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_agg = sub.add_parser("aggregate", help="Aggregate SQLite DB into static JSON files")
     p_agg.add_argument("--output", type=Path, default=None, help="Output directory")
+
+    p_ai = sub.add_parser(
+        "generate-guides",
+        help="Batch-generate Japanese pre-game AI guides via Gemini API and embed into static JSON",
+    )
+    p_ai.add_argument("--output", type=Path, default=None, help="Static JSON output directory")
+    p_ai.add_argument("--patch", default=None, help="Target patch (default: latestPatch)")
+    p_ai.add_argument(
+        "--model",
+        default=None,
+        help="Gemini model name (default: GEMINI_GUIDE_MODEL or gemini-2.5-flash)",
+    )
+    p_ai.add_argument(
+        "--max-guides",
+        type=int,
+        default=20,
+        help="Maximum number of champion-role guides to generate in one run (default: 20)",
+    )
+    p_ai.add_argument(
+        "--max-cost-usd",
+        type=float,
+        default=0.50,
+        help="Estimated USD budget cap per run (default: 0.50)",
+    )
+    p_ai.add_argument(
+        "--min-games",
+        type=int,
+        default=20,
+        help="Minimum games required for a champion-role to receive a guide (default: 20)",
+    )
+    p_ai.add_argument(
+        "--refresh-days",
+        type=int,
+        default=14,
+        help="Only refresh an existing guide in the same patch if older than N days and sample doubled",
+    )
+    p_ai.add_argument(
+        "--champions",
+        default=None,
+        help="Optional comma-separated champion keys/names/IDs (e.g. Garen,Yasuo or ガレン)",
+    )
+    p_ai.add_argument(
+        "--force",
+        action="store_true",
+        help="Regenerate even if a cached guide already exists for this patch",
+    )
+    p_ai.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview planned targets and estimated cost without calling Gemini API",
+    )
 
     p_cln = sub.add_parser("cleanup", help="Prune matches older than recent patches")
     p_cln.add_argument("--keep-patches", type=int, default=6)
@@ -282,6 +334,24 @@ def main(argv: list[str] | None = None) -> int:
             assets = load_ddragon_cache(settings.ddragon_cache_path)
             meta = aggregate_to_json(conn, assets, settings.output_dir)
             print(json.dumps(meta, ensure_ascii=False))
+            return 0
+
+        if args.command == "generate-guides":
+            stats = generate_ai_guides(
+                conn,
+                output_dir=settings.output_dir,
+                api_key=settings.gemini_api_key,
+                model=args.model or settings.gemini_guide_model,
+                patch=args.patch,
+                max_guides=args.max_guides,
+                max_cost_usd=args.max_cost_usd,
+                min_games=args.min_games,
+                refresh_days=args.refresh_days,
+                champions_filter=args.champions,
+                force=args.force,
+                dry_run=args.dry_run,
+            )
+            print(json.dumps(stats, ensure_ascii=False))
             return 0
 
         if args.command == "cleanup":

@@ -1,6 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Search, ShieldAlert, Star, Swords, Users } from "lucide-react";
-import type { AssetsJson, ChampionDetailJson, CompBucket, MatchupStat, Role } from "../types/stats";
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  Search,
+  ShieldAlert,
+  Sparkles,
+  Star,
+  Swords,
+  Users,
+  Zap,
+} from "lucide-react";
+import type {
+  AiChampionGuide,
+  AssetsJson,
+  ChampionDetailJson,
+  CompBucket,
+  MatchupStat,
+  Role,
+} from "../types/stats";
 import {
   ALL_ROLES,
   ROLE_JA_LABELS,
@@ -255,6 +273,15 @@ export function ChampionDetail({
           </div>
         </div>
       </section>
+
+      {roleStats.aiGuide && (
+        <AiGuideCard
+          guide={roleStats.aiGuide}
+          assets={assets}
+          activeRole={activeRole}
+          onSelectOpponent={onSelectOpponent}
+        />
+      )}
 
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Left column: Runes, Spells, Boots, 2-Core Builds */}
@@ -669,6 +696,159 @@ export function ChampionDetail({
         </div>
       </div>
     </div>
+  );
+}
+
+function AiGuideCard({
+  guide,
+  assets,
+  activeRole,
+  onSelectOpponent,
+}: {
+  guide: AiChampionGuide;
+  assets: AssetsJson;
+  activeRole: Role;
+  onSelectOpponent: (opponentId: number, role: Role) => void;
+}) {
+  const [expanded, setExpanded] = useState(true);
+
+  return (
+    <section className="rounded-2xl border border-indigo-200/80 bg-gradient-to-br from-indigo-50/60 via-white to-blue-50/40 p-4 shadow-xs sm:p-5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-2xs">
+              <Sparkles className="h-3 w-3" />
+              AI 攻略メモ
+            </span>
+            <span className="rounded-md bg-white/80 px-2 py-0.5 text-[11px] font-medium text-slate-500 ring-1 ring-slate-200/80">
+              Patch {guide.patch} · {guide.sampleGames.toLocaleString()}試合ベース ·{" "}
+              {guide.model}
+            </span>
+          </div>
+          <p className="mt-1.5 text-sm font-bold text-slate-900">{guide.headline}</p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+          aria-expanded={expanded}
+        >
+          {expanded ? (
+            <>
+              閉じる
+              <ChevronUp className="h-3.5 w-3.5" />
+            </>
+          ) : (
+            <>
+              詳細を見る
+              <ChevronDown className="h-3.5 w-3.5" />
+            </>
+          )}
+        </button>
+      </div>
+
+      {expanded && (
+        <div className="mt-3 space-y-3">
+          {guide.powerSpikes.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700">
+                <Zap className="h-3.5 w-3.5" />
+                パワースパイク:
+              </span>
+              {guide.powerSpikes.map((spike) => (
+                <span
+                  key={spike}
+                  className="rounded-lg border border-indigo-200/80 bg-white px-2.5 py-0.5 text-xs font-semibold text-indigo-900"
+                >
+                  {spike}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="grid gap-3 md:grid-cols-2">
+            {guide.laningPlan.length > 0 && (
+              <div className="rounded-xl border border-slate-200/80 bg-white/90 p-3">
+                <h3 className="mb-1.5 text-xs font-bold text-slate-800">
+                  序盤・レーン戦
+                </h3>
+                <ul className="space-y-1 text-xs leading-relaxed text-slate-700">
+                  {guide.laningPlan.map((point) => (
+                    <li key={point} className="flex items-start gap-1.5">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" />
+                      <span>{point}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {guide.teamfightPlan.length > 0 && (
+              <div className="rounded-xl border border-slate-200/80 bg-white/90 p-3">
+                <h3 className="mb-1.5 text-xs font-bold text-slate-800">
+                  中終盤・集団戦の勝ち筋
+                </h3>
+                <ul className="space-y-1 text-xs leading-relaxed text-slate-700">
+                  {guide.teamfightPlan.map((point) => (
+                    <li key={point} className="flex items-start gap-1.5">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-500" />
+                      <span>{point}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {guide.buildTips && (
+            <div className="rounded-xl border border-blue-200/70 bg-blue-50/50 px-3 py-2 text-xs leading-relaxed text-slate-700">
+              <span className="mr-1.5 font-bold text-blue-800">ビルドの意図:</span>
+              {guide.buildTips}
+            </div>
+          )}
+
+          {guide.counterTips.length > 0 && (
+            <div>
+              <div className="mb-1.5 flex items-center gap-1 text-[11px] font-bold text-rose-700">
+                <ShieldAlert className="h-3.5 w-3.5" />
+                要注意カウンター対策（統計上の不利対面）
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {guide.counterTips.map((ct) => {
+                  const opp = assets.champions[String(ct.opponentId)];
+                  return (
+                    <button
+                      key={ct.opponentId}
+                      type="button"
+                      onClick={() => onSelectOpponent(ct.opponentId, activeRole)}
+                      className="flex items-start gap-2 rounded-xl border border-rose-200/70 bg-white/90 p-2.5 text-left transition hover:border-rose-300 hover:bg-rose-50/40"
+                    >
+                      {opp && (
+                        <img
+                          src={championIconUrl(assets.version, opp.image)}
+                          alt={opp.name}
+                          className="h-7 w-7 shrink-0 rounded-md object-cover ring-1 ring-slate-200"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900">
+                          vs {opp?.name ?? ct.opponentName}
+                        </div>
+                        <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                          {ct.tip}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

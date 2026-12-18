@@ -80,6 +80,8 @@ class Settings:
     r2_secret_access_key: str
     r2_bucket_name: str
     r2_db_key: str
+    gemini_api_key: str = ""
+    gemini_guide_model: str = "gemini-2.5-flash"
 
 
 def load_settings(
@@ -131,4 +133,8 @@ def load_settings(
         r2_secret_access_key=os.getenv("R2_SECRET_ACCESS_KEY", "").strip(),
         r2_bucket_name=os.getenv("R2_BUCKET_NAME", "lol-stats-state").strip(),
         r2_db_key=os.getenv("R2_DB_KEY", "state/lol_stats.sqlite.gz").strip(),
+        gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+        gemini_guide_model=(
+            os.getenv("GEMINI_GUIDE_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+        ),
     )

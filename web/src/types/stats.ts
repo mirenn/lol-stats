@@ -132,6 +132,25 @@ export interface VsCompBuildStat {
   items: ItemStat[];
 }
 
+export interface AiMatchupTip {
+  opponentId: number;
+  opponentName: string;
+  tip: string;
+}
+
+export interface AiChampionGuide {
+  patch: string;
+  model: string;
+  generatedAt: string;
+  sampleGames: number;
+  headline: string;
+  powerSpikes: string[];
+  laningPlan: string[];
+  teamfightPlan: string[];
+  buildTips: string;
+  counterTips: AiMatchupTip[];
+}
+
 export interface RoleStats {
   games: number;
   wins: number;
@@ -151,6 +170,7 @@ export interface RoleStats {
   matchups: MatchupStat[];
   synergies?: SynergyPartnerStat[];
   vsCompBuilds?: Partial<Record<CompBucket, VsCompBuildStat>>;
+  aiGuide?: AiChampionGuide;
 }
 
 export interface ChampionDetailJson {

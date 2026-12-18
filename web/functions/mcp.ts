@@ -637,6 +637,10 @@ async function handleGetChampionBuild(
     result.vsCompBuild = vsCompBuildSection;
   }
 
+  if (rs.aiGuide) {
+    result.aiGuide = rs.aiGuide;
+  }
+
   if ((activeRole === "BOTTOM" || activeRole === "UTILITY") && rs.synergies?.length) {
     result.botPartners = rs.synergies.slice(0, 6).map((s) => ({
       championId: s.partnerId,

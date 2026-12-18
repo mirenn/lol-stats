@@ -85,6 +85,17 @@ CREATE TABLE IF NOT EXISTS meta_kv (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ai_guides (
+    patch TEXT NOT NULL,
+    champion_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    model TEXT NOT NULL,
+    sample_games INTEGER NOT NULL DEFAULT 0,
+    generated_at TEXT NOT NULL,
+    guide_json TEXT NOT NULL,
+    PRIMARY KEY (patch, champion_id, role)
+);
 """
 
 INDEXES_SQL = """
@@ -177,6 +188,62 @@ def get_meta_kv(conn: sqlite3.Connection, key: str, default: str | None = None) 
     return row["value"] if row is not None else default
 
 
+def upsert_ai_guide(
+    conn: sqlite3.Connection,
+    *,
+    patch: str,
+    champion_id: int,
+    role: str,
+    model: str,
+    sample_games: int,
+    generated_at: str,
+    guide_json: str,
+) -> None:
+    """Insert or update a cached AI champion guide in SQLite."""
+    conn.execute(
+        """
+        INSERT INTO ai_guides(
+            patch, champion_id, role, model, sample_games, generated_at, guide_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(patch, champion_id, role) DO UPDATE SET
+            model = excluded.model,
+            sample_games = excluded.sample_games,
+            generated_at = excluded.generated_at,
+            guide_json = excluded.guide_json
+        """,
+        (patch, champion_id, role, model, sample_games, generated_at, guide_json),
+    )
+    conn.commit()
+
+
+def load_ai_guides_for_patch(
+    conn: sqlite3.Connection,
+    patch: str,
+) -> dict[tuple[int, str], dict[str, object]]:
+    """Load cached AI guide records for a given patch keyed by (champion_id, role)."""
+    try:
+        rows = conn.execute(
+            """
+            SELECT champion_id, role, model, sample_games, generated_at, guide_json
+            FROM ai_guides
+            WHERE patch = ?
+            """,
+            (patch,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+
+    result: dict[tuple[int, str], dict[str, object]] = {}
+    for row in rows:
+        result[(int(row["champion_id"]), str(row["role"]))] = {
+            "model": str(row["model"]),
+            "sample_games": int(row["sample_games"]),
+            "generated_at": str(row["generated_at"]),
+            "guide_json": str(row["guide_json"]),
+        }
+    return result
+
+
 def cleanup_old_patches(
     conn: sqlite3.Connection,
     *,
@@ -201,6 +268,13 @@ def cleanup_old_patches(
             to_delete,
         )
         deleted_matches = cur.rowcount
+        try:
+            conn.execute(
+                f"DELETE FROM ai_guides WHERE patch IN ({placeholders})",
+                to_delete,
+            )
+        except sqlite3.OperationalError:
+            pass
 
     import time
 

@@ -10,7 +10,7 @@ import shutil
 import sqlite3
 from typing import Any
 
-from .db import get_meta_kv, parse_patch_key
+from .db import get_meta_kv, load_ai_guides_for_patch, parse_patch_key
 from .ddragon import DDragonAssets
 
 PATCH_DIR_RE = re.compile(r"^\d+\.\d+$")
@@ -582,6 +582,16 @@ def _aggregate_scope(
     )
 
     # Group roles by champion for detail files
+    cached_guides_raw = load_ai_guides_for_patch(conn, patch)
+    cached_guides: dict[tuple[int, str], dict[str, Any]] = {}
+    for g_key, g_row in cached_guides_raw.items():
+        try:
+            parsed_guide = json.loads(str(g_row["guide_json"]))
+        except (ValueError, TypeError):
+            continue
+        if isinstance(parsed_guide, dict):
+            cached_guides[g_key] = parsed_guide
+
     roles_by_champ: dict[int, list[str]] = defaultdict(list)
     for champ_id, role in role_totals:
         roles_by_champ[champ_id].append(role)
@@ -702,6 +712,9 @@ def _aggregate_scope(
                     reverse=True,
                 )
                 role_entry["synergies"] = partners[:10]
+
+            if key in cached_guides:
+                role_entry["aiGuide"] = cached_guides[key]
 
             roles_payload[role] = role_entry
 

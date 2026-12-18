@@ -32,6 +32,7 @@ jobs:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
           R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           if [ -z "$RIOT_API_KEY" ]; then
             echo "::warning::RIOT_API_KEY secret is not configured yet. Skipping collection and deployment."
@@ -48,6 +49,11 @@ jobs:
             echo "has_cf=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_cf=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$GEMINI_API_KEY" ]; then
+            echo "has_gemini=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_gemini=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Set up Python & uv
@@ -88,6 +94,20 @@ jobs:
           uv run lol-stats collect --platforms "$RIOT_PLATFORMS" --max-seconds "$MAX_SECS" --max-matches 10000 --lookback-days 14
           uv run lol-stats cleanup --keep-patches 6
           uv run lol-stats aggregate --output ../web/public/data
+
+      - name: Generate missing AI champion guides via Gemini API
+        if: steps.check_secrets.outputs.ready == 'true' && steps.check_secrets.outputs.has_gemini == 'true'
+        continue-on-error: true
+        working-directory: collector
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_GUIDE_MODEL: ${{ vars.GEMINI_GUIDE_MODEL || 'gemini-2.5-flash' }}
+        run: |
+          uv run lol-stats generate-guides \
+            --output ../web/public/data \
+            --max-guides "${{ vars.AI_GUIDE_MAX_PER_RUN || '15' }}" \
+            --max-cost-usd "${{ vars.AI_GUIDE_MAX_COST_USD || '0.50' }}" \
+            --min-games "${{ vars.AI_GUIDE_MIN_GAMES || '30' }}"
 
       - name: Push updated SQLite snapshot to Cloudflare R2
         if: steps.check_secrets.outputs.ready == 'true' && steps.check_secrets.outputs.has_r2 == 'true'

@@ -93,14 +93,35 @@ uv run lol-stats aggregate --output ../web/public/data
   - `R2_SECRET_ACCESS_KEY`
   - `CLOUDFLARE_API_TOKEN`
   - `CLOUDFLARE_ACCOUNT_ID`
+  - `GEMINI_API_KEY`（任意・Google AI Pro クレジット紐づけキーを設定すると、パッチ別の「AI 攻略メモ」を自動バッチ生成）
 - **Variables（任意・デフォルト値あり）**:
   - `R2_BUCKET_NAME`（デフォルト: `lol-stats-state`）
   - `R2_DB_KEY`（デフォルト: `state/lol_stats.sqlite.gz`）
   - `CF_PAGES_PROJECT`（デフォルト: `lol-stats-jp`）
   - `RIOT_PLATFORMS`（デフォルト: `jp1,kr,euw1,na1`、`asia`/`europe`/`americas` ごとに並列収集）
   - `RIOT_RATE_LIMITS`（開発/Personal キー: `18:1,95:120`、Production Key 取得後: `450:10,28000:600` など）
+  - `GEMINI_GUIDE_MODEL`（デフォルト: `gemini-2.5-flash`、高品質重視なら `gemini-2.5-pro`）
+  - `AI_GUIDE_MAX_PER_RUN`（デフォルト: `15`、1回の定期実行で生成する上限数）
+  - `AI_GUIDE_MAX_COST_USD`（デフォルト: `0.50`、1回あたりの推定上限 USD）
+  - `AI_GUIDE_MIN_GAMES`（デフォルト: `30`、AI 攻略メモを生成する最小試合数）
 
 設定後、GitHub Actions の **Collect JP1 Stats & Deploy Pages** を手動実行（`workflow_dispatch`）または6時間ごとの定期実行で自動更新されます。
+
+### AI 攻略メモのバッチ生成（Google AI Pro クレジット活用）
+実戦統計（ルーン・2コア・対構成ビルド・不利対面）をもとに、試合前のロード画面で3秒で読める日本語の「AI 攻略メモ」を Gemini API で事前生成し、静的 JSON に埋め込んで Cloudflare Pages から配信します。生成済みメモは SQLite（`ai_guides` テーブル）にキャッシュされて R2 へ保存されるため、同じパッチでは二重生成されません。
+
+```powershell
+cd collector
+
+# 1. まず --dry-run で対象件数と推定コストを確認（API 呼び出しなし）
+uv run lol-stats generate-guides --output ../web/public/data --dry-run
+
+# 2. お気に入りチャンピオン数体だけお試し生成
+uv run lol-stats generate-guides --output ../web/public/data --champions Garen,Darius,Yasuo --min-games 5
+
+# 3. 上位チャンピオンをバッチ生成（上限件数 & USD 予算キャップつき）
+uv run lol-stats generate-guides --output ../web/public/data --model gemini-2.5-flash --max-guides 30 --max-cost-usd 0.50
+```
 
 ### Production Key 申請時のチェックリスト
 - 動作するプロトタイプ（ローカル収集 + Cloudflare Pages 公開 URL）を用意する
