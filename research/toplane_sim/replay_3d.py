@@ -516,6 +516,68 @@ _HTML_3D_TEMPLATE = r"""<!DOCTYPE html>
       overflow: hidden;
     }
     .oh-res-fill { height: 100%; }
+    .oh-skills {
+      display: flex;
+      justify-content: center;
+      gap: 3px;
+      margin-top: 3px;
+    }
+    .oh-sk {
+      position: relative;
+      width: 20px;
+      height: 20px;
+      border-radius: 4px;
+      border: 1.5px solid #fbbf24;
+      overflow: hidden;
+      background: #0f172a;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+      transition: border-color 0.1s;
+    }
+    .oh-sk img { width: 100%; height: 100%; display: block; }
+    .oh-sk.on-cd { border-color: #334155; }
+    .oh-sk.on-cd img { filter: grayscale(0.55) brightness(0.8); }
+    .oh-sk.on-cd .oh-sk-key { display: none; }
+    .oh-sk.locked { border-color: #1e293b; opacity: 0.4; }
+    .oh-sk.locked img { filter: grayscale(1) brightness(0.6); }
+    .oh-sk.silenced { border-color: #a855f7; }
+    .oh-sk.silenced::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: rgba(126, 34, 206, 0.45);
+    }
+    .oh-sk-sweep {
+      position: absolute;
+      inset: 0;
+      background: conic-gradient(rgba(2, 6, 23, 0.8) var(--cdp, 0deg), transparent 0);
+    }
+    .oh-sk-num {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 900;
+      color: #f8fafc;
+      text-shadow: 0 0 2px #000, 0 1px 2px #000;
+    }
+    .oh-sk-key {
+      position: absolute;
+      left: 1px;
+      bottom: -1px;
+      font-size: 7px;
+      font-weight: 900;
+      color: #e2e8f0;
+      text-shadow: 0 1px 1px #000;
+    }
+    .oh-sk-flash {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle, rgba(255, 255, 255, 0.95), rgba(253, 224, 71, 0.5) 60%, transparent);
+      opacity: 0;
+      pointer-events: none;
+    }
     .oh-status {
       text-align: center;
       font-size: 9.5px;
@@ -1639,11 +1701,92 @@ const ohEls = [0, 1].map(() => {
       <div class="oh-ticks"></div>
     </div>
     <div class="oh-res-box"><div class="oh-res-fill"></div></div>
+    <div class="oh-skills"></div>
     <div class="oh-status"></div>
   `;
   document.getElementById("overlay-layer").appendChild(el);
   return el;
 });
+
+// Overhead QWER icons: lets viewers see skill usage + cooldowns while watching the champion.
+const SKILL_KEYS = ["Q", "W", "E", "R"];
+const SKILL_FLASH_SEC = 0.6;
+// Derive the full cooldown of each cast from upward jumps in the per-frame cd value
+// (robust to resets / reductions such as Garen Q or K'Sante All Out).
+// Also collect cast timestamps per side/skill for the "just cast" flash.
+const skillCastTimes = [0, 1].map(() => SKILL_KEYS.map(() => []));
+{
+  const prevCd = [0, 1].map(() => [0, 0, 0, 0]);
+  const curMax = [0, 1].map(() => [0, 0, 0, 0]);
+  frames.forEach((f) => {
+    (f.champs || []).forEach((c, side) => {
+      c.cd_max = SKILL_KEYS.map((sk, i) => {
+        const cd = c[`${sk.toLowerCase()}_cd`] || 0;
+        if (cd > prevCd[side][i] + 0.05) curMax[side][i] = cd;
+        if (cd <= 0) curMax[side][i] = 0;
+        prevCd[side][i] = cd;
+        return curMax[side][i];
+      });
+    });
+    (f.events || []).forEach((ev) => {
+      if (ev.type !== "cast" || ev.side === undefined || ev.side === null || !ev.skill) return;
+      const i = SKILL_KEYS.indexOf(String(ev.skill).charAt(0).toUpperCase());
+      if (i >= 0) skillCastTimes[ev.side][i].push(f.t);
+    });
+  });
+}
+function lastCastAt(side, i, t) {
+  const arr = skillCastTimes[side][i];
+  let lo = 0, hi = arr.length - 1, best = -Infinity;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid] <= t) { best = arr[mid]; lo = mid + 1; } else { hi = mid - 1; }
+  }
+  return best;
+}
+const ohSkillEls = ohEls.map((el, side) => {
+  const wrap = el.querySelector(".oh-skills");
+  const champKey = frames.length ? frames[0].champs[side].key : "";
+  return SKILL_KEYS.map((sk) => {
+    const slot = document.createElement("div");
+    slot.className = "oh-sk";
+    slot.innerHTML = `
+      <img src="${ddSpellImg(champKey, sk)}" alt="${sk}" />
+      <div class="oh-sk-sweep"></div>
+      <div class="oh-sk-num"></div>
+      <div class="oh-sk-key">${sk}</div>
+      <div class="oh-sk-flash"></div>`;
+    wrap.appendChild(slot);
+    return {
+      slot,
+      sweep: slot.querySelector(".oh-sk-sweep"),
+      num: slot.querySelector(".oh-sk-num"),
+      flash: slot.querySelector(".oh-sk-flash"),
+    };
+  });
+});
+function updateOverheadSkills(side, c0, c1, alpha, tNow) {
+  ohSkillEls[side].forEach((s, i) => {
+    const key = SKILL_KEYS[i].toLowerCase();
+    const cdA = c0[`${key}_cd`] || 0;
+    const cdB = c1[`${key}_cd`] || 0;
+    // Interpolate only while counting down; a jump up means a new cast happens at the next frame.
+    const cd = cdB <= cdA ? lerp(cdA, cdB, alpha) : cdA;
+    const maxCd = (c0.cd_max && c0.cd_max[i]) || cd;
+    const rank = c0.ranks ? c0.ranks[i] : 1;
+    const onCd = cd > 0.05;
+    s.slot.classList.toggle("locked", rank <= 0);
+    s.slot.classList.toggle("on-cd", rank > 0 && onCd);
+    s.slot.classList.toggle("silenced", rank > 0 && (c0.silence || 0) > 0);
+    const frac = onCd && maxCd > 0 ? Math.min(1, cd / maxCd) : 0;
+    s.sweep.style.setProperty("--cdp", `${(frac * 360).toFixed(1)}deg`);
+    s.num.textContent = onCd ? (cd < 1 ? cd.toFixed(1) : String(Math.ceil(cd))) : "";
+    const since = tNow - lastCastAt(side, i, tNow + 1e-6);
+    const fl = since >= 0 && since < SKILL_FLASH_SEC ? 1 - since / SKILL_FLASH_SEC : 0;
+    s.flash.style.opacity = fl.toFixed(2);
+    s.slot.style.transform = fl > 0 ? `scale(${(1 + 0.25 * fl).toFixed(3)})` : "";
+  });
+}
 
 // Minimap Renderer (Summoner's Rift Top-Left + River View)
 const mmCanvas = document.getElementById("minimapCanvas");
@@ -2119,6 +2262,7 @@ function animate(now) {
       if (c0.recall > 0) st.push(`RECALL ${c0.recall.toFixed(1)}s`);
       if (c0.tp > 0) st.push(`TP ${c0.tp.toFixed(1)}s`);
       oh.querySelector(".oh-status").textContent = st.join(" • ");
+      updateOverheadSkills(side, c0, c1, tAlpha, lerp(f0.t, f1.t, alpha));
 
       const execEl = oh.querySelector(".oh-exec-marker");
       if (side === 1 && f0.champs[0].lvl >= 6 && f0.champs[0].r_cd <= 0.1 && metaBlue === "Garen") {

@@ -2298,6 +2298,7 @@ class TopLaneSimEngine:
                         "w_cd": round(c.w_cd, 1),
                         "e_cd": round(c.e_cd, 1),
                         "r_cd": round(c.r_cd, 1),
+                        "ranks": [c.q_rank, c.w_rank, c.e_rank, c.r_rank],
                         "items": list(c.items),
                     }
                     for c in self.champs
