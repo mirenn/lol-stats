@@ -55,10 +55,11 @@ export PYTHON_KEYRING_BACKEND="${PYTHON_KEYRING_BACKEND:-keyrings.alt.file.Plain
 
 retry_cmd() {
   local max_attempts="$1"
-  shift
+  local hard_timeout="$2"
+  shift 2
   local attempt=1
   while true; do
-    if "$@"; then
+    if timeout -k 5 "$hard_timeout" "$@"; then
       return 0
     fi
     local rc=$?
@@ -116,18 +117,18 @@ else
 fi
 SESSION_CREATED="1"
 sleep 2
-retry_cmd 3 "$COLAB_BIN" status -s "$SESSION"
+retry_cmd 3 30 "$COLAB_BIN" status -s "$SESSION"
 
 if [[ "$MOUNT_DRIVE" == "1" ]]; then
   echo "[optional] Mounting Google Drive on VM..."
-  retry_cmd 3 "$COLAB_BIN" drivemount -s "$SESSION"
+  retry_cmd 3 120 "$COLAB_BIN" drivemount -s "$SESSION"
 fi
 
 echo "[4/7] Installing RL packages on Colab VM..."
-retry_cmd 3 "$COLAB_BIN" install -s "$SESSION" gymnasium stable-baselines3 sb3-contrib httpx
+retry_cmd 3 180 "$COLAB_BIN" install -s "$SESSION" gymnasium stable-baselines3 sb3-contrib httpx
 
 echo "[5/7] Uploading source tarball to /content/lol_stats_src.tar.gz..."
-retry_cmd 3 "$COLAB_BIN" upload -s "$SESSION" "$TAR_PATH" /content/lol_stats_src.tar.gz
+retry_cmd 3 120 "$COLAB_BIN" upload -s "$SESSION" "$TAR_PATH" /content/lol_stats_src.tar.gz
 
 echo "[6/7] Launching detached remote training (preset=$PRESET, n_envs=$N_ENVS)..."
 CFG_B64="$(python3 -c 'import base64, json, sys; print(base64.b64encode(json.dumps({"preset": sys.argv[1], "n_envs": sys.argv[2], "mount_drive": sys.argv[3], "extra_args": sys.argv[4:]}).encode("utf-8")).decode("ascii"))' "$PRESET" "$N_ENVS" "$MOUNT_DRIVE" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})"
@@ -228,7 +229,7 @@ print(f"Detached job started (pid={proc.pid}).", flush=True)
 EOF
 )
 
-retry_cmd 3 "$COLAB_BIN" exec -s "$SESSION" --timeout 60 <<< "$LAUNCH_CODE"
+retry_cmd 3 75 bash -c 'exec "$1" exec -s "$2" --timeout 60 <<< "$3"' _ "$COLAB_BIN" "$SESSION" "$LAUNCH_CODE"
 
 OFFSET=0
 CONSEC_FAILS=0
@@ -278,7 +279,7 @@ EOF
 )
 
   set +e
-  POLL_OUT="$(timeout 45 "$COLAB_BIN" exec -s "$SESSION" --timeout 30 <<< "$POLL_CODE" 2>&1)"
+  POLL_OUT="$(timeout -k 5 45 "$COLAB_BIN" exec -s "$SESSION" --timeout 30 <<< "$POLL_CODE" 2>&1)"
   POLL_RC=$?
   set -e
 
@@ -341,13 +342,13 @@ for line in sys.stdin:
 done
 
 echo "[7/7] Downloading artifacts to $OUT_DIR..."
-retry_cmd 3 "$COLAB_BIN" download -s "$SESSION" /content/rl_out/manifest.txt "$OUT_DIR/manifest.txt"
+retry_cmd 3 60 "$COLAB_BIN" download -s "$SESSION" /content/rl_out/manifest.txt "$OUT_DIR/manifest.txt"
 while IFS= read -r fname; do
   [[ -z "$fname" ]] && continue
   echo "  downloading $fname..."
-  retry_cmd 3 "$COLAB_BIN" download -s "$SESSION" "/content/rl_out/$fname" "$OUT_DIR/$fname"
+  retry_cmd 3 120 "$COLAB_BIN" download -s "$SESSION" "/content/rl_out/$fname" "$OUT_DIR/$fname"
 done < "$OUT_DIR/manifest.txt"
-if retry_cmd 2 "$COLAB_BIN" download -s "$SESSION" /content/rl_out/train.log "$OUT_DIR/train.log" >/dev/null 2>&1; then
+if retry_cmd 2 60 "$COLAB_BIN" download -s "$SESSION" /content/rl_out/train.log "$OUT_DIR/train.log" >/dev/null 2>&1; then
   echo "  downloaded train.log"
 fi
 

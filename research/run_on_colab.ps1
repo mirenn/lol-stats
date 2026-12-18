@@ -3,9 +3,16 @@ param(
     [string]$Gpu = "T4",
     [ValidateSet("quick", "colab_pro", "deep", "custom")]
     [string]$Preset = "colab_pro",
+    [ValidateSet("Ambessa", "KSante")]
+    [string]$RedChamp = "Ambessa",
     [int]$NEnvs = 8,
     [string]$OutDir = "",
+    [string]$BlueRunePreset = "",
+    [string]$RedRunePreset = "",
+    [string]$BlueSpell = "",
+    [string]$RedSpell = "",
     [switch]$MountDrive,
+    [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$ExtraArgs = @()
 )
 
@@ -31,10 +38,17 @@ if ($MountDrive) {
     $CmdArgs += "--mount-drive"
 }
 
+$Forwarded = @("--red-champ", $RedChamp)
+if ($BlueRunePreset) { $Forwarded += @("--blue-rune-preset", $BlueRunePreset) }
+if ($RedRunePreset) { $Forwarded += @("--red-rune-preset", $RedRunePreset) }
+if ($BlueSpell) { $Forwarded += @("--blue-spell", $BlueSpell) }
+if ($RedSpell) { $Forwarded += @("--red-spell", $RedSpell) }
 if ($ExtraArgs.Count -gt 0) {
-    $CmdArgs += "--"
-    $CmdArgs += $ExtraArgs
+    $Forwarded += $ExtraArgs
 }
+
+$CmdArgs += "--"
+$CmdArgs += $Forwarded
 
 $Escaped = $CmdArgs | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }
 $BashCmd = "bash " + ($Escaped -join " ")
