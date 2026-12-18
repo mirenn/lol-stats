@@ -17,6 +17,7 @@ from .db import (
     extract_platform_from_match_id,
     get_meta_kv,
     init_db,
+    parse_patch_key,
     set_meta_kv,
 )
 from .rate_limiter import SlidingWindowRateLimiter
@@ -316,6 +317,40 @@ def _upsert_player_seeds(
             )
 
 
+def _is_puuid_decrypt_error(exc: RiotAPIError) -> bool:
+    msg = str(exc).lower()
+    return exc.status_code == 400 and ("decrypt" in msg or "puuid" in msg)
+
+
+def _infer_latest_patch_start_time(
+    conn: sqlite3.Connection,
+    *,
+    lookback_days: int = 14,
+    min_patch_matches: int = 50,
+    now_ts: int | None = None,
+) -> int | None:
+    """Estimate the epoch-second start of the latest patch, bounded by lookback_days."""
+    if lookback_days <= 0:
+        return None
+    now = int(now_ts if now_ts is not None else time.time())
+    floor_ts = now - lookback_days * 86400
+    rows = conn.execute(
+        "SELECT patch, MIN(game_creation) AS min_gc, COUNT(*) AS cnt "
+        "FROM matches WHERE game_creation > 0 GROUP BY patch"
+    ).fetchall()
+    rows_sorted = sorted(
+        rows,
+        key=lambda r: parse_patch_key(str(r["patch"])),
+        reverse=True,
+    )
+    for row in rows_sorted:
+        if int(row["cnt"] or 0) >= min_patch_matches and int(row["min_gc"] or 0) > 0:
+            patch_start = int(row["min_gc"]) // 1000 - 43200
+            patch_start = min(patch_start, now - 86400)
+            return max(floor_ts, patch_start)
+    return floor_ts
+
+
 def _refresh_player_seeds(
     conn: sqlite3.Connection,
     client: RiotClient,
@@ -325,17 +360,19 @@ def _refresh_player_seeds(
     seed_refresh_hours: int,
     max_pages_per_division: int | None,
     db_lock: threading.Lock | None = None,
+    force: bool = False,
 ) -> int:
     platform = platform_region.strip().upper()
     lock: Any = db_lock if db_lock is not None else contextlib.nullcontext()
     now_ts = int(time.time())
-    row = conn.execute(
-        "SELECT MAX(seed_updated_at) AS latest FROM players WHERE platform_region = ?",
-        (platform,),
-    ).fetchone()
-    latest_seed = int(row["latest"] or 0) if row else 0
-    if latest_seed > 0 and (now_ts - latest_seed) < seed_refresh_hours * 3600:
-        return 0
+    if not force:
+        row = conn.execute(
+            "SELECT MAX(seed_updated_at) AS latest FROM players WHERE platform_region = ?",
+            (platform,),
+        ).fetchone()
+        latest_seed = int(row["latest"] or 0) if row else 0
+        if latest_seed > 0 and (now_ts - latest_seed) < seed_refresh_hours * 3600:
+            return 0
 
     inserted = 0
     for tier in APEX_TIERS:
@@ -398,14 +435,16 @@ def _enqueue_matches_from_players(
     *,
     platform_region: str = "JP1",
     deadline: float,
-    player_batch_size: int = 30,
+    player_batch_size: int = 15,
+    min_start_time: int | None = None,
+    match_ids_per_player: int = 50,
     db_lock: threading.Lock | None = None,
-) -> int:
+) -> tuple[int, bool]:
     platform = platform_region.strip().upper()
     lock: Any = db_lock if db_lock is not None else contextlib.nullcontext()
     rows = conn.execute(
         """
-        SELECT puuid, tier, latest_match_timestamp
+        SELECT puuid, tier, latest_match_timestamp, seed_updated_at
         FROM players
         WHERE platform_region = ?
         ORDER BY matches_checked_at ASC, lp DESC
@@ -416,6 +455,9 @@ def _enqueue_matches_from_players(
 
     enqueued = 0
     checked = 0
+    decrypt_errors = 0
+    max_bad_seed_ts = 0
+    needs_reseed = False
     now_ts = int(time.time())
     for row in rows:
         if time.monotonic() >= deadline:
@@ -423,12 +465,44 @@ def _enqueue_matches_from_players(
         checked += 1
         puuid = row["puuid"]
         tier = row["tier"]
-        start_time = int(row["latest_match_timestamp"] or 0)
-        match_ids = client.get_match_ids(
-            puuid,
-            count=20,
-            start_time=start_time if start_time > 0 else None,
-        )
+        row_ts = int(row["latest_match_timestamp"] or 0)
+        if row_ts > 0 and min_start_time:
+            effective_start: int | None = max(row_ts, min_start_time)
+        else:
+            effective_start = row_ts if row_ts > 0 else min_start_time
+        try:
+            match_ids = client.get_match_ids(
+                puuid,
+                count=match_ids_per_player,
+                start_time=effective_start,
+            )
+        except RiotAPIError as exc:
+            if exc.status_code == 400:
+                with lock:
+                    with conn:
+                        conn.execute("DELETE FROM players WHERE puuid = ?", (puuid,))
+                if _is_puuid_decrypt_error(exc):
+                    decrypt_errors += 1
+                    max_bad_seed_ts = max(max_bad_seed_ts, int(row["seed_updated_at"] or 0))
+                    if decrypt_errors >= 3:
+                        with lock:
+                            with conn:
+                                cur = conn.execute(
+                                    "DELETE FROM players WHERE platform_region = ? AND seed_updated_at <= ?",
+                                    (platform, max_bad_seed_ts),
+                                )
+                        logger.warning(
+                            "[%s] Purged %d stale player seeds (seed_updated_at <= %d) after decrypt errors; triggering re-seed",
+                            platform,
+                            cur.rowcount,
+                            max_bad_seed_ts,
+                        )
+                        needs_reseed = True
+                        break
+                    continue
+                logger.warning("[%s] Deleted invalid player PUUID %s after 400 error: %s", platform, puuid[:12], exc)
+                continue
+            raise
         if match_ids:
             with lock:
                 with conn:
@@ -448,8 +522,10 @@ def _enqueue_matches_from_players(
                     "UPDATE players SET matches_checked_at = ? WHERE puuid = ?",
                     (now_ts, puuid),
                 )
+    if not needs_reseed and checked > 0 and decrypt_errors == checked:
+        needs_reseed = True
     logger.info("[%s] Checked %d players, enqueued %d new matches", platform, checked, enqueued)
-    return enqueued
+    return enqueued, needs_reseed
 
 
 def purge_mock_matches(conn: sqlite3.Connection) -> int:
@@ -470,7 +546,8 @@ def run_collect(
     max_matches: int = 1000,
     seed_refresh_hours: int = 24,
     max_pages_per_division: int | None = 3,
-    player_batch_size: int = 25,
+    player_batch_size: int = 15,
+    lookback_days: int = 14,
     db_lock: threading.Lock | None = None,
 ) -> dict[str, int]:
     """Run resumable Emerald+ collection within time and match count budgets."""
@@ -496,10 +573,12 @@ def run_collect(
             (platform,),
         ).fetchall()
     }
+    min_start_time = _infer_latest_patch_start_time(conn, lookback_days=lookback_days)
 
     enqueued_total = 0
     saved_matches = 0
     skipped_matches = 0
+    reseeded_after_decrypt = False
 
     while saved_matches < max_matches and time.monotonic() < deadline:
         pending = conn.execute(
@@ -507,22 +586,43 @@ def run_collect(
             SELECT match_id, discovered_tier
             FROM match_queue
             WHERE status = 'pending' AND platform_region = ?
-            ORDER BY added_at ASC
+            ORDER BY added_at DESC
             LIMIT 50
             """,
             (platform,),
         ).fetchall()
 
         if not pending:
-            newly_enqueued = _enqueue_matches_from_players(
+            newly_enqueued, needs_reseed = _enqueue_matches_from_players(
                 conn,
                 client,
                 platform_region=platform,
                 deadline=deadline,
                 player_batch_size=player_batch_size,
+                min_start_time=min_start_time,
                 db_lock=db_lock,
             )
             enqueued_total += newly_enqueued
+            if needs_reseed and not reseeded_after_decrypt:
+                reseeded_after_decrypt = True
+                seeded_players += _refresh_player_seeds(
+                    conn,
+                    client,
+                    platform_region=platform,
+                    deadline=deadline,
+                    seed_refresh_hours=seed_refresh_hours,
+                    max_pages_per_division=max_pages_per_division,
+                    db_lock=db_lock,
+                    force=True,
+                )
+                known_tiers = {
+                    r["puuid"]: r["tier"]
+                    for r in conn.execute(
+                        "SELECT puuid, tier FROM players WHERE platform_region = ?",
+                        (platform,),
+                    ).fetchall()
+                }
+                continue
             if newly_enqueued == 0:
                 break
             continue
@@ -609,7 +709,8 @@ def run_collect_multi_region(
     max_matches: int = 1000,
     seed_refresh_hours: int = 24,
     max_pages_per_division: int | None = 3,
-    player_batch_size: int = 25,
+    player_batch_size: int = 15,
+    lookback_days: int = 14,
 ) -> dict[str, Any]:
     """Collect multiple platforms concurrently, one thread & rate limiter per regional routing host."""
     groups: dict[str, list[str]] = defaultdict(list)
@@ -625,13 +726,15 @@ def run_collect_multi_region(
 
     def _run_group(regional: str, group_platforms: list[str]) -> dict[str, dict[str, int]]:
         limiter = SlidingWindowRateLimiter(rate_limits)
-        per_sec = max(30, max_seconds // len(group_platforms))
+        group_deadline = time.monotonic() + max_seconds
         per_matches = max(1, max_matches // len(group_platforms))
         conn = connect_db(db_path)
         group_stats: dict[str, dict[str, int]] = {}
         try:
             init_db(conn)
-            for plat in group_platforms:
+            for idx, plat in enumerate(group_platforms):
+                remaining_plats = len(group_platforms) - idx
+                per_sec = max(30, int((group_deadline - time.monotonic()) / remaining_plats))
                 try:
                     with RiotClient(
                         api_key,
@@ -648,6 +751,7 @@ def run_collect_multi_region(
                             seed_refresh_hours=seed_refresh_hours,
                             max_pages_per_division=max_pages_per_division,
                             player_batch_size=player_batch_size,
+                            lookback_days=lookback_days,
                             db_lock=db_lock,
                         )
                 except RiotAPIError as exc:

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Search, ShieldAlert, Star, Swords, Users } from "lucide-react";
-import type { AssetsJson, ChampionDetailJson, CompBucket, Role } from "../types/stats";
+import type { AssetsJson, ChampionDetailJson, CompBucket, MatchupStat, Role } from "../types/stats";
 import {
   ALL_ROLES,
   ROLE_JA_LABELS,
@@ -28,6 +28,13 @@ interface ChampionDetailProps {
 }
 
 type CompFilterOption = "all" | CompBucket;
+
+function getSmoothedMatchupWinRate(m: MatchupStat, baseWinRatePct: number): number {
+  if (typeof m.smoothedWinRate === "number") {
+    return m.smoothedWinRate;
+  }
+  return ((m.wins + 10 * (baseWinRatePct / 100)) / (m.games + 10)) * 100;
+}
 
 const COMP_FILTER_TABS: { key: CompFilterOption; label: string }[] = [
   { key: "all", label: "標準（全試合）" },
@@ -100,8 +107,24 @@ export function ChampionDetail({
         })
       : [];
 
-    const byWorst = [...all].sort((a, b) => a.winRate - b.winRate || b.games - a.games);
-    const byBest = [...all].sort((a, b) => b.winRate - a.winRate || b.games - a.games);
+    const minRankingGames = roleStats.games >= 300 ? 10 : roleStats.games >= 100 ? 5 : 3;
+    const minEligible = all.filter((m) => m.games >= minRankingGames);
+    const eligible = minEligible.length >= 4 ? minEligible : all;
+
+    const byWorst = [...eligible]
+      .filter((m) => m.winRate < 50)
+      .sort(
+        (a, b) =>
+          getSmoothedMatchupWinRate(a, roleStats.winRate) -
+            getSmoothedMatchupWinRate(b, roleStats.winRate) || b.games - a.games
+      );
+    const byBest = [...eligible]
+      .filter((m) => m.winRate >= 50)
+      .sort(
+        (a, b) =>
+          getSmoothedMatchupWinRate(b, roleStats.winRate) -
+            getSmoothedMatchupWinRate(a, roleStats.winRate) || b.games - a.games
+      );
 
     return {
       filteredMatchups: filtered.sort((a, b) => b.games - a.games),
@@ -597,16 +620,22 @@ export function ChampionDetail({
                     要注意カウンター（不利対面）
                   </div>
                   <div className="space-y-1.5">
-                    {hardCounters.map((m) => (
-                      <MatchupRow
-                        key={m.opponentChampionId}
-                        opponentId={m.opponentChampionId}
-                        winRate={m.winRate}
-                        games={m.games}
-                        assets={assets}
-                        onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
-                      />
-                    ))}
+                    {hardCounters.length === 0 ? (
+                      <p className="rounded-xl border border-slate-200/80 bg-slate-50/50 px-2.5 py-3 text-center text-[11px] text-slate-500">
+                        不利対面のデータはまだありません。
+                      </p>
+                    ) : (
+                      hardCounters.map((m) => (
+                        <MatchupRow
+                          key={m.opponentChampionId}
+                          opponentId={m.opponentChampionId}
+                          winRate={m.winRate}
+                          games={m.games}
+                          assets={assets}
+                          onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                        />
+                      ))
+                    )}
                   </div>
                 </div>
 
@@ -616,16 +645,22 @@ export function ChampionDetail({
                     有利対面
                   </div>
                   <div className="space-y-1.5">
-                    {easyMatchups.map((m) => (
-                      <MatchupRow
-                        key={m.opponentChampionId}
-                        opponentId={m.opponentChampionId}
-                        winRate={m.winRate}
-                        games={m.games}
-                        assets={assets}
-                        onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
-                      />
-                    ))}
+                    {easyMatchups.length === 0 ? (
+                      <p className="rounded-xl border border-slate-200/80 bg-slate-50/50 px-2.5 py-3 text-center text-[11px] text-slate-500">
+                        有利対面のデータはまだありません。
+                      </p>
+                    ) : (
+                      easyMatchups.map((m) => (
+                        <MatchupRow
+                          key={m.opponentChampionId}
+                          opponentId={m.opponentChampionId}
+                          winRate={m.winRate}
+                          games={m.games}
+                          assets={assets}
+                          onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                        />
+                      ))
+                    )}
                   </div>
                 </div>
               </div>
@@ -712,7 +747,9 @@ function MatchupRow({
         <div className={`text-xs ${winRateTextClass(winRate)}`}>
           {winRate.toFixed(1)}%
         </div>
-        <div className="text-[10px] text-slate-500">{games}試合</div>
+        <div className="text-[10px] text-slate-500">
+          {games}試合{games < 10 ? " · 参考" : ""}
+        </div>
       </div>
     </button>
   );

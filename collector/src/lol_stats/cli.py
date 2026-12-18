@@ -62,6 +62,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--seed-refresh-hours", type=int, default=24)
     p_col.add_argument("--max-pages-per-division", type=int, default=3)
     p_col.add_argument(
+        "--lookback-days",
+        type=int,
+        default=14,
+        help="Limit match ID queries to recent days / latest patch (0 to disable)",
+    )
+    p_col.add_argument(
         "--platforms",
         default=None,
         help="Comma-separated platform regions (e.g. jp1,kr,euw1,na1)",
@@ -254,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
                         max_matches=args.max_matches,
                         seed_refresh_hours=args.seed_refresh_hours,
                         max_pages_per_division=args.max_pages_per_division,
+                        lookback_days=args.lookback_days,
                     )
             else:
                 conn.close()
@@ -266,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
                     max_matches=args.max_matches,
                     seed_refresh_hours=args.seed_refresh_hours,
                     max_pages_per_division=args.max_pages_per_division,
+                    lookback_days=args.lookback_days,
                 )
             print(json.dumps(stats, ensure_ascii=False))
             return 0

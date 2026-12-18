@@ -435,3 +435,93 @@ def test_classify_champion_profile_overrides() -> None:
         {"key": "TwistedFate", "tags": ["Mage", "Marksman"], "info": {"attack": 6, "defense": 2, "magic": 6}}
     )
     assert tf["damageType"] == "AP"
+
+
+def test_matchup_smoothed_win_rate_downweights_tiny_sample_flukes(tmp_path: Path) -> None:
+    db_path = tmp_path / "smooth.db"
+    out_dir = tmp_path / "out"
+    conn = connect_db(db_path)
+    init_db(conn)
+    assets = build_minimal_test_assets()
+
+    def _custom_mid_match(match_id: str, opp_id: int, win: int) -> ParsedMatch:
+        participants = [
+            ParsedParticipant(
+                participant_id=1,
+                puuid=f"{match_id}-1",
+                team_id=100,
+                champion_id=157,
+                role="MIDDLE",
+                opponent_champion_id=opp_id,
+                win=win,
+                kills=5,
+                deaths=5,
+                assists=5,
+                item0=3006,
+                item1=3031,
+                item2=3153,
+                item3=0,
+                item4=0,
+                item5=0,
+                summoner1_id=4,
+                summoner2_id=14,
+                keystone_id=8008,
+                primary_style_id=8000,
+                sub_style_id=8400,
+            ),
+            ParsedParticipant(
+                participant_id=2,
+                puuid=f"{match_id}-2",
+                team_id=200,
+                champion_id=opp_id,
+                role="MIDDLE",
+                opponent_champion_id=157,
+                win=1 - win,
+                kills=5,
+                deaths=5,
+                assists=5,
+                item0=3020,
+                item1=3078,
+                item2=0,
+                item3=0,
+                item4=0,
+                item5=0,
+                summoner1_id=4,
+                summoner2_id=14,
+                keystone_id=8112,
+                primary_style_id=8100,
+                sub_style_id=8000,
+            ),
+        ]
+        return ParsedMatch(
+            match_id=match_id,
+            patch="16.24",
+            queue_id=420,
+            game_creation=1700000000000,
+            game_duration=1800,
+            match_tier="EMERALD",
+            participants=participants,
+            bans=[],
+        )
+
+    # 3 losses vs Zed (238): 0/3 (0.0% raw)
+    for i in range(3):
+        save_parsed_match(conn, _custom_mid_match(f"JP1_ZED_{i}", 238, 0))
+    # 2 wins, 13 losses vs Ahri (103): 2/15 (13.33% raw)
+    for i in range(15):
+        save_parsed_match(conn, _custom_mid_match(f"JP1_AHRI_{i}", 103, 1 if i < 2 else 0))
+
+    aggregate_to_json(conn, assets, out_dir)
+    yasuo_detail = json.loads(
+        (out_dir / "16.24" / "champions" / "157.json").read_text(encoding="utf-8")
+    )
+    matchups = {
+        m["opponentChampionId"]: m
+        for m in yasuo_detail["roles"]["MIDDLE"]["matchups"]
+    }
+    assert 238 in matchups and 103 in matchups
+    assert "smoothedWinRate" in matchups[238]
+    assert "smoothedWinRate" in matchups[103]
+    # Larger-sample losing matchup (2/15) must rank worse (lower smoothedWinRate) than 0/3 fluke
+    assert matchups[103]["smoothedWinRate"] < matchups[238]["smoothedWinRate"]
+    conn.close()

@@ -2,13 +2,13 @@ name: Collect JP1 Stats & Deploy Pages
 
 on:
   schedule:
-    - cron: "15 */6 * * *"
+    - cron: "15 */4 * * *"
   workflow_dispatch:
     inputs:
       max_minutes:
         description: "Max collection runtime in minutes"
         required: false
-        default: "8"
+        default: "9"
 
 concurrency:
   group: lol-stats-pipeline
@@ -82,10 +82,10 @@ jobs:
           RIOT_PLATFORMS: ${{ vars.RIOT_PLATFORMS || 'jp1,kr,euw1,na1' }}
           RIOT_RATE_LIMITS: ${{ vars.RIOT_RATE_LIMITS || '18:1,95:120' }}
         run: |
-          MAX_MINS="${{ inputs.max_minutes || '8' }}"
+          MAX_MINS="${{ inputs.max_minutes || vars.COLLECT_MAX_MINUTES || '9' }}"
           MAX_SECS=$(( MAX_MINS * 60 ))
           uv run lol-stats ddragon
-          uv run lol-stats collect --platforms "$RIOT_PLATFORMS" --max-seconds "$MAX_SECS" --max-matches 10000
+          uv run lol-stats collect --platforms "$RIOT_PLATFORMS" --max-seconds "$MAX_SECS" --max-matches 10000 --lookback-days 14
           uv run lol-stats cleanup --keep-patches 6
           uv run lol-stats aggregate --output ../web/public/data
 

@@ -112,6 +112,7 @@ export interface MatchupStat {
   wins: number;
   winRate: number;
   pickRate: number;
+  smoothedWinRate?: number;
 }
 
 export interface SynergyPartnerStat {

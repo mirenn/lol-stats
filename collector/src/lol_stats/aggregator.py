@@ -600,7 +600,8 @@ def _aggregate_scope(
         for role in roles:
             key = (champ_id, role)
             games, wins, kills, deaths, assists = role_totals[key]
-            min_matchup_games = 1 if total_matches < 200 else 3
+            min_matchup_games = 1 if total_matches < 200 else (3 if total_matches < 10000 else 5)
+            base_wr = (wins + 10.0 * 0.5) / (games + 10.0)
 
             matchups_raw = _build_option_list(
                 matchup_stats[key],
@@ -609,6 +610,11 @@ def _aggregate_scope(
                 min_games=min_matchup_games,
                 key_formatter=lambda opp_id: {"opponentChampionId": opp_id},
             )
+            for m in matchups_raw:
+                m["smoothedWinRate"] = round(
+                    ((m["wins"] + 10.0 * base_wr) / (m["games"] + 10.0)) * 100.0,
+                    2,
+                )
 
             vs_comp_payload: dict[str, Any] = {}
             for bucket in COMP_BUCKETS:
