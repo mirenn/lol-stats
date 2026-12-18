@@ -832,6 +832,8 @@ def test_garen_vs_ksante_env_replay_and_playbook(tmp_path: Path) -> None:
     html_txt = html_3d.read_text(encoding="utf-8")
     assert "KSante" in html_txt
     assert "makeTonfa" in html_txt
+    assert html_txt.count("const makeTonfa") == 1
+    assert html_txt.count("else if (isKSante)") == 1
 
     pb_path = tmp_path / "ksante_playbook.md"
     report = generate_matchup_playbook(

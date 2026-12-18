@@ -728,6 +728,8 @@ document.getElementById("sb-blue-img").src = ddChampImg(metaBlue);
 document.getElementById("sb-red-img").src = ddChampImg(metaRed);
 document.getElementById("lbl-model-blue").textContent = `Blue (${metaBlue})`;
 document.getElementById("lbl-model-red").textContent = `Red (${metaRed})`;
+document.getElementById("sb-blue-txt").textContent = `${metaBlue} 0/0 | 0 CS | 500g`;
+document.getElementById("sb-red-txt").textContent = `${metaRed} 0/0 | 0 CS | 500g`;
 
 // Summoner's Rift Top Lane Waypoints (matching collector/timeline.py TOP_LANE_WAYPOINTS)
 // SR coords [0..14870] -> World XZ [-55..+55]: Blue Base bottom-left (-X,+Z), NW bend (-X,-Z), Red Base top-right (+X,-Z)
@@ -1357,23 +1359,7 @@ async function loadGlbForSide(side, url, label) {
           ch.activeAction = null;
           playGlbSlot(ch, "idle");
           statusEl.textContent = `${label} (${gltf.animations.length} clips)`;
-        } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
-  } else {
+        } else {
           ch.mixer = null;
           ch.actions = {};
           statusEl.textContent = `${label} (static mesh)`;
@@ -1487,22 +1473,6 @@ function getOrCreateMinionObj(m) {
     const orb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), new THREE.MeshBasicMaterial({ color: trimCol }));
     orb.position.set(0.22, 0.65, 0);
     grp.add(robe, orb);
-  } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
   } else {
     const body = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.56, 8), bodyMat);
     body.position.y = 0.28;
@@ -1957,23 +1927,7 @@ function triggerFrameEvents(fIdx) {
       } else if (ev.skill === "R") {
         if (ev.side === 0 && metaBlue === "Garen") {
           spawnDemacianJusticeSword(tw.x, tw.z);
-        } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
-  } else {
+        } else {
           spawnDashAfterimage(wp.x, wp.z, tw.x, tw.z, 0xdc2626);
           spawnRingVfx(tw.x, tw.z, 0xef4444, 5.2, 0.7);
         }
@@ -2067,23 +2021,7 @@ function animate(now) {
       tm.alertTimer = Math.max(0, tm.alertTimer - dt);
       tm.rangeMat.color.setHex(0xfacc15);
       tm.rangeMat.opacity = 0.42;
-    } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
-  } else {
+    } else {
       tm.rangeMat.color.setHex(sIdx === 0 ? 0x3b82f6 : 0xef4444);
       tm.rangeMat.opacity = alive ? 0.16 : 0.03;
     }
@@ -2135,46 +2073,14 @@ function animate(now) {
       else if (c0.recall > 0) playGlbSlot(ch, "recall");
       else if (moved) playGlbSlot(ch, "run");
       else playGlbSlot(ch, "idle");
-    } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
-  } else {
+    } else {
       const walkSwing = moved ? Math.sin(now * 0.015) * 0.45 : 0;
       ch.leftLeg.rotation.z = walkSwing;
       ch.rightLeg.rotation.z = -walkSwing;
       if (c0.e_spin > 0) {
         ch.builtinRig.rotation.y += dt * 15.0;
         ch.weaponPivot.rotation.y = 0.8;
-      } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
-  } else {
+      } else {
         ch.builtinRig.rotation.y = 0;
         const swing = ch.aaTimer > 0 ? Math.sin((ch.aaTimer / 0.28) * Math.PI) * 1.15 : 0;
         ch.weaponPivot.rotation.z = -swing;
@@ -2188,23 +2094,7 @@ function animate(now) {
     const oh = ohEls[side];
     if (c0.dead) {
       oh.style.display = "none";
-    } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
-  } else {
+    } else {
       const scr = projectToScreen(wp.x, 3.35, wp.z);
       oh.style.display = scr.visible ? "block" : "none";
       oh.style.left = `${scr.x}px`;
@@ -2240,23 +2130,7 @@ function animate(now) {
         const execPct = Math.max(5, Math.min(95, (execHp / Math.max(1, c0.max_hp)) * 100));
         execEl.style.display = "block";
         execEl.style.left = `${execPct}%`;
-      } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
-  } else {
+      } else {
         execEl.style.display = "none";
       }
     }
@@ -2340,23 +2214,7 @@ function animate(now) {
     } else if (!b0.dead) {
       targetX = champObjs[0].worldX;
       targetZ = champObjs[0].worldZ;
-    } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
-  } else {
+    } else {
       targetX = champObjs[1].worldX;
       targetZ = champObjs[1].worldZ;
     }
@@ -2368,23 +2226,7 @@ function animate(now) {
     controls.target.copy(newTgt);
     if (camMode === "overview") {
       camera.position.lerp(newTgt.clone().add(desiredOffset), 0.06);
-    } else if (isKSante) {
-    const makeTonfa = () => {
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(0.88, 0.14, 0.24),
-        new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x134e4a, metalness: 0.65, roughness: 0.3 })
-      );
-      body.position.set(0.55, 0, 0);
-      body.castShadow = true;
-      const edge = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.28), trimMat);
-      edge.position.set(0.55, 0.08, 0);
-      g.add(body, edge);
-      return g;
-    };
-    weaponPivot.add(makeTonfa());
-    offhandPivot.add(makeTonfa());
-  } else {
+    } else {
       camera.position.add(delta);
     }
   }
