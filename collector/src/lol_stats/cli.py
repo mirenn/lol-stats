@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ai.add_argument(
         "--model",
         default=None,
-        help="Gemini model name (default: GEMINI_GUIDE_MODEL or gemini-2.5-flash)",
+        help="Gemini model name (default: GEMINI_GUIDE_MODEL or gemini-3.5-flash-lite)",
     )
     p_ai.add_argument(
         "--max-guides",

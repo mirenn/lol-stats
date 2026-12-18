@@ -15,11 +15,23 @@ from .db import load_ai_guides_for_patch, upsert_ai_guide
 logger = logging.getLogger(__name__)
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_GUIDE_MODEL = "gemini-2.5-flash"
+DEFAULT_GUIDE_MODEL = "gemini-3.5-flash-lite"
 USD_TO_JPY_REF = 155.0
 
 # Conservative USD per 1M token pricing (input, output incl. thinking) for budget guardrails.
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-4-carbon": (4.00, 20.00),
+    "gemini-4-argon": (4.00, 20.00),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-hydrogen": (0.75, 3.75),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.7-flash": (0.75, 3.75),
+    "gemini-3.6-flash": (0.75, 3.75),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.5-flash": (0.75, 3.75),
+    "gemini-3.1-pro": (2.00, 12.00),
+    "gemini-3.1-flash-lite": (0.30, 2.50),
+    "gemini-3-flash": (0.50, 3.00),
     "gemini-2.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-flash": (0.30, 2.50),
     "gemini-2.5-pro": (1.25, 10.00),
@@ -367,7 +379,7 @@ def call_gemini_generate_guide(
         "responseMimeType": "application/json",
         "responseSchema": GUIDE_RESPONSE_SCHEMA,
         "temperature": 0.35,
-        "maxOutputTokens": 2048,
+        "maxOutputTokens": 4096,
     }
     lower_model = model.lower()
     if "2.5-flash" in lower_model:

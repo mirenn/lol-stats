@@ -101,7 +101,7 @@ jobs:
         working-directory: collector
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_GUIDE_MODEL: ${{ vars.GEMINI_GUIDE_MODEL || 'gemini-2.5-flash' }}
+          GEMINI_GUIDE_MODEL: ${{ vars.GEMINI_GUIDE_MODEL || 'gemini-3.5-flash-lite' }}
         run: |
           uv run lol-stats generate-guides \
             --output ../web/public/data \

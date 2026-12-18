@@ -349,10 +349,12 @@ def _mock_gemini_client(
 
 
 def test_estimate_cost_usd_rates() -> None:
-    flash_cost = estimate_cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000)
-    assert flash_cost == pytest.approx(2.80)
-    pro_cost = estimate_cost_usd("gemini-2.5-pro", 1_000_000, 1_000_000)
-    assert pro_cost == pytest.approx(11.25)
+    flash_cost = estimate_cost_usd("gemini-3.8-flash", 1_000_000, 1_000_000)
+    assert flash_cost == pytest.approx(4.50)
+    neon_cost = estimate_cost_usd("gemini-4-neon", 1_000_000, 1_000_000)
+    assert neon_cost == pytest.approx(18.00)
+    legacy_cost = estimate_cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000)
+    assert legacy_cost == pytest.approx(2.80)
 
 
 def test_normalize_guide_filters_unknown_counters() -> None:
