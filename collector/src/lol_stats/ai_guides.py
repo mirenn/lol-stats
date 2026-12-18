@@ -365,16 +365,44 @@ def normalize_guide_payload(
     }
 
 
+def build_generate_content_url(
+    model: str,
+    *,
+    vertex_project: str = "",
+    vertex_location: str = "global",
+) -> str:
+    """Build either the AI Studio or Vertex AI (Agent Platform) generateContent URL."""
+    proj = vertex_project.strip()
+    if proj:
+        loc = (vertex_location or "global").strip() or "global"
+        host = (
+            "https://aiplatform.googleapis.com"
+            if loc == "global"
+            else f"https://{loc}-aiplatform.googleapis.com"
+        )
+        return (
+            f"{host}/v1/projects/{proj}/locations/{loc}"
+            f"/publishers/google/models/{model}:generateContent"
+        )
+    return f"{GEMINI_API_BASE}/{model}:generateContent"
+
+
 def call_gemini_generate_guide(
     client: httpx.Client,
     *,
     api_key: str,
     model: str,
     prompt: str,
+    vertex_project: str = "",
+    vertex_location: str = "global",
     max_retries: int = 2,
 ) -> tuple[dict[str, Any], int, int]:
-    """Call Gemini REST API with structured JSON output. Returns (parsed_json, prompt_tokens, output_tokens)."""
-    url = f"{GEMINI_API_BASE}/{model}:generateContent"
+    """Call Gemini REST API (AI Studio or Vertex AI) with structured JSON output."""
+    url = build_generate_content_url(
+        model,
+        vertex_project=vertex_project,
+        vertex_location=vertex_location,
+    )
     generation_config: dict[str, Any] = {
         "responseMimeType": "application/json",
         "responseSchema": GUIDE_RESPONSE_SCHEMA,
@@ -573,6 +601,8 @@ def generate_ai_guides(
     output_dir: Path,
     api_key: str,
     model: str = DEFAULT_GUIDE_MODEL,
+    vertex_project: str = "",
+    vertex_location: str = "global",
     patch: str | None = None,
     max_guides: int = 20,
     max_cost_usd: float = 0.50,
@@ -736,6 +766,8 @@ def generate_ai_guides(
                     api_key=api_key,
                     model=model,
                     prompt=prompt,
+                    vertex_project=vertex_project,
+                    vertex_location=vertex_location,
                 )
                 guide = normalize_guide_payload(
                     raw_json,

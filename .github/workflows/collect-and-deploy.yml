@@ -102,6 +102,8 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_GUIDE_MODEL: ${{ vars.GEMINI_GUIDE_MODEL || 'gemini-4-neon' }}
+          GEMINI_VERTEX_PROJECT: ${{ vars.GEMINI_VERTEX_PROJECT || '' }}
+          GEMINI_VERTEX_LOCATION: ${{ vars.GEMINI_VERTEX_LOCATION || 'global' }}
         run: |
           uv run lol-stats generate-guides \
             --output ../web/public/data \

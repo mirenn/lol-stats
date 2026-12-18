@@ -8,6 +8,7 @@ import pytest
 
 from lol_stats.aggregator import aggregate_to_json
 from lol_stats.ai_guides import (
+    build_generate_content_url,
     estimate_cost_usd,
     generate_ai_guides,
     normalize_guide_payload,
@@ -355,6 +356,29 @@ def test_estimate_cost_usd_rates() -> None:
     assert neon_cost == pytest.approx(18.00)
     legacy_cost = estimate_cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000)
     assert legacy_cost == pytest.approx(2.80)
+
+
+def test_build_generate_content_url_variants() -> None:
+    assert (
+        build_generate_content_url("gemini-4-neon")
+        == "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent"
+    )
+    assert (
+        build_generate_content_url(
+            "gemini-4-neon",
+            vertex_project="my-gcp-project",
+            vertex_location="global",
+        )
+        == "https://aiplatform.googleapis.com/v1/projects/my-gcp-project/locations/global/publishers/google/models/gemini-4-neon:generateContent"
+    )
+    assert (
+        build_generate_content_url(
+            "gemini-4-neon",
+            vertex_project="my-proj",
+            vertex_location="asia-northeast1",
+        )
+        == "https://asia-northeast1-aiplatform.googleapis.com/v1/projects/my-proj/locations/asia-northeast1/publishers/google/models/gemini-4-neon:generateContent"
+    )
 
 
 def test_normalize_guide_filters_unknown_counters() -> None:

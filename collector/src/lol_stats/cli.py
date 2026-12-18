@@ -89,6 +89,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Gemini model name (default: GEMINI_GUIDE_MODEL or gemini-4-neon)",
     )
     p_ai.add_argument(
+        "--vertex-project",
+        default=None,
+        help="Optional Google Cloud project ID to call Vertex AI / Agent Platform API directly",
+    )
+    p_ai.add_argument(
+        "--vertex-location",
+        default=None,
+        help="Vertex AI location (default: GEMINI_VERTEX_LOCATION or global)",
+    )
+    p_ai.add_argument(
         "--max-guides",
         type=int,
         default=20,
@@ -342,6 +352,12 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=settings.output_dir,
                 api_key=settings.gemini_api_key,
                 model=args.model or settings.gemini_guide_model,
+                vertex_project=(
+                    args.vertex_project
+                    if args.vertex_project is not None
+                    else settings.gemini_vertex_project
+                ),
+                vertex_location=args.vertex_location or settings.gemini_vertex_location,
                 patch=args.patch,
                 max_guides=args.max_guides,
                 max_cost_usd=args.max_cost_usd,

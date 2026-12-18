@@ -82,6 +82,8 @@ class Settings:
     r2_db_key: str
     gemini_api_key: str = ""
     gemini_guide_model: str = "gemini-4-neon"
+    gemini_vertex_project: str = ""
+    gemini_vertex_location: str = "global"
 
 
 def load_settings(
@@ -137,5 +139,9 @@ def load_settings(
         gemini_guide_model=(
             os.getenv("GEMINI_GUIDE_MODEL", "gemini-4-neon").strip()
             or "gemini-4-neon"
+        ),
+        gemini_vertex_project=os.getenv("GEMINI_VERTEX_PROJECT", "").strip(),
+        gemini_vertex_location=(
+            os.getenv("GEMINI_VERTEX_LOCATION", "global").strip() or "global"
         ),
     )
