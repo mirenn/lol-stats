@@ -5,7 +5,9 @@ import math
 from pathlib import Path
 
 from toplane_sim import (
+    CHAMPION_SLOT_ID,
     DEFAULT_CHAMPION_STATS,
+    MAX_CHAMPION_SLOTS,
     NUM_ACTIONS,
     OBS_DIM,
     Action,
@@ -392,7 +394,7 @@ def test_replay_recording_and_html_export(tmp_path: Path) -> None:
 
 
 def test_2d_bush_aggro_drop_and_3d_replay(tmp_path: Path) -> None:
-    assert OBS_DIM == 56
+    assert OBS_DIM == 56 + MAX_CHAMPION_SLOTS == 72
     assert NUM_ACTIONS == 12
     assert Action.BUSH_STEP == 11
     assert len(TOP_BUSHES) == 3
@@ -876,5 +878,142 @@ def test_shop_never_rebuys_superseded_components_or_boots() -> None:
     assert eng._can_afford_any_item(ks) is False
     eng._complete_recall_and_shop(ks, from_channel=True)
     assert ks.current_gold == gold_before
+
+
+def test_aatrox_stats_kit_q123_w_tether_e_vamp_r_and_passive() -> None:
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="Aatrox",
+        blue_runes=RUNE_PRESETS["none"],
+        red_runes=RUNE_PRESETS["none"],
+        seed=88,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    assert aatrox.stats.champion_id == 266
+    assert aatrox.starting_item == 1055  # Doran's Blade
+
+    eng._grant_xp(garen, 2500)
+    eng._grant_xp(aatrox, 2500)
+    assert aatrox.level >= 6 and aatrox.r_rank >= 1 and aatrox.e_rank >= 1
+
+    # Q1 -> Q2 -> Q3 progression & sweetspot knockup
+    aatrox.pos, garen.pos = 0.545, 0.500  # dist=0.045 -> Q1 sweetspot (0.036..0.056)
+    aatrox.lat = garen.lat = 0.0
+    hp_g0 = garen.hp
+    eng._cast_q(aatrox, garen)
+    assert aatrox.aatrox_q_stage == 1 and aatrox.aatrox_q_window > 0.0
+    assert garen.hp < hp_g0 and garen.suppress_rem > 0.0
+    aatrox.q_cd = 0.0
+    aatrox.pos = 0.535  # dist=0.035 -> Q2 sweetspot (0.028..0.048)
+    eng._cast_q(aatrox, garen)
+    assert aatrox.aatrox_q_stage == 2
+    aatrox.q_cd = 0.0
+    aatrox.pos = 0.520  # dist=0.020 -> Q3 sweetspot (<= 0.026)
+    eng._cast_q(aatrox, garen)
+    assert aatrox.aatrox_q_stage == 0 and aatrox.aatrox_q_window == 0.0
+    assert aatrox.q_cd > 2.0
+
+    # E Umbral Dash sweetspot alignment + Deathbringer Stance passive AA + E vamp
+    garen.hp = garen.max_hp
+    aatrox.hp = aatrox.max_hp * 0.55
+    aatrox.pos, garen.pos = 0.550, 0.500
+    aatrox.e_cd = 0.0
+    eng._cast_e(aatrox, garen)
+    assert aatrox.e_cd > 0.0
+    assert aatrox.pos < 0.550  # Dashed closer to align Q1/AA
+    aatrox.pos = 0.515  # Inside melee range (0.015 <= 0.022)
+    aatrox.aa_cd = 0.0
+    aatrox.aatrox_passive_cd = 0.0
+    hp_before_aa = aatrox.hp
+    eng._perform_aa(aatrox, garen, None, dt=0.25)
+    assert aatrox.aatrox_passive_cd >= 12.0
+    assert aatrox.hp > hp_before_aa
+
+    # W Infernal Chains delayed tether pull
+    aatrox.w_cd = 0.0
+    aatrox.pos, garen.pos = 0.540, 0.500
+    eng._cast_w(aatrox)
+    assert aatrox.aatrox_w_tether_rem > 1.0
+    garen.pos = 0.515  # Still within 0.036 of anchor (0.500)
+    hp_before_pull = garen.hp
+    eng._step_champ_timers_and_dots(aatrox, garen, 1.6)
+    assert garen.pos > 0.508  # Pulled toward Aatrox/anchor
+    assert garen.hp < hp_before_pull
+
+    # R World Ender boosts AD, MS, and E healing (attenuated by Grievous Wounds)
+    ad_norm = aatrox.total_ad()
+    ms_norm = aatrox.move_speed_norm()
+    aatrox.r_cd = 0.0
+    eng._cast_r(aatrox, garen)
+    assert aatrox.aatrox_r_rem > 5.0
+    assert aatrox.total_ad() > ad_norm * 1.15
+    assert aatrox.move_speed_norm() > ms_norm * 1.15
+
+    aatrox.hp = aatrox.max_hp * 0.50
+    eng._aatrox_vamp_heal(aatrox, 200.0)
+    heal_clean = aatrox.hp - aatrox.max_hp * 0.50
+    aatrox.hp = aatrox.max_hp * 0.50
+    aatrox.grievous_rem = 3.0
+    eng._aatrox_vamp_heal(aatrox, 200.0)
+    heal_gw = aatrox.hp - aatrox.max_hp * 0.50
+    assert heal_clean > heal_gw > 0.0
+
+
+def test_universal_multi_matchup_env_obs_slots_replay_and_playbook(tmp_path: Path) -> None:
+    env = TopLaneMatchupEnv(
+        blue_champ="Garen",
+        red_champs=("Ambessa", "KSante", "Aatrox"),
+        blue_runes=RUNE_PRESETS["garen_phase_rush"],
+        seed=123,
+    )
+    seen_reds: set[str] = set()
+    for ep in range(30):
+        obs, info = env.reset(seed=200 + ep)
+        rc = info["red_champ"]
+        seen_reds.add(rc)
+        slot = CHAMPION_SLOT_ID[rc]
+        one_hot = list(obs[56:])
+        assert len(obs) == OBS_DIM == 72
+        assert len(one_hot) == MAX_CHAMPION_SLOTS == 16
+        assert one_hot[slot] == 1.0
+        assert sum(one_hot) == 1.0
+        if seen_reds == {"Ambessa", "KSante", "Aatrox"}:
+            break
+    assert seen_reds == {"Ambessa", "KSante", "Aatrox"}
+
+    def make_aatrox_eng(s: int) -> TopLaneSimEngine:
+        return TopLaneMatchupEnv(
+            blue_champ="Garen",
+            red_champ="Aatrox",
+            blue_runes=RUNE_PRESETS["garen_phase_rush"],
+            red_runes=RUNE_PRESETS["aatrox_conqueror"],
+            seed=s,
+        ).engine
+
+    pb = ScriptedPolicy("Garen", profile="standard", seed=1)
+    pr = ScriptedPolicy("Aatrox", profile="standard", seed=2)
+    rec = record_episode_replay(make_aatrox_eng(66), pb, pr, seed=66)
+    html_3d = tmp_path / "garen_vs_aatrox_3d.html"
+    render_replay_3d_html(rec, html_3d)
+    html_txt = html_3d.read_text(encoding="utf-8")
+    assert "Aatrox" in html_txt
+    assert html_txt.count("const makeTonfa") == 1
+    assert html_txt.count("const makeDarkinBlade") == 1
+    assert html_txt.count("else if (isKSante)") == 1
+    assert html_txt.count("else if (isAatrox)") == 1
+
+    pb_path = tmp_path / "aatrox_playbook.md"
+    report = generate_matchup_playbook(
+        make_aatrox_eng,
+        pb,
+        pr,
+        n_episodes=2,
+        base_seed=450,
+        blue_label="Scripted Garen",
+        red_label="Scripted Aatrox",
+        output_path=pb_path,
+    )
+    assert pb_path.is_file()
+    assert "ワールドエンダー" in report
 
 

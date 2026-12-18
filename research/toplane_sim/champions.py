@@ -111,6 +111,7 @@ DEFAULT_RUNES: dict[str, RuneConfig] = {
     "Garen": RuneConfig("phase_rush", "second_wind", "attack_speed", "move_speed", "flat_hp"),
     "Ambessa": RuneConfig("conqueror", "bone_plating", "adaptive", "adaptive", "flat_hp"),
     "KSante": RuneConfig("grasp", "second_wind", "attack_speed", "scaling_hp", "scaling_hp"),
+    "Aatrox": RuneConfig("conqueror", "bone_plating", "adaptive", "adaptive", "flat_hp"),
 }
 
 RUNE_PRESETS: dict[str, RuneConfig] = {
@@ -122,7 +123,17 @@ RUNE_PRESETS: dict[str, RuneConfig] = {
     "ambessa_electrocute": RuneConfig("electrocute", "bone_plating", "adaptive", "adaptive", "flat_hp"),
     "ksante_grasp": DEFAULT_RUNES["KSante"],
     "ksante_conqueror": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
+    "aatrox_conqueror": DEFAULT_RUNES["Aatrox"],
+    "aatrox_grasp": RuneConfig("grasp", "second_wind", "adaptive", "scaling_hp", "flat_hp"),
     "none": RuneConfig("none", "none", "adaptive", "adaptive", "flat_hp"),
+}
+
+MAX_CHAMPION_SLOTS = 16
+CHAMPION_SLOT_ID: dict[str, int] = {
+    "Garen": 0,
+    "Ambessa": 1,
+    "KSante": 2,
+    "Aatrox": 3,
 }
 
 
@@ -190,6 +201,27 @@ DEFAULT_CHAMPION_STATS: dict[str, ChampionBaseStats] = {
         max_resource=320.0,
         resource_regen_per_sec=1.6,
     ),
+    "Aatrox": ChampionBaseStats(
+        champion_id=266,
+        key="Aatrox",
+        hp=650.0,
+        hp_per_level=114.0,
+        hp_regen_5=3.0,
+        hp_regen_per_level=0.5,
+        ad=60.0,
+        ad_per_level=5.0,
+        attack_speed=0.651,
+        attack_speed_per_level=2.5,
+        armor=38.0,
+        armor_per_level=4.8,
+        mr=32.0,
+        mr_per_level=2.05,
+        move_speed=345.0,
+        attack_range=175.0,
+        resource_type="None",
+        max_resource=0.0,
+        resource_regen_per_sec=0.0,
+    ),
 }
 
 CHAMPION_KITS: dict[str, ChampionKit] = {
@@ -227,6 +259,18 @@ CHAMPION_KITS: dict[str, ChampionKit] = {
         e_cost=45.0,
         r_cd=(120.0, 100.0, 80.0),
         r_cost=100.0,
+        default_skill_order=("Q", "E", "W", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
+    ),
+    "Aatrox": ChampionKit(
+        key="Aatrox",
+        q_cd=(14.0, 12.0, 10.0, 8.0, 6.0),
+        q_cost=0.0,
+        w_cd=(20.0, 18.5, 17.0, 15.5, 14.0),
+        w_cost=0.0,
+        e_cd=(9.0, 8.0, 7.0, 6.0, 5.0),
+        e_cost=0.0,
+        r_cd=(120.0, 100.0, 80.0),
+        r_cost=0.0,
         default_skill_order=("Q", "E", "W", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
     ),
 }
@@ -330,6 +374,15 @@ ITEMS: dict[int, ItemSpec] = {
         mr=45.0,
         replaces=(1031, 1028, 1029),
     ),
+    6610: ItemSpec(
+        6610,
+        "Sundered Sky",
+        cost=3100,
+        ad=40.0,
+        hp=400.0,
+        ability_haste=10.0,
+        replaces=(3133, 1028, 1036),
+    ),
 }
 
 GAREN_BUILD_PATHS: dict[str, tuple[int, ...]] = {
@@ -348,10 +401,16 @@ KSANTE_BUILD_PATHS: dict[str, tuple[int, ...]] = {
     "aggressive": (1029, 3067, 6662, 1001, 3047, 3075),
 }
 
+AATROX_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (1036, 3133, 1001, 6692, 3047, 6610, 3071),
+    "aggressive": (1036, 3133, 6692, 1001, 6610, 3047, 3071),
+}
+
 CHAMPION_BUILD_PATHS: dict[str, dict[str, tuple[int, ...]]] = {
     "Garen": GAREN_BUILD_PATHS,
     "Ambessa": AMBESSA_BUILD_PATHS,
     "KSante": KSANTE_BUILD_PATHS,
+    "Aatrox": AATROX_BUILD_PATHS,
 }
 
 

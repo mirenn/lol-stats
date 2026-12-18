@@ -9,9 +9,11 @@ from typing import Any
 from .champions import (
     CHAMPION_BUILD_PATHS,
     CHAMPION_KITS,
+    CHAMPION_SLOT_ID,
     DEFAULT_CHAMPION_STATS,
     DEFAULT_RUNES,
     ITEMS,
+    MAX_CHAMPION_SLOTS,
     ChampionBaseStats,
     ChampionKit,
     RuneConfig,
@@ -51,6 +53,11 @@ KSANTE_Q_RANGE = 0.044
 KSANTE_W_RANGE = 0.042
 KSANTE_E_RANGE = 0.040
 R_KSANTE_RANGE = 0.055
+AATROX_Q1_RANGE = 0.056
+AATROX_Q2_RANGE = 0.048
+AATROX_Q3_RANGE = 0.034
+AATROX_W_RANGE = 0.058
+AATROX_E_DASH = 0.022
 MINION_BODY_RADIUS = 0.010
 
 XP_THRESHOLDS: tuple[int, ...] = (
@@ -67,7 +74,7 @@ XP_THRESHOLDS: tuple[int, ...] = (
     7300,  # Lv 11
 )
 
-OBS_DIM = 56
+OBS_DIM = 56 + MAX_CHAMPION_SLOTS
 NUM_ACTIONS = 12
 
 
@@ -118,6 +125,8 @@ class MinionEntity:
     attack_cd: float = 0.0
     aggro_target: str = "minion"  # "minion" | "champ"
     aggro_timer: float = 0.0
+    # Replay-only: what this minion attacked during the current sub-tick ("" | "c" | "m<uid>" | "t")
+    atk: str = ""
 
 
 @dataclass(slots=True)
@@ -201,6 +210,12 @@ class ChampionState:
     ksante_mark_rem: float = 0.0
     ksante_all_out_rem: float = 0.0
     ksante_r_bonus_ad: float = 0.0
+    aatrox_passive_cd: float = 0.0
+    aatrox_q_stage: int = 0
+    aatrox_q_window: float = 0.0
+    aatrox_w_tether_rem: float = 0.0
+    aatrox_w_anchor_pos: float = 0.5
+    aatrox_r_rem: float = 0.0
     iceborn_cd: float = 0.0
     attacked_enemy_champ_timer: float = 0.0
     recall_channel: float = 0.0
@@ -265,7 +280,10 @@ class ChampionState:
         return ad
 
     def total_ad(self) -> float:
-        return lol_stat_at_level(self.stats.ad, self.stats.ad_per_level, self.level) + self.bonus_ad()
+        ad = lol_stat_at_level(self.stats.ad, self.stats.ad_per_level, self.level) + self.bonus_ad()
+        if self.champion_key == "Aatrox" and self.aatrox_r_rem > 0.0:
+            ad *= 1.0 + 0.20 + 0.10 * max(0, self.r_rank - 1)
+        return ad
 
     def bonus_hp(self) -> float:
         hp = sum(ITEMS[iid].hp for iid in self.items if iid in ITEMS)
@@ -343,6 +361,8 @@ class ChampionState:
         ms = self.stats.move_speed + item_ms
         if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
             ms += 25.0
+        if self.champion_key == "Aatrox" and self.aatrox_r_rem > 0.0:
+            ms *= 1.20
         if self.runes.shard_flex == "move_speed":
             ms *= 1.02
         if self.champion_key == "Garen" and self.q_cd > (self.kit.q_cd[max(0, self.q_rank - 1)] - 1.5):
@@ -859,6 +879,11 @@ class TopLaneSimEngine:
         victim.ksante_mark_rem = 0.0
         victim.ksante_all_out_rem = 0.0
         victim.ksante_r_bonus_ad = 0.0
+        victim.aatrox_passive_cd = 0.0
+        victim.aatrox_q_stage = 0
+        victim.aatrox_q_window = 0.0
+        victim.aatrox_w_tether_rem = 0.0
+        victim.aatrox_r_rem = 0.0
         victim.iceborn_cd = 0.0
         victim.max_hp = victim.computed_max_hp()
         victim.deaths += 1
@@ -1204,11 +1229,167 @@ class TopLaneSimEngine:
             "hit": True,
         })
 
+    def _aatrox_vamp_heal(self, c: ChampionState, dealt: float) -> None:
+        if c.champion_key != "Aatrox" or c.e_rank <= 0 or dealt <= 0.0:
+            return
+        vamp_pct = 0.16 + 0.02 * (c.e_rank - 1)
+        r_mult = (1.25 + 0.10 * max(0, c.r_rank - 1)) if c.aatrox_r_rem > 0.0 else 1.0
+        gw_mult = 0.60 if c.grievous_rem > 0.0 else 1.0
+        c.hp = min(c.max_hp, c.hp + dealt * vamp_pct * r_mult * gw_mult)
+
+    def _cast_q_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
+        stage = max(0, min(2, c.aatrox_q_stage))
+        q_ranges = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_RANGE)
+        sweet_mins = (0.036, 0.028, 0.0)
+        sweet_maxs = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, 0.026)
+        stage_mults = (1.0, 1.25, 1.50)
+
+        q_range = q_ranges[stage]
+        stage_mult = stage_mults[stage]
+        if stage < 2:
+            c.aatrox_q_stage = stage + 1
+            c.aatrox_q_window = 4.0
+            c.q_cd = 0.85
+        else:
+            c.aatrox_q_stage = 0
+            c.aatrox_q_window = 0.0
+            c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+
+        dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+        if not opp.is_dead:
+            self._face_target(c, opp.pos, opp.lat)
+
+        base_dmg = (10.0 + 15.0 * (c.q_rank - 1)) + (0.60 + 0.05 * (c.q_rank - 1)) * c.total_ad()
+        hit = False
+        sweet_spot = False
+        if not opp.is_dead and dist <= q_range:
+            hit = True
+            sweet_spot = sweet_mins[stage] <= dist <= sweet_maxs[stage]
+            raw = base_dmg * stage_mult * (1.50 if sweet_spot else 1.0)
+            dealt = self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
+            self._aatrox_vamp_heal(c, dealt)
+            c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - (4.0 if sweet_spot else 2.0))
+            if sweet_spot:
+                ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+                opp.suppress_rem = max(opp.suppress_rem, 0.25 * ten)
+                opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
+
+        minion_dmg = 0.55 * base_dmg * stage_mult
+        for m in self.minions:
+            if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= q_range:
+                m.hp -= minion_dmg
+                if m.hp <= 0.0:
+                    self._award_minion_death(m, killer_side=c.side)
+
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": ("Q1", "Q2", "Q3")[stage],
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "tx": round(opp.pos, 4),
+            "tlat": round(opp.lat, 3),
+            "hit": hit,
+            "sweet_spot": sweet_spot,
+        })
+
+    def _cast_w_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
+        hit = False
+        if not opp.is_dead:
+            self._face_target(c, opp.pos, opp.lat)
+        dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+        if not opp.is_dead and dist <= AATROX_W_RANGE:
+            hit = True
+            raw = 30.0 + 10.0 * (c.w_rank - 1) + 0.40 * c.total_ad()
+            dealt = self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
+            self._aatrox_vamp_heal(c, dealt)
+            c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - 2.0)
+            ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+            opp.slow_rem = max(opp.slow_rem, 1.5 * ten)
+            c.aatrox_w_tether_rem = 1.5
+            c.aatrox_w_anchor_pos = opp.pos
+        if (c.hp / max(1.0, c.max_hp)) < 0.45 and not opp.is_dead:
+            dx = opp.pos - c.pos
+            c.pos = max(0.04, min(0.96, c.pos - math.copysign(0.008, dx if abs(dx) > 1e-4 else self._dir_forward(c.side))))
+            c.in_bush = bush_index(c.pos, c.lat) >= 0
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "W",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "tx": round(opp.pos, 4),
+            "tlat": round(opp.lat, 3),
+            "hit": hit,
+        })
+
+    def _cast_e_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
+        c.aa_cd = 0.0
+        from_pos, from_lat = c.pos, c.lat
+        defensive = (c.hp / max(1.0, c.max_hp)) < 0.35 or opp.e_spin_rem > 0.0
+        if not opp.is_dead:
+            dx = opp.pos - c.pos
+            dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
+            dist = math.hypot(dx, dy)
+            if defensive:
+                dir_x = -self._dir_forward(c.side) if abs(dx) < 1e-5 else -dx / max(1e-6, dist)
+                step = AATROX_E_DASH
+                c.pos = max(0.04, min(0.96, c.pos + dir_x * step))
+            else:
+                target_dist = (0.045, 0.038, 0.020)[max(0, min(2, c.aatrox_q_stage))]
+                delta = dist - target_dist
+                step = max(-AATROX_E_DASH, min(AATROX_E_DASH, delta))
+                if dist > 1e-5:
+                    c.pos = max(0.04, min(0.96, c.pos + (dx / dist) * step))
+                    lat_step = max(-0.20, min(0.20, (opp.lat - c.lat) * 0.4))
+                    c.lat = max(-1.0, min(1.0, c.lat + lat_step))
+                self._face_target(c, opp.pos, opp.lat)
+        else:
+            c.pos = max(0.04, min(0.96, c.pos + self._dir_forward(c.side) * AATROX_E_DASH))
+        c.in_bush = bush_index(c.pos, c.lat) >= 0
+        self._log_replay_event({
+            "type": "dash",
+            "side": c.side,
+            "from": round(from_pos, 4),
+            "from_lat": round(from_lat, 3),
+            "to": round(c.pos, 4),
+            "to_lat": round(c.lat, 3),
+        })
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "E",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+        })
+
+    def _cast_r_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
+        c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
+        c.aatrox_r_rem = 10.0
+        for m in self.minions:
+            if m.side != c.side and m.aggro_target == "champ":
+                m.aggro_target = "minion"
+                m.aggro_timer = 0.0
+        self._try_cast_ignite(c, opp)
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "R",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "tx": round(opp.pos, 4),
+            "tlat": round(opp.lat, 3),
+            "hit": True,
+        })
+
     def _cast_q(self, c: ChampionState, opp: ChampionState) -> None:
         if c.q_rank <= 0 or c.q_cd > 0.0 or c.silence_rem > 0.0:
             return
         if c.champion_key == "KSante":
             self._cast_q_ksante(c, opp)
+            return
+        if c.champion_key == "Aatrox":
+            self._cast_q_aatrox(c, opp)
             return
         if c.champion_key == "Garen":
             if c.resource < c.kit.q_cost:
@@ -1337,6 +1518,8 @@ class TopLaneSimEngine:
             })
         elif c.champion_key == "KSante":
             self._cast_w_ksante(c, self.champs[1 - c.side])
+        elif c.champion_key == "Aatrox":
+            self._cast_w_aatrox(c, self.champs[1 - c.side])
         else:
             c.ambessa_passive_charges = min(3, c.ambessa_passive_charges + 1)
             c.w_shield_rem = 1.5
@@ -1370,6 +1553,8 @@ class TopLaneSimEngine:
             })
         elif c.champion_key == "KSante":
             self._cast_e_ksante(c, opp)
+        elif c.champion_key == "Aatrox":
+            self._cast_e_aatrox(c, opp)
         else:
             c.ambessa_passive_charges = min(3, c.ambessa_passive_charges + 1)
             hit = False
@@ -1439,6 +1624,9 @@ class TopLaneSimEngine:
             })
         elif c.champion_key == "KSante":
             self._cast_r_ksante(c, opp)
+        elif c.champion_key == "Aatrox":
+            if dist <= 0.14:
+                self._cast_r_aatrox(c, opp)
         else:
             if dist > R_AMBESSA_RANGE:
                 return
@@ -1488,11 +1676,14 @@ class TopLaneSimEngine:
         if target_champ is not None and not target_champ.is_dead:
             if dist_2d(c.pos, c.lat, target_champ.pos, target_champ.lat) <= (MELEE_RANGE + (0.018 if c.ambessa_empowered_aa else 0.0)):
                 self._face_target(c, target_champ.pos, target_champ.lat)
-                emp = (c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0) or (
-                    c.champion_key == "KSante" and c.ksante_mark_rem > 0.0
+                emp = (
+                    (c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0)
+                    or (c.champion_key == "KSante" and c.ksante_mark_rem > 0.0)
+                    or (c.champion_key == "Aatrox" and c.aatrox_passive_cd <= 0.0)
                 )
                 raw = c.total_ad()
                 armor_pen = 0.0
+                aatrox_passive_bonus = 0.0
                 if c.champion_key == "Ambessa":
                     armor_pen = 0.12 * c.ambessa_r_passive
                     if emp:
@@ -1506,6 +1697,13 @@ class TopLaneSimEngine:
                         mark_pct = 0.02 if c.ksante_all_out_rem > 0.0 else 0.015
                         raw += 15.0 + 3.0 * c.level + mark_pct * target_champ.max_hp
                         c.ksante_mark_rem = 0.0
+                elif c.champion_key == "Aatrox":
+                    if emp:
+                        aatrox_passive_bonus = (0.04 + 0.004 * (c.level - 1)) * target_champ.max_hp
+                        raw += aatrox_passive_bonus
+                        c.aatrox_passive_cd = max(12.0, 22.0 - 0.6 * (c.level - 1))
+                    else:
+                        c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - 2.0)
                 if c.has_item(6662) and c.iceborn_cd <= 0.0:
                     raw += lol_stat_at_level(c.stats.ad, c.stats.ad_per_level, c.level)
                     c.iceborn_cd = 2.0
@@ -1521,6 +1719,13 @@ class TopLaneSimEngine:
                 )
                 if c.champion_key == "KSante" and c.ksante_all_out_rem > 0.0 and dealt > 0.0:
                     c.hp = min(c.max_hp, c.hp + dealt * 0.10)
+                if c.champion_key == "Aatrox" and dealt > 0.0:
+                    self._aatrox_vamp_heal(c, dealt)
+                    if aatrox_passive_bonus > 0.0:
+                        r_mult = (1.25 + 0.10 * max(0, c.r_rank - 1)) if c.aatrox_r_rem > 0.0 else 1.0
+                        gw_mult = 0.60 if c.grievous_rem > 0.0 else 1.0
+                        p_dealt = dealt * (aatrox_passive_bonus / max(1.0, raw))
+                        c.hp = min(c.max_hp, c.hp + 0.80 * p_dealt * r_mult * gw_mult)
                 lifesteal = sum(ITEMS[iid].lifesteal for iid in c.items if iid in ITEMS)
                 if lifesteal > 0.0:
                     heal = dealt * lifesteal * (0.6 if c.grievous_rem > 0.0 else 1.0)
@@ -1725,6 +1930,8 @@ class TopLaneSimEngine:
                     self._cast_e(c, opp)
                 elif c.champion_key == "KSante" and c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= KSANTE_Q_RANGE:
                     self._cast_q(c, opp)
+                elif c.champion_key == "Aatrox" and c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= AATROX_Q1_RANGE:
+                    self._cast_q(c, opp)
             else:
                 # Hit enemy turret only if allied minions are tanking inside turret range
                 ally_tanking = any(
@@ -1755,6 +1962,10 @@ class TopLaneSimEngine:
                 return qr, AMBESSA_E_RANGE, AMBESSA_Q1_RANGE - 0.008
             if ch.champion_key == "KSante":
                 return KSANTE_Q_RANGE, KSANTE_E_RANGE, KSANTE_Q_RANGE - 0.008
+            if ch.champion_key == "Aatrox":
+                q_r = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_RANGE)[max(0, min(2, ch.aatrox_q_stage))]
+                stand = (0.045, 0.038, 0.022)[max(0, min(2, ch.aatrox_q_stage))]
+                return q_r, q_r + AATROX_E_DASH, stand
             return GAREN_Q_RANGE, GAREN_E_RANGE, MELEE_RANGE * 0.9
 
         if action == Action.TRADE_Q:
@@ -1780,6 +1991,8 @@ class TopLaneSimEngine:
                     standoff = AMBESSA_E_RANGE - 0.006
                 elif c.champion_key == "KSante":
                     standoff = KSANTE_E_RANGE - 0.006
+                elif c.champion_key == "Aatrox":
+                    standoff = (0.045, 0.038, 0.022)[max(0, min(2, c.aatrox_q_stage))]
                 if dist_2d(c.pos, c.lat, opp.pos, opp.lat) > standoff:
                     _move_toward_2d(opp.pos, opp.lat)
                 if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
@@ -1804,7 +2017,7 @@ class TopLaneSimEngine:
                     self._cast_q(c, opp)
                 if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
                     self._cast_e(c, opp)
-                w_reach = KSANTE_W_RANGE if c.champion_key == "KSante" else e_range
+                w_reach = KSANTE_W_RANGE if c.champion_key == "KSante" else (AATROX_W_RANGE if c.champion_key == "Aatrox" else e_range)
                 if c.w_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= w_reach:
                     self._cast_w(c)
                 self._perform_aa(c, opp, None, dt)
@@ -1873,6 +2086,7 @@ class TopLaneSimEngine:
             if m.hp <= 0.0:
                 continue
             m.attack_cd = max(0.0, m.attack_cd - dt)
+            m.atk = ""
             if m.aggro_timer > 0.0:
                 m.aggro_timer = max(0.0, m.aggro_timer - dt)
                 if m.aggro_timer <= 0.0:
@@ -1889,7 +2103,7 @@ class TopLaneSimEngine:
                 and dist_2d(m.pos, m.lat, enemy_champ.pos, enemy_champ.lat) <= m.attack_range + 0.025
             ):
                 if m.attack_cd <= 0.0:
-                    self._deal_damage_to_champ(
+                    dealt = self._deal_damage_to_champ(
                         None,
                         enemy_champ,
                         m.ad,
@@ -1897,6 +2111,13 @@ class TopLaneSimEngine:
                         from_minion=True,
                     )
                     m.attack_cd = m_cd
+                    m.atk = "c"
+                    self._log_replay_event({
+                        "type": "minion_hit",
+                        "uid": m.uid,
+                        "side": enemy_champ.side,
+                        "dmg": round(dealt or 0.0, 1),
+                    })
                 continue
 
             # Nearest enemy minion (2D)
@@ -1909,12 +2130,14 @@ class TopLaneSimEngine:
                 if m.attack_cd <= 0.0:
                     target_m.hp -= m.ad
                     m.attack_cd = m_cd
+                    m.atk = f"m{target_m.uid}"
                     if target_m.hp <= 0.0:
                         self._award_minion_death(target_m, killer_side=None)
             elif enemy_turret.hp > 0.0 and dist_2d(enemy_turret.pos, enemy_turret.lat, m.pos, m.lat) <= m.attack_range + 0.015:
                 if m.attack_cd <= 0.0:
                     self._damage_turret(enemy_turret, m.ad * 0.55, None)
                     m.attack_cd = m_cd
+                    m.atk = "t"
             else:
                 m.pos = max(0.05, min(0.95, m.pos + fwd * 0.017 * dt))
                 if target_m is not None and dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) <= 0.14:
@@ -2074,6 +2297,28 @@ class TopLaneSimEngine:
             if c.ksante_all_out_rem <= 0.0:
                 c.ksante_r_bonus_ad = 0.0
                 c.max_hp = c.computed_max_hp()
+
+        c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - dt)
+        c.aatrox_r_rem = max(0.0, c.aatrox_r_rem - dt)
+        if c.aatrox_q_window > 0.0:
+            c.aatrox_q_window = max(0.0, c.aatrox_q_window - dt)
+            if c.aatrox_q_window <= 0.0 and c.q_rank > 0:
+                c.aatrox_q_stage = 0
+                c.q_cd = max(c.q_cd, c.kit.q_cd[c.q_rank - 1] * c.cdr_mult())
+        if c.aatrox_w_tether_rem > 0.0:
+            c.aatrox_w_tether_rem = max(0.0, c.aatrox_w_tether_rem - dt)
+            if c.aatrox_w_tether_rem <= 0.0 and not opp.is_dead:
+                if abs(opp.pos - c.aatrox_w_anchor_pos) <= 0.036:
+                    pull_target = 0.5 * (opp.pos + c.aatrox_w_anchor_pos)
+                    dx_pull = c.pos - pull_target
+                    pull_target += math.copysign(min(0.010, abs(dx_pull)), dx_pull) if abs(dx_pull) > 1e-4 else 0.0
+                    opp.pos = max(0.04, min(0.96, pull_target))
+                    ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+                    opp.suppress_rem = max(opp.suppress_rem, 0.25 * ten)
+                    opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
+                    w_raw = 30.0 + 10.0 * max(0, c.w_rank - 1) + 0.40 * c.total_ad()
+                    w_dealt = self._deal_damage_to_champ(c.side, opp, w_raw, damage_type="physical")
+                    self._aatrox_vamp_heal(c, w_dealt)
 
         if c.w_shield_rem > 0.0:
             c.w_shield_rem = max(0.0, c.w_shield_rem - dt)
@@ -2299,6 +2544,20 @@ class TopLaneSimEngine:
                         "e_cd": round(c.e_cd, 1),
                         "r_cd": round(c.r_cd, 1),
                         "ranks": [c.q_rank, c.w_rank, c.e_rank, c.r_rank],
+                        "rune": {
+                            "conq": c.conq_stacks,
+                            "conq_t": round(c.conq_rem, 1),
+                            "pr_hits": c.pr_hits,
+                            "pr_on": round(c.pr_active_rem, 1),
+                            "pr_cd": round(c.pr_cd, 1),
+                            "grasp": round(c.grasp_combat_sec, 1),
+                            "grasp_hp": round(c.grasp_bonus_hp, 1),
+                            "elec_hits": c.elec_hits,
+                            "elec_cd": round(c.elec_cd, 1),
+                            "bp_on": round(c.bp_active_rem, 1),
+                            "bp_cd": round(c.bp_cd, 1),
+                            "sw": round(c.sw_regen_rem, 1),
+                        },
                         "items": list(c.items),
                     }
                     for c in self.champs
@@ -2324,6 +2583,8 @@ class TopLaneSimEngine:
                         "hp": round(m.hp, 1),
                         "max_hp": round(m.max_hp, 1),
                         "aggro": m.aggro_target == "champ",
+                        "aggro_t": round(m.aggro_timer, 1),
+                        "atk": m.atk,
                     }
                     for m in self.minions
                     if m.hp > 0.0
@@ -2370,6 +2631,7 @@ class TopLaneSimEngine:
             and has_energy_w
             and c.silence_rem <= 0.0
             and not at_fountain
+            and (c.champion_key != "Aatrox" or (not opp.is_dead and dist_opp <= 0.12))
         )
         mask[Action.EXTENDED_E] = (
             c.e_rank > 0
@@ -2495,6 +2757,7 @@ class TopLaneSimEngine:
                 (c.champion_key == "Garen" and c.passive_ooc_timer >= 8.0)
                 or (c.champion_key == "Ambessa" and c.ambessa_empowered_aa)
                 or (c.champion_key == "KSante" and (c.ksante_mark_rem > 0.0 or c.ksante_q_stacks >= 2 or c.ksante_all_out_rem > 0.0))
+                or (c.champion_key == "Aatrox" and (c.aatrox_passive_cd <= 0.0 or c.aatrox_q_stage >= 2 or c.aatrox_r_rem > 0.0))
             )
             else 0.0,
             1.0 if c.champion_key == "Garen" else 0.0,
@@ -2502,8 +2765,8 @@ class TopLaneSimEngine:
             _clip(opp.lat, -1.0, 1.0),
             1.0 if c.in_bush else 0.0,
             1.0 if opp.in_bush else 0.0,
-            1.0 if (opp.e_spin_rem > 0.0 or opp.ksante_all_out_rem > 0.0) else 0.0,
-            1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0) else 0.0,
+            1.0 if (opp.e_spin_rem > 0.0 or opp.ksante_all_out_rem > 0.0 or opp.aatrox_r_rem > 0.0 or opp.aatrox_q_stage >= 2) else 0.0,
+            1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0 or opp.aatrox_w_tether_rem > 0.0) else 0.0,
             (
                 1.0
                 if (opp.runes.secondary_defense == "bone_plating" and opp.bp_cd <= 0.0 and opp.bp_active_rem <= 0.0)
@@ -2511,6 +2774,8 @@ class TopLaneSimEngine:
             ),
             _clip((XP_THRESHOLDS[opp.level] - opp.xp) / 280.0, 0.0, 1.0) if opp.level < 11 else 1.0,
         ]
+        opp_slot = CHAMPION_SLOT_ID.get(opp.champion_key, -1)
+        obs.extend(1.0 if i == opp_slot else 0.0 for i in range(MAX_CHAMPION_SLOTS))
         assert len(obs) == OBS_DIM
         return obs
 

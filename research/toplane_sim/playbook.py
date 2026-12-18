@@ -247,6 +247,45 @@ def _probe_counterfactual_micro_rules(
         r.w_cd = 12.0
         r.e_cd = 9.0
 
+    def _s_aa_q3_ready(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.aatrox_q_stage = 2
+        r.aatrox_q_window = 3.5
+        r.q_cd = 0.0
+        r.e_cd = 0.0
+
+    def _s_aa_q3_down(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.aatrox_q_stage = 0
+        r.aatrox_q_window = 0.0
+        r.q_cd = 10.0
+        r.e_cd = 7.0
+
+    def _s_aa_r_up(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.aatrox_r_rem = 7.0
+        r.w_cd = 0.0
+
+    def _s_aa_r_down(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.aatrox_r_rem = 0.0
+        r.r_cd = 80.0
+        r.w_cd = 16.0
+
+    def _s_low_aa_r_up(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.hp = r.max_hp * 0.42
+        r.aatrox_r_rem = 7.0
+        r.aatrox_w_tether_rem = 1.2
+
+    def _s_low_aa_r_down(e: TopLaneSimEngine) -> None:
+        r = e.champs[1]
+        r.hp = r.max_hp * 0.42
+        r.aatrox_r_rem = 0.0
+        r.aatrox_w_tether_rem = 0.0
+        r.q_cd = 9.0
+        r.w_cd = 16.0
+
     if red_champ == "KSante":
         scenarios = [
             (0, int(Action.TRADE_Q), 4, "ガレン Q vs カサンテ W(パスメーカー)軽減中", "相手W軽減中", "相手W CD中", _s_ks_w_up, _s_ks_w_down,
@@ -259,6 +298,19 @@ def _probe_counterfactual_micro_rules(
              "ガレンの `E` 回転中に `R`（最大HPが65%に減少）を切ると逆に確殺ラインへ入るため、`E` 終了まで `W` や `Q` で耐えてから `R` を切る"),
             (0, int(Action.ALL_IN_R), 6, "Lv6 ガレン R(敵HP42%) vs カサンテ Eシールド+W軽減", "相手W+E防御中", "相手防御CD中", _s_low_ks_def_up, _s_low_ks_def_down,
              "確定ダメージのガレン `R` でもカサンテ `E` シールドと `W` 軽減(40%)には吸われるため、両方を吐かせた直後に `R` を叩き込む"),
+        ]
+    elif red_champ == "Aatrox":
+        scenarios = [
+            (0, int(Action.TRADE_Q), 4, "ガレン Q vs エイトロックス Q3(E位置調整)構え", "相手Q3+E構え中", "相手Q/E CD中", _s_aa_q3_ready, _s_aa_q3_down,
+             "エイトロックスの `Q3` スイートスポット（1.5倍+打上げ）待機中に正面から `TRADE_Q` で突っ込むと大ダメージを受けるため、CD落ちまで待つ"),
+            (0, int(Action.EXTENDED_E), 6, "Lv6 ガレン E vs エイトロックス R(ワールドエンダー)", "相手R強化中", "相手R効果切れ", _s_aa_r_up, _s_aa_r_down,
+             "ワールドエンダー中は攻撃力+回復量が増え殴り合い負けしやすいため、効果切れまで距離を取り、`R` 終了後の窓に `E` 回転で仕掛ける"),
+            (1, int(Action.TRADE_Q), 4, "エイトロックス Q仕掛け vs ガレン Q(サイレンス)温存", "相手Q(サイレンス)可能", "相手Q CD中", _s_garen_q_up, _s_garen_q_down,
+             "ガレンが `Q` を温存している最中は `Q1→Q2` 連打をサイレンスで止められやすいため、`Q` 消費後の窓にスイートスポットを合わせる"),
+            (1, int(Action.ALL_IN_R), 6, "Lv6 エイトロックス R仕掛け vs ガレン E回転中", "相手E回転中", "相手E CD中", _s_garen_e_spin, _s_garen_e_down,
+             "ガレンの `E`（ジャッジメント）継続ダメージ中に正面で足を止めず、少し引いて `E` 終了直後から `R`＋`Q` で吸血反転する"),
+            (0, int(Action.ALL_IN_R), 6, "Lv6 ガレン R(敵HP42%) vs エイトロックス R吸血+W鎖", "相手R回復+W鎖中", "相手R/W CD中", _s_low_aa_r_up, _s_low_aa_r_down,
+             "ワールドエンダー中は通常攻撃・Qの大量回復で確殺ラインから逃げられやすいため、`R`/パッシブAAが落ちた瞬間に `R` 確定斬りを叩き込む"),
         ]
     else:
         scenarios = [

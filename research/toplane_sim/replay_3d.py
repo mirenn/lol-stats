@@ -1177,12 +1177,13 @@ function buildStylizedChampion(champKey, side) {
 
   const isGaren = champKey === "Garen";
   const isKSante = champKey === "KSante";
-  const primaryCol = isGaren ? 0x1d4ed8 : (isKSante ? 0x27272a : 0x991b1b);
-  const trimCol = isGaren ? 0xd97706 : (isKSante ? 0xf59e0b : 0xd4af37);
+  const isAatrox = champKey === "Aatrox";
+  const primaryCol = isGaren ? 0x1d4ed8 : (isKSante ? 0x27272a : (isAatrox ? 0x7f1d1d : 0x991b1b));
+  const trimCol = isGaren ? 0xd97706 : (isKSante ? 0xf59e0b : (isAatrox ? 0xdc2626 : 0xd4af37));
   const armorMat = new THREE.MeshStandardMaterial({ color: primaryCol, roughness: 0.45, metalness: 0.35 });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.6, metalness: 0.3 });
   const trimMat = new THREE.MeshStandardMaterial({ color: trimCol, roughness: 0.32, metalness: 0.75 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: isGaren ? 0xeabf9f : (isKSante ? 0x6f432c : 0x9c6b4e), roughness: 0.65 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: isGaren ? 0xeabf9f : (isKSante ? 0x6f432c : (isAatrox ? 0x991b1b : 0x9c6b4e)), roughness: 0.65 });
 
   const footRing = new THREE.Mesh(
     new THREE.RingGeometry(0.95, 1.16, 28),
@@ -1204,12 +1205,12 @@ function buildStylizedChampion(champKey, side) {
   rightLeg.position.set(0, 0.36, 0.22);
   rig.add(leftLeg, rightLeg);
 
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.88, isGaren ? 0.88 : (isKSante ? 0.94 : 0.72)), armorMat);
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.88, isGaren ? 0.88 : (isKSante ? 0.94 : (isAatrox ? 0.90 : 0.72))), armorMat);
   torso.position.y = 1.12;
   torso.castShadow = true;
   rig.add(torso);
 
-  const pauldronGeo = new THREE.SphereGeometry(isGaren ? 0.34 : (isKSante ? 0.36 : 0.28), 10, 8);
+  const pauldronGeo = new THREE.SphereGeometry(isGaren ? 0.34 : (isKSante ? 0.36 : (isAatrox ? 0.35 : 0.28)), 10, 8);
   const pL = new THREE.Mesh(pauldronGeo, trimMat);
   pL.position.set(0, 1.48, -0.52);
   pL.scale.set(1.0, 0.85, 1.0);
@@ -1217,8 +1218,8 @@ function buildStylizedChampion(champKey, side) {
   pR.position.z = 0.52;
   rig.add(pL, pR);
 
-  const cape = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 0.72), new THREE.MeshStandardMaterial({
-    color: isGaren ? 0x1e40af : (isKSante ? 0x0f766e : 0x450a0a),
+  const cape = new THREE.Mesh(new THREE.BoxGeometry(0.1, isAatrox ? 1.18 : 0.95, isAatrox ? 1.15 : 0.72), new THREE.MeshStandardMaterial({
+    color: isGaren ? 0x1e40af : (isKSante ? 0x0f766e : (isAatrox ? 0x450a0a : 0x450a0a)),
     roughness: 0.8,
   }));
   cape.position.set(-0.42, 1.02, 0);
@@ -1266,6 +1267,27 @@ function buildStylizedChampion(champKey, side) {
     };
     weaponPivot.add(makeTonfa());
     offhandPivot.add(makeTonfa());
+  } else if (isAatrox) {
+    const makeDarkinBlade = () => {
+      const g = new THREE.Group();
+      const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.50, 8), darkMat);
+      hilt.rotation.z = -Math.PI / 2;
+      hilt.position.set(0.22, 0, 0);
+      const blade = new THREE.Mesh(
+        new THREE.BoxGeometry(1.75, 0.10, 0.34),
+        new THREE.MeshStandardMaterial({ color: 0x991b1b, emissive: 0x450a0a, metalness: 0.7, roughness: 0.25 })
+      );
+      blade.position.set(1.28, 0, 0);
+      blade.castShadow = true;
+      const core = new THREE.Mesh(
+        new THREE.BoxGeometry(0.45, 0.13, 0.38),
+        new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, roughness: 0.2 })
+      );
+      core.position.set(0.62, 0, 0);
+      g.add(hilt, core, blade);
+      return g;
+    };
+    weaponPivot.add(makeDarkinBlade());
   } else {
     const makeBlade = () => {
       const g = new THREE.Group();
@@ -1289,7 +1311,7 @@ function buildStylizedChampion(champKey, side) {
   const shieldMesh = new THREE.Mesh(
     new THREE.SphereGeometry(1.48, 18, 14),
     new THREE.MeshBasicMaterial({
-      color: isGaren ? 0xfacc15 : (isKSante ? 0x2dd4bf : 0xef4444),
+      color: isGaren ? 0xfacc15 : (isKSante ? 0x2dd4bf : (isAatrox ? 0xf87171 : 0xef4444)),
       transparent: true,
       opacity: 0.26,
       wireframe: true,

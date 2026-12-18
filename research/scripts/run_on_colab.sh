@@ -10,6 +10,8 @@ PRESET="colab_pro"
 N_ENVS="8"
 OUT_DIR="$REPO_ROOT/research/outputs/colab_cli"
 MOUNT_DRIVE="0"
+RESUME_BLUE_MODEL=""
+RESUME_RED_DIR=""
 EXTRA_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -28,6 +30,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --out-dir)
       OUT_DIR="$2"
+      shift 2
+      ;;
+    --resume-blue-model)
+      RESUME_BLUE_MODEL="$2"
+      shift 2
+      ;;
+    --resume-red-dir)
+      RESUME_RED_DIR="$2"
       shift 2
       ;;
     --mount-drive)
@@ -85,6 +95,8 @@ fi
 
 SESSION="lol_rl_$(date +%Y%m%d_%H%M%S)"
 TAR_PATH="/tmp/${SESSION}_src.tar.gz"
+CKPT_STAGE="/tmp/${SESSION}_ckpts"
+CKPT_TAR="/tmp/${SESSION}_ckpts.tar.gz"
 SESSION_CREATED="0"
 
 cleanup() {
@@ -93,7 +105,7 @@ cleanup() {
     echo "[cleanup] Stopping Colab session $SESSION..."
     "$COLAB_BIN" stop -s "$SESSION" >/dev/null 2>&1 || true
   fi
-  rm -f "$TAR_PATH"
+  rm -rf "$TAR_PATH" "$CKPT_STAGE" "$CKPT_TAR"
   exit "$rc"
 }
 trap cleanup EXIT INT TERM
@@ -129,6 +141,36 @@ retry_cmd 3 180 "$COLAB_BIN" install -s "$SESSION" gymnasium stable-baselines3 s
 
 echo "[5/7] Uploading source tarball to /content/lol_stats_src.tar.gz..."
 retry_cmd 3 120 "$COLAB_BIN" upload -s "$SESSION" "$TAR_PATH" /content/lol_stats_src.tar.gz
+
+if [[ -n "$RESUME_BLUE_MODEL" || -n "$RESUME_RED_DIR" ]]; then
+  echo "[5b/7] Packaging & uploading resume checkpoints..."
+  rm -rf "$CKPT_STAGE"
+  mkdir -p "$CKPT_STAGE"
+  if [[ -n "$RESUME_BLUE_MODEL" ]]; then
+    if [[ ! -f "$RESUME_BLUE_MODEL" ]]; then
+      echo "Error: --resume-blue-model not found: $RESUME_BLUE_MODEL" >&2
+      exit 1
+    fi
+    cp "$RESUME_BLUE_MODEL" "$CKPT_STAGE/blue_model.zip"
+    EXTRA_ARGS+=("--resume-blue-model" "/content/resume_ckpts/blue_model.zip")
+  fi
+  if [[ -n "$RESUME_RED_DIR" ]]; then
+    if [[ ! -d "$RESUME_RED_DIR" ]]; then
+      echo "Error: --resume-red-dir not found: $RESUME_RED_DIR" >&2
+      exit 1
+    fi
+    mkdir -p "$CKPT_STAGE/red"
+    shopt -s nullglob
+    red_zips=("$RESUME_RED_DIR"/*_model.zip)
+    shopt -u nullglob
+    if (( ${#red_zips[@]} > 0 )); then
+      cp "${red_zips[@]}" "$CKPT_STAGE/red/"
+    fi
+    EXTRA_ARGS+=("--resume-red-dir" "/content/resume_ckpts/red")
+  fi
+  tar -C "$CKPT_STAGE" -czf "$CKPT_TAR" .
+  retry_cmd 3 180 "$COLAB_BIN" upload -s "$SESSION" "$CKPT_TAR" /content/resume_ckpts.tar.gz
+fi
 
 echo "[6/7] Launching detached remote training (preset=$PRESET, n_envs=$N_ENVS)..."
 CFG_B64="$(python3 -c 'import base64, json, sys; print(base64.b64encode(json.dumps({"preset": sys.argv[1], "n_envs": sys.argv[2], "mount_drive": sys.argv[3], "extra_args": sys.argv[4:]}).encode("utf-8")).decode("ascii"))' "$PRESET" "$N_ENVS" "$MOUNT_DRIVE" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})"
@@ -171,6 +213,18 @@ try:
             tf.extractall(root, filter="data")
         else:
             tf.extractall(root)
+
+    ckpt_tar = pathlib.Path("/content/resume_ckpts.tar.gz")
+    ckpt_dir = pathlib.Path("/content/resume_ckpts")
+    if ckpt_tar.is_file():
+        if ckpt_dir.exists():
+            shutil.rmtree(ckpt_dir)
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(ckpt_tar, "r:gz") as tf:
+            if "filter" in inspect.signature(tf.extractall).parameters:
+                tf.extractall(ckpt_dir, filter="data")
+            else:
+                tf.extractall(ckpt_dir)
 
     cmd = [
         sys.executable,
@@ -351,6 +405,28 @@ done < "$OUT_DIR/manifest.txt"
 if retry_cmd 2 60 "$COLAB_BIN" download -s "$SESSION" /content/rl_out/train.log "$OUT_DIR/train.log" >/dev/null 2>&1; then
   echo "  downloaded train.log"
 fi
+
+python3 - "$OUT_DIR" <<'PYUNWRAP'
+import json
+import pathlib
+import sys
+
+out_dir = pathlib.Path(sys.argv[1])
+for md_path in out_dir.glob("*.md"):
+    raw = md_path.read_text(encoding="utf-8", errors="replace").lstrip()
+    if raw.startswith("{"):
+        try:
+            doc = json.loads(raw)
+            if isinstance(doc, dict) and "cells" in doc and doc["cells"]:
+                src = doc["cells"][0].get("source", "")
+                if isinstance(src, list):
+                    src = "".join(src)
+                if src:
+                    md_path.write_text(src, encoding="utf-8")
+                    print(f"  unwrapped Jupyter JSON -> {md_path.name}")
+        except Exception:
+            pass
+PYUNWRAP
 
 echo "[usage] Current Colab quota summary:"
 "$COLAB_BIN" usage || true

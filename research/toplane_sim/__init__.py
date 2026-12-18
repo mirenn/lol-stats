@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 from .champions import (
+    AATROX_BUILD_PATHS,
     AMBESSA_BUILD_PATHS,
     CHAMPION_BUILD_PATHS,
     CHAMPION_KITS,
+    CHAMPION_SLOT_ID,
     DEFAULT_CHAMPION_STATS,
     DEFAULT_RUNES,
     GAREN_BUILD_PATHS,
     ITEMS,
     KSANTE_BUILD_PATHS,
+    MAX_CHAMPION_SLOTS,
     RUNE_PRESETS,
     ChampionBaseStats,
     ChampionKit,
@@ -34,11 +37,13 @@ from .replay import record_episode_replay, render_replay_gif, render_replay_html
 from .replay_3d import render_replay_3d_html
 
 __all__ = [
+    "AATROX_BUILD_PATHS",
     "ACTION_NAMES",
     "AMBESSA_BUILD_PATHS",
     "Action",
     "CHAMPION_BUILD_PATHS",
     "CHAMPION_KITS",
+    "CHAMPION_SLOT_ID",
     "ChampionBaseStats",
     "ChampionKit",
     "ChampionState",
@@ -49,6 +54,7 @@ __all__ = [
     "ITEMS",
     "ItemSpec",
     "KSANTE_BUILD_PATHS",
+    "MAX_CHAMPION_SLOTS",
     "MinionEntity",
     "NUM_ACTIONS",
     "OBS_DIM",

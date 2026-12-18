@@ -3,8 +3,12 @@ param(
     [string]$Gpu = "T4",
     [ValidateSet("quick", "colab_pro", "deep", "custom")]
     [string]$Preset = "colab_pro",
-    [ValidateSet("Ambessa", "KSante")]
+    [ValidateSet("Ambessa", "KSante", "Aatrox")]
     [string]$RedChamp = "Ambessa",
+    [string]$RedChamps = "",
+    [string]$FocusChamp = "",
+    [string]$ResumeBlueModel = "",
+    [string]$ResumeRedDir = "",
     [int]$NEnvs = 8,
     [string]$OutDir = "",
     [string]$BlueRunePreset = "",
@@ -34,11 +38,28 @@ if ($OutDir) {
     $CmdArgs += @("--out-dir", $OutDirWsl)
 }
 
+if ($ResumeBlueModel) {
+    $BlueModelResolved = (Resolve-Path $ResumeBlueModel).Path
+    $BlueModelWsl = (wsl -d Ubuntu -e wslpath -a $BlueModelResolved).Trim()
+    $CmdArgs += @("--resume-blue-model", $BlueModelWsl)
+}
+
+if ($ResumeRedDir) {
+    $RedDirResolved = (Resolve-Path $ResumeRedDir).Path
+    $RedDirWsl = (wsl -d Ubuntu -e wslpath -a $RedDirResolved).Trim()
+    $CmdArgs += @("--resume-red-dir", $RedDirWsl)
+}
+
 if ($MountDrive) {
     $CmdArgs += "--mount-drive"
 }
 
-$Forwarded = @("--red-champ", $RedChamp)
+if ($RedChamps) {
+    $Forwarded = @("--red-champs", $RedChamps)
+    if ($FocusChamp) { $Forwarded += @("--focus-champ", $FocusChamp) }
+} else {
+    $Forwarded = @("--red-champ", $RedChamp)
+}
 if ($BlueRunePreset) { $Forwarded += @("--blue-rune-preset", $BlueRunePreset) }
 if ($RedRunePreset) { $Forwarded += @("--red-rune-preset", $RedRunePreset) }
 if ($BlueSpell) { $Forwarded += @("--blue-spell", $BlueSpell) }

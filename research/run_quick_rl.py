@@ -34,6 +34,8 @@ for p in (RESEARCH_DIR, COLLECTOR_SRC):
 
 from toplane_sim import (  # noqa: E402
     ACTION_NAMES,
+    DEFAULT_RUNES,
+    OBS_DIM,
     RUNE_PRESETS,
     OpponentPoolPolicy,
     ScriptedPolicy,
@@ -46,6 +48,13 @@ from toplane_sim import (  # noqa: E402
     render_replay_3d_html,
     render_replay_html,
 )
+
+VALID_RED_CHAMPS = ("Ambessa", "KSante", "Aatrox")
+DEFAULT_RED_RUNE_PRESET = {
+    "Ambessa": "ambessa_conqueror",
+    "KSante": "ksante_grasp",
+    "Aatrox": "aatrox_conqueror",
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -63,7 +72,30 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, default=RESEARCH_DIR / "outputs" / "quick_rl")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--blue-champ", default="Garen", choices=["Garen"])
-    parser.add_argument("--red-champ", default="Ambessa", choices=["Ambessa", "KSante"])
+    parser.add_argument("--red-champ", default="Ambessa", choices=list(VALID_RED_CHAMPS))
+    parser.add_argument(
+        "--red-champs",
+        default=None,
+        help="Optional comma-separated opponents for universal multi-matchup training, e.g. Ambessa,KSante,Aatrox",
+    )
+    parser.add_argument(
+        "--focus-champ",
+        default=None,
+        choices=list(VALID_RED_CHAMPS),
+        help="Optional champion in --red-champs to assign 50%% matchup sampling weight",
+    )
+    parser.add_argument(
+        "--resume-blue-model",
+        type=Path,
+        default=None,
+        help="Optional saved Blue MaskablePPO model.zip to resume training from (continual learning)",
+    )
+    parser.add_argument(
+        "--resume-red-dir",
+        type=Path,
+        default=None,
+        help="Optional directory containing <red>_model.zip checkpoints to resume Red models from",
+    )
     parser.add_argument("--blue-rune-preset", default="garen_phase_rush", choices=sorted(RUNE_PRESETS))
     parser.add_argument("--red-rune-preset", default=None, choices=sorted(RUNE_PRESETS))
     parser.add_argument("--blue-spell", default="tp", choices=["tp", "ignite"])
@@ -110,7 +142,8 @@ def warmstart_ppo_from_scripted(
     engine_factory,
     agent_side: int,
     champ_key: str,
-    opp_key: str,
+    opp_key: str | None = None,
+    opp_keys: list[str] | tuple[str, ...] | None = None,
     n_episodes: int = 12,
     epochs: int = 12,
     batch_size: int = 256,
@@ -120,13 +153,15 @@ def warmstart_ppo_from_scripted(
     obs_rows: list[list[float]] = []
     mask_rows: list[list[bool]] = []
     act_rows: list[int] = []
+    resolved_opps = list(opp_keys) if opp_keys else ([opp_key] if opp_key else ["Ambessa"])
 
     for ep in range(n_episodes):
-        eng = engine_factory(base_seed + ep)
+        ep_opp = resolved_opps[ep % len(resolved_opps)]
+        eng = engine_factory(ep_opp, base_seed + ep) if opp_keys is not None else engine_factory(base_seed + ep)
         prof_self = "standard" if ep % 2 == 0 else "aggressive"
         prof_opp = "standard" if (ep // 2) % 2 == 0 else "aggressive"
         self_pol = ScriptedPolicy(champ_key, profile=prof_self, seed=base_seed + ep * 3 + 1)
-        opp_pol = ScriptedPolicy(opp_key, profile=prof_opp, seed=base_seed + ep * 3 + 2)
+        opp_pol = ScriptedPolicy(ep_opp, profile=prof_opp, seed=base_seed + ep * 3 + 2)
         done = False
         while not done:
             ob_b, mb_b = eng.get_observation(0), eng.get_action_mask(0)
@@ -258,25 +293,54 @@ def main() -> int:
     )
 
     blue_champ = args.blue_champ
-    red_champ = args.red_champ
-    red_lower = red_champ.lower()
-    default_red_preset = "ksante_grasp" if red_champ == "KSante" else "ambessa_conqueror"
-    red_rune_preset = args.red_rune_preset or default_red_preset
+    if args.red_champs:
+        raw_reds = [x.strip() for x in args.red_champs.split(",") if x.strip()]
+        red_champs: list[str] = []
+        for x in raw_reds:
+            if x not in VALID_RED_CHAMPS:
+                raise ValueError(f"Unsupported red champ {x!r}; expected one of {VALID_RED_CHAMPS}")
+            if x not in red_champs:
+                red_champs.append(x)
+        if not red_champs:
+            raise ValueError("--red-champs must contain at least one champion.")
+    else:
+        red_champs = [args.red_champ]
 
-    blue_stats = fetch_ddragon_champion_stats(blue_champ)
-    red_stats = fetch_ddragon_champion_stats(red_champ)
-    stats_override = {blue_champ: blue_stats, red_champ: red_stats}
+    is_universal = len(red_champs) > 1
+    if args.focus_champ and is_universal:
+        if args.focus_champ not in red_champs:
+            raise ValueError(f"--focus-champ {args.focus_champ!r} must be in {red_champs}")
+        other_w = 0.5 / (len(red_champs) - 1)
+        champ_weights = [0.5 if rc == args.focus_champ else other_w for rc in red_champs]
+        primary_red = args.focus_champ
+    else:
+        champ_weights = [1.0 / len(red_champs)] * len(red_champs)
+        primary_red = args.focus_champ if (args.focus_champ in red_champs) else red_champs[0]
+
+    red_rune_presets_map: dict[str, str] = {}
+    red_runes_by_champ: dict[str, Any] = {}
+    stats_override = {blue_champ: fetch_ddragon_champion_stats(blue_champ)}
+    for rc in red_champs:
+        r_preset = args.red_rune_preset if (not is_universal and args.red_rune_preset) else DEFAULT_RED_RUNE_PRESET[rc]
+        red_rune_presets_map[rc] = r_preset
+        red_runes_by_champ[rc] = RUNE_PRESETS[r_preset]
+        stats_override[rc] = fetch_ddragon_champion_stats(rc)
+
     blue_runes = RUNE_PRESETS[args.blue_rune_preset]
-    red_runes = RUNE_PRESETS[red_rune_preset]
-    print(f"{blue_champ} AD/lvl={blue_stats.ad_per_level} | {red_champ} AD/lvl={red_stats.ad_per_level}")
-    print(f"Blue ({blue_champ}): {args.blue_spell.upper()} | {blue_runes.summary()} || Red ({red_champ}): {args.red_spell.upper()} | {red_runes.summary()}")
+    print(f"OBS_DIM={OBS_DIM} | Blue={blue_champ} ({args.blue_spell.upper()}, {blue_runes.summary()})")
+    for rc, w in zip(red_champs, champ_weights):
+        st = stats_override[rc]
+        print(
+            f"  Red={rc} (w={w:.2f}, AD/lvl={st.ad_per_level}): "
+            f"{args.red_spell.upper()} | {red_runes_by_champ[rc].summary()}"
+        )
 
-    def make_engine(s: int) -> TopLaneSimEngine:
+    def make_engine_for(rc: str, s: int) -> TopLaneSimEngine:
         return TopLaneMatchupEnv(
             blue_champ=blue_champ,
-            red_champ=red_champ,
+            red_champ=rc,
             blue_runes=blue_runes,
-            red_runes=red_runes,
+            red_runes=red_runes_by_champ[rc],
             blue_spell=args.blue_spell,
             red_spell=args.red_spell,
             champion_stats_override=stats_override,
@@ -284,10 +348,10 @@ def main() -> int:
             seed=s,
         ).engine
 
-    # 1. Diagnostic 14m rollout trace (Scripted vs Scripted)
-    diag_eng = make_engine(args.seed)
+    # 1. Diagnostic 14m rollout trace (Scripted vs Scripted for primary_red)
+    diag_eng = make_engine_for(primary_red, args.seed)
     pb = ScriptedPolicy(blue_champ, profile="standard", seed=1)
-    pr = ScriptedPolicy(red_champ, profile="standard", seed=2)
+    pr = ScriptedPolicy(primary_red, profile="standard", seed=2)
     trace = []
     done = False
     while not done:
@@ -311,14 +375,14 @@ def main() -> int:
     df_tr = pd.DataFrame(trace)
     fig, axes = plt.subplots(3, 1, figsize=(12, 8.5), sharex=True)
     axes[0].plot(df_tr["t"], df_tr["b_pos"], label=f"{blue_champ} Pos (s)", color="#2563eb")
-    axes[0].plot(df_tr["t"], df_tr["r_pos"], label=f"{red_champ} Pos (s)", color="#dc2626")
+    axes[0].plot(df_tr["t"], df_tr["r_pos"], label=f"{primary_red} Pos (s)", color="#dc2626")
     axes[0].axhline(0.28, color="navy", linestyle=":")
     axes[0].axhline(0.72, color="maroon", linestyle=":")
     axes[0].set_ylabel("Lane Pos")
     axes[0].legend(loc="upper right")
 
     axes[1].plot(df_tr["t"], df_tr["b_hp"], label=f"{blue_champ} HP%", color="#2563eb")
-    axes[1].plot(df_tr["t"], df_tr["r_hp"], label=f"{red_champ} HP%", color="#dc2626")
+    axes[1].plot(df_tr["t"], df_tr["r_hp"], label=f"{primary_red} HP%", color="#dc2626")
     axes[1].set_ylabel("HP Frac")
     axes[1].legend(loc="upper right")
 
@@ -329,31 +393,41 @@ def main() -> int:
     axes[2].set_xlabel("Match Time (sec)")
     axes[2].legend(loc="upper left")
 
-    plt.suptitle(f"Diagnostic 14m Trace: Scripted {blue_champ} vs Scripted {red_champ}", fontweight="bold")
+    plt.suptitle(f"Diagnostic 14m Trace: Scripted {blue_champ} vs Scripted {primary_red}", fontweight="bold")
     plt.tight_layout()
     diag_path = out_dir / "01_diagnostic_trace.png"
     plt.savefig(diag_path, dpi=150)
     plt.close(fig)
 
-    # 2. Stage 1-3 Curriculum Training with MaskablePPO
+    # 2. Helpers for Multi-Matchup VecEnv, Checkpoint Resume, and PPO Policies
     def build_vec_env(
-        opponent_profile: str,
+        opponent_profile: str = "standard",
+        *,
         agent_side: int = 0,
+        active_reds: list[str] | None = None,
+        active_weights: list[float] | None = None,
         opponent_policy=None,
+        opponent_policy_by_champ: dict[str, Any] | None = None,
         use_subproc: bool = False,
     ) -> DummyVecEnv | SubprocVecEnv:
+        env_reds = active_reds or red_champs
+        env_weights = active_weights or ([1.0 / len(env_reds)] * len(env_reds) if len(env_reds) != len(red_champs) else champ_weights)
+
         def _make(idx: int):
             def _init():
                 env = TopLaneMatchupEnv(
                     agent_side=agent_side,
                     blue_champ=blue_champ,
-                    red_champ=red_champ,
+                    red_champ=env_reds[0],
+                    red_champs=env_reds,
+                    red_champ_weights=env_weights,
                     blue_runes=blue_runes,
-                    red_runes=red_runes,
+                    red_runes_by_champ=red_runes_by_champ,
                     blue_spell=args.blue_spell,
                     red_spell=args.red_spell,
                     opponent_profile=opponent_profile,
                     opponent_policy=opponent_policy,
+                    opponent_policy_by_champ=opponent_policy_by_champ,
                     champion_stats_override=stats_override,
                     calibration_weights=calibration_data,
                     seed=args.seed + idx,
@@ -367,77 +441,98 @@ def main() -> int:
             return SubprocVecEnv(fns)
         return DummyVecEnv(fns)
 
+    def _load_and_validate_ppo(ckpt_path: Path, env, role_label: str) -> MaskablePPO:
+        if not ckpt_path.is_file():
+            raise FileNotFoundError(f"{role_label} checkpoint not found: {ckpt_path}")
+        loaded = MaskablePPO.load(str(ckpt_path), env=env)
+        obs_shape = tuple(getattr(loaded.observation_space, "shape", ()))
+        if obs_shape != (OBS_DIM,):
+            raise ValueError(
+                f"{role_label} checkpoint {ckpt_path} has observation_space={obs_shape}, "
+                f"expected ({OBS_DIM},). Train a fresh universal base model for OBS_DIM={OBS_DIM}."
+            )
+        return loaded
+
+    def _make_policy_fn(ppo_obj: MaskablePPO):
+        def _policy(obs, mask, engine, side):
+            del engine, side
+            act, _ = ppo_obj.predict(
+                np.asarray(obs, dtype=np.float32),
+                action_masks=np.asarray(mask, dtype=bool),
+                deterministic=True,
+            )
+            return int(act)
+
+        return _policy
+
+    def _make_blue_pool_by_champ(profiles_and_weights: list[tuple[str, float]], seed_base: int) -> dict[str, OpponentPoolPolicy]:
+        pools: dict[str, OpponentPoolPolicy] = {}
+        for rc_idx, rc in enumerate(red_champs):
+            pols = [
+                ScriptedPolicy(rc, profile=prof, seed=seed_base + rc_idx * 10 + p_idx)
+                for p_idx, (prof, _) in enumerate(profiles_and_weights)
+            ]
+            wts = [w for _, w in profiles_and_weights]
+            pools[rc] = OpponentPoolPolicy(pols, weights=wts, seed=seed_base + rc_idx * 10 + 9)
+        return pools
+
     garen_stages = [
-        (
-            "passive_farmer+rookie",
-            0.030,
-            OpponentPoolPolicy(
-                [
-                    ScriptedPolicy(red_champ, profile="passive_farmer", seed=args.seed + 1),
-                    ScriptedPolicy(red_champ, profile="rookie", seed=args.seed + 2),
-                ],
-                weights=[0.35, 0.65],
-                seed=args.seed + 3,
-            ),
-        ),
-        (
-            "rookie+standard",
-            0.025,
-            OpponentPoolPolicy(
-                [
-                    ScriptedPolicy(red_champ, profile="rookie", seed=args.seed + 4),
-                    ScriptedPolicy(red_champ, profile="standard", seed=args.seed + 5),
-                ],
-                weights=[0.35, 0.65],
-                seed=args.seed + 6,
-            ),
-        ),
-        (
-            "standard+aggressive",
-            0.015,
-            OpponentPoolPolicy(
-                [
-                    ScriptedPolicy(red_champ, profile="standard", seed=args.seed + 7),
-                    ScriptedPolicy(red_champ, profile="aggressive", seed=args.seed + 8),
-                ],
-                weights=[0.50, 0.50],
-                seed=args.seed + 9,
-            ),
-        ),
+        ("passive_farmer+rookie", 0.030, [("passive_farmer", 0.35), ("rookie", 0.65)]),
+        ("rookie+standard", 0.025, [("rookie", 0.35), ("standard", 0.65)]),
+        ("standard+aggressive", 0.015, [("standard", 0.50), ("aggressive", 0.50)]),
     ]
 
+    resumed_blue = args.resume_blue_model is not None
     model: MaskablePPO | None = None
-    for stage_idx, (stage_label, stage_ent, stage_opp) in enumerate(garen_stages, start=1):
+    active_stages = list(enumerate(garen_stages, start=1))
+    if resumed_blue:
+        # Continual learning: skip warm-start and Stage 1 rookie farmers; fine-tune Stage 2-3 directly.
+        active_stages = active_stages[1:]
+
+    for stage_idx, (stage_label, stage_ent, prof_wts) in active_stages:
         garen_stage_steps = stage_steps[stage_idx - 1]
-        vec_env = build_vec_env("standard", agent_side=0, opponent_policy=stage_opp, use_subproc=True)
+        stage_opp_map = _make_blue_pool_by_champ(prof_wts, seed_base=args.seed + stage_idx * 20)
+        vec_env = build_vec_env(
+            agent_side=0,
+            opponent_policy_by_champ=stage_opp_map,
+            use_subproc=True,
+        )
         if model is None:
-            model = MaskablePPO(
-                "MlpPolicy",
-                vec_env,
-                learning_rate=1.5e-4,
-                n_steps=ppo_n_steps,
-                batch_size=ppo_batch_size,
-                n_epochs=ppo_n_epochs,
-                gamma=0.995,
-                gae_lambda=0.95,
-                clip_range=0.15,
-                ent_coef=0.012,
-                policy_kwargs={"net_arch": net_arch},
-                verbose=0,
-                seed=args.seed,
-            )
-            warmstart_ppo_from_scripted(
-                model,
-                engine_factory=make_engine,
-                agent_side=0,
-                champ_key=blue_champ,
-                opp_key=red_champ,
-                base_seed=args.seed + 900,
-            )
+            if resumed_blue:
+                assert args.resume_blue_model is not None
+                model = _load_and_validate_ppo(args.resume_blue_model, vec_env, "Blue")
+                model.lr_schedule = lambda _: 1.0e-4
+                model.ent_coef = min(0.015, stage_ent)
+                print(f"[Resume Blue] Loaded checkpoint -> {args.resume_blue_model}")
+            else:
+                model = MaskablePPO(
+                    "MlpPolicy",
+                    vec_env,
+                    learning_rate=1.5e-4,
+                    n_steps=ppo_n_steps,
+                    batch_size=ppo_batch_size,
+                    n_epochs=ppo_n_epochs,
+                    gamma=0.995,
+                    gae_lambda=0.95,
+                    clip_range=0.15,
+                    ent_coef=0.012,
+                    policy_kwargs={"net_arch": net_arch},
+                    verbose=0,
+                    seed=args.seed,
+                )
+                warmstart_ppo_from_scripted(
+                    model,
+                    engine_factory=make_engine_for,
+                    agent_side=0,
+                    champ_key=blue_champ,
+                    opp_keys=red_champs,
+                    n_episodes=max(12, 6 * len(red_champs)),
+                    base_seed=args.seed + 900,
+                )
         else:
             model.ent_coef = min(0.015, stage_ent)
             model.set_env(vec_env)
-        print(f"[Stage {stage_idx}] Training {blue_champ} vs {stage_label} ({garen_stage_steps:,} steps)...")
+        print(f"[Stage {stage_idx}] Training Universal {blue_champ} vs {red_champs} ({stage_label}, {garen_stage_steps:,} steps)...")
         model.learn(
             total_timesteps=garen_stage_steps,
             reset_num_timesteps=False,
@@ -446,31 +541,41 @@ def main() -> int:
         vec_env.close()
 
     assert model is not None
-    amb_model: MaskablePPO | None = None
+    red_models: dict[str, MaskablePPO] = {}
+    red_policies: dict[str, Any] = {}
+    resumed_red: list[str] = []
 
     if self_play_steps > 0:
-        def _frozen_garen(obs, mask, engine, side):
-            del engine, side
-            act, _ = model.predict(
-                np.asarray(obs, dtype=np.float32),
-                action_masks=np.asarray(mask, dtype=bool),
-                deterministic=True,
-            )
-            return int(act)
-
+        _frozen_garen = _make_policy_fn(model)
         sp_n_steps = (
             ppo_n_steps
             if args.preset != "custom"
             else min(512, max(128, self_play_steps // max(1, args.n_envs)))
         )
-        amb_stages = [
+
+        if is_universal and args.preset == "colab_pro":
+            red_stage_steps = (40_000, 50_000, 50_000)
+            red_4b_steps = 40_000
+            red_resumed_4b_steps = 30_000
+            red_4c_steps = 20_000
+            blue_4b_steps = 60_000
+            blue_4d_steps = 90_000
+        else:
+            red_stage_steps = amb_stage_steps
+            red_4b_steps = self_play_steps
+            red_resumed_4b_steps = max(min(20_000, self_play_steps), self_play_steps // 2)
+            red_4c_steps = max(min(5_000, self_play_steps), self_play_steps // 2)
+            blue_4b_steps = self_play_steps
+            blue_4d_steps = self_play_steps
+
+        red_stages = [
             (
                 "passive_farmer+rookie",
                 0.030,
                 OpponentPoolPolicy(
                     [
-                        ScriptedPolicy("Garen", profile="passive_farmer", seed=args.seed + 31),
-                        ScriptedPolicy("Garen", profile="rookie", seed=args.seed + 32),
+                        ScriptedPolicy(blue_champ, profile="passive_farmer", seed=args.seed + 31),
+                        ScriptedPolicy(blue_champ, profile="rookie", seed=args.seed + 32),
                     ],
                     weights=[0.35, 0.65],
                     seed=args.seed + 33,
@@ -481,8 +586,8 @@ def main() -> int:
                 0.025,
                 OpponentPoolPolicy(
                     [
-                        ScriptedPolicy("Garen", profile="rookie", seed=args.seed + 34),
-                        ScriptedPolicy("Garen", profile="standard", seed=args.seed + 35),
+                        ScriptedPolicy(blue_champ, profile="rookie", seed=args.seed + 34),
+                        ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 35),
                     ],
                     weights=[0.35, 0.65],
                     seed=args.seed + 36,
@@ -493,225 +598,192 @@ def main() -> int:
                 0.015,
                 OpponentPoolPolicy(
                     [
-                        ScriptedPolicy("Garen", profile="standard", seed=args.seed + 37),
-                        ScriptedPolicy("Garen", profile="aggressive", seed=args.seed + 38),
+                        ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 37),
+                        ScriptedPolicy(blue_champ, profile="aggressive", seed=args.seed + 38),
                     ],
                     weights=[0.50, 0.50],
                     seed=args.seed + 39,
                 ),
             ),
         ]
-        # Stage 4a: Red mixed progressive 3-stage curriculum (BC warm-start + gentle PPO)
-        for cur_idx, (a_label, a_ent, a_opp) in enumerate(amb_stages, start=1):
-            amb_cur_steps = amb_stage_steps[cur_idx - 1]
-            amb_cur_env = build_vec_env("standard", agent_side=1, opponent_policy=a_opp)
-            if amb_model is None:
-                amb_model = MaskablePPO(
-                    "MlpPolicy",
-                    amb_cur_env,
-                    learning_rate=1.5e-4,
-                    n_steps=sp_n_steps,
-                    batch_size=ppo_batch_size,
-                    n_epochs=ppo_n_epochs,
-                    gamma=0.995,
-                    gae_lambda=0.95,
-                    clip_range=0.15,
-                    ent_coef=0.012,
-                    policy_kwargs={"net_arch": net_arch},
-                    verbose=0,
-                    seed=args.seed + 10,
+
+        # Stage 4a + 4b-Red: train fresh or resume each Red champion
+        for rc_idx, rc in enumerate(red_champs):
+            ckpt_rc = (args.resume_red_dir / f"{rc.lower()}_model.zip") if args.resume_red_dir else None
+            rc_pool_4b = OpponentPoolPolicy(
+                [
+                    ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 15 + rc_idx * 10),
+                    ScriptedPolicy(blue_champ, profile="aggressive", seed=args.seed + 17 + rc_idx * 10),
+                    _frozen_garen,
+                ],
+                weights=[0.35, 0.25, 0.40],
+                seed=args.seed + 16 + rc_idx * 10,
+            )
+            if ckpt_rc is not None and ckpt_rc.is_file():
+                red_env_4b = build_vec_env(agent_side=1, active_reds=[rc], opponent_policy=rc_pool_4b)
+                rc_model = _load_and_validate_ppo(ckpt_rc, red_env_4b, f"Red({rc})")
+                rc_model.lr_schedule = lambda _: 1.0e-4
+                rc_model.ent_coef = 0.012
+                resumed_red.append(rc)
+                print(f"[Resume Red:{rc}] Loaded checkpoint -> {ckpt_rc}; skipping Stage 4a, co-evolving ({red_resumed_4b_steps:,} steps)...")
+                rc_model.learn(
+                    total_timesteps=red_resumed_4b_steps,
+                    reset_num_timesteps=False,
+                    callback=_StepProgressCallback(f"Stage 4b-{rc}", red_resumed_4b_steps),
                 )
-                warmstart_ppo_from_scripted(
-                    amb_model,
-                    engine_factory=make_engine,
-                    agent_side=1,
-                    champ_key=red_champ,
-                    opp_key=blue_champ,
-                    base_seed=args.seed + 1100,
-                )
+                red_env_4b.close()
             else:
-                amb_model.ent_coef = min(0.015, a_ent)
-                amb_model.set_env(amb_cur_env)
-            print(f"[Stage 4a.{cur_idx}] Training {red_champ} vs {blue_champ} ({a_label}, {amb_cur_steps:,} steps)...")
-            amb_model.learn(
-                total_timesteps=amb_cur_steps,
-                reset_num_timesteps=False,
-                callback=_StepProgressCallback(f"Stage 4a.{cur_idx}", amb_cur_steps),
-            )
-            amb_cur_env.close()
+                rc_model: MaskablePPO | None = None
+                for cur_idx, (a_label, a_ent, a_opp) in enumerate(red_stages, start=1):
+                    rc_cur_steps = red_stage_steps[cur_idx - 1]
+                    rc_cur_env = build_vec_env(agent_side=1, active_reds=[rc], opponent_policy=a_opp, use_subproc=True)
+                    if rc_model is None:
+                        rc_model = MaskablePPO(
+                            "MlpPolicy",
+                            rc_cur_env,
+                            learning_rate=1.5e-4,
+                            n_steps=sp_n_steps,
+                            batch_size=ppo_batch_size,
+                            n_epochs=ppo_n_epochs,
+                            gamma=0.995,
+                            gae_lambda=0.95,
+                            clip_range=0.15,
+                            ent_coef=0.012,
+                            policy_kwargs={"net_arch": net_arch},
+                            verbose=0,
+                            seed=args.seed + 10 + rc_idx,
+                        )
+                        warmstart_ppo_from_scripted(
+                            rc_model,
+                            engine_factory=lambda s, _rc=rc: make_engine_for(_rc, s),
+                            agent_side=1,
+                            champ_key=rc,
+                            opp_key=blue_champ,
+                            base_seed=args.seed + 1100 + rc_idx * 50,
+                        )
+                    else:
+                        rc_model.ent_coef = min(0.015, a_ent)
+                        rc_model.set_env(rc_cur_env)
+                    print(f"[Stage 4a.{cur_idx}][{rc}] Training {rc} vs {blue_champ} ({a_label}, {rc_cur_steps:,} steps)...")
+                    rc_model.learn(
+                        total_timesteps=rc_cur_steps,
+                        reset_num_timesteps=False,
+                        callback=_StepProgressCallback(f"Stage 4a.{cur_idx}-{rc}", rc_cur_steps),
+                    )
+                    rc_cur_env.close()
 
-        assert amb_model is not None
+                assert rc_model is not None
+                _rc_diag_pol = _make_policy_fn(rc_model)
+                rc_diag = evaluate_policy(
+                    lambda s, _rc=rc: make_engine_for(_rc, s),
+                    _rc_diag_pol,
+                    ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 12 + rc_idx),
+                    n_episodes=4,
+                    agent_side=1,
+                    base_seed=2500 + rc_idx * 20,
+                )
+                rc_cs_avg = round(sum(r["frames"][-1]["cs"] for r in rc_diag["records"] if r.get("frames")) / max(1, len(rc_diag["records"])), 1)
+                print(
+                    f"  [Stage 4a Eval][{rc}] RedCS={rc_cs_avg:.1f} | GoldDiff@14={rc_diag['mean_gold_diff_14']:+.1f} | "
+                    f"Kills={rc_diag['mean_solo_kills_14']:.1f} | Deaths={rc_diag['mean_deaths_14']:.1f}"
+                )
 
-        def _learned_ambessa(obs, mask, engine, side):
-            del engine, side
-            act, _ = amb_model.predict(
-                np.asarray(obs, dtype=np.float32),
-                action_masks=np.asarray(mask, dtype=bool),
-                deterministic=True,
-            )
-            return int(act)
+                rc_model.lr_schedule = lambda _: 1.5e-4
+                rc_model.ent_coef = 0.015
+                red_env_4b = build_vec_env(agent_side=1, active_reds=[rc], opponent_policy=rc_pool_4b)
+                rc_model.set_env(red_env_4b)
+                print(f"[Stage 4b][{rc}] Co-evolving {rc} vs {blue_champ} Pool ({red_4b_steps:,} steps)...")
+                rc_model.learn(
+                    total_timesteps=red_4b_steps,
+                    reset_num_timesteps=False,
+                    callback=_StepProgressCallback(f"Stage 4b-{rc}", red_4b_steps),
+                )
+                red_env_4b.close()
 
-        amb_diag = evaluate_policy(
-            make_engine,
-            _learned_ambessa,
-            ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 12),
-            n_episodes=5,
-            agent_side=1,
-            base_seed=2500,
-        )
-        amb_cs_avg = round(sum(r["frames"][-1]["cs"] for r in amb_diag["records"] if r.get("frames")) / max(1, len(amb_diag["records"])), 1)
-        print(
-            f"  [Stage 4a Eval] PPO {red_champ} vs Scripted {blue_champ} -> "
-            f"RedCS={amb_cs_avg:.1f} | GoldDiff@14={amb_diag['mean_gold_diff_14']:+.1f} | CSDiff@14={amb_diag['mean_cs_diff_14']:+.1f} | "
-            f"Kills={amb_diag['mean_solo_kills_14']:.1f} | Deaths={amb_diag['mean_deaths_14']:.1f}"
-        )
+            red_models[rc] = rc_model
+            red_policies[rc] = _make_policy_fn(rc_model)
 
-        # Gentle fine-tuning in Stage 4b/4c/4d prevents mutual catastrophic forgetting
+        # Stage 4b-Gar: Universal Blue vs Multi-Matchup Red Pool (Scripted + PPO Red)
         model.lr_schedule = lambda _: 1.5e-4
-        amb_model.lr_schedule = lambda _: 1.5e-4
         model.ent_coef = 0.015
-        amb_model.ent_coef = 0.015
-
-        # Stage 4b-1: Co-evolution Red vs balanced [Scripted Blue standard, aggressive, PPO Blue]
-        amb_pool = OpponentPoolPolicy(
-            [
-                ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 15),
-                ScriptedPolicy(blue_champ, profile="aggressive", seed=args.seed + 17),
-                _frozen_garen,
-            ],
-            weights=[0.35, 0.25, 0.40],
-            seed=args.seed + 16,
-        )
-        amb_env = build_vec_env("standard", agent_side=1, opponent_policy=amb_pool)
-        amb_model.set_env(amb_env)
-        print(f"[Stage 4b] Co-evolving {red_champ} vs {blue_champ} Pool ({self_play_steps:,} steps)...")
-        amb_model.learn(
-            total_timesteps=self_play_steps,
-            reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4b-Red", self_play_steps),
-        )
-        amb_env.close()
-
-        # Stage 4b-2: Blue League Self-Play vs balanced Red pool
-        garen_sp_pool = OpponentPoolPolicy(
-            [
-                ScriptedPolicy(red_champ, profile="standard", seed=args.seed + 20),
-                ScriptedPolicy(red_champ, profile="aggressive", seed=args.seed + 21),
-                _learned_ambessa,
-            ],
-            weights=[0.25, 0.25, 0.50],
-            seed=args.seed + 22,
-        )
-        garen_sp_env = build_vec_env("standard", agent_side=0, opponent_policy=garen_sp_pool)
+        blue_sp_pools = {
+            rc: OpponentPoolPolicy(
+                [
+                    ScriptedPolicy(rc, profile="standard", seed=args.seed + 20 + rc_idx * 5),
+                    ScriptedPolicy(rc, profile="aggressive", seed=args.seed + 21 + rc_idx * 5),
+                    red_policies[rc],
+                ],
+                weights=[0.25, 0.25, 0.50],
+                seed=args.seed + 22 + rc_idx * 5,
+            )
+            for rc_idx, rc in enumerate(red_champs)
+        }
+        garen_sp_env = build_vec_env(agent_side=0, opponent_policy_by_champ=blue_sp_pools)
         model.set_env(garen_sp_env)
-        print(f"[Stage 4b] League Self-Play {blue_champ} vs {red_champ} Pool ({self_play_steps:,} steps)...")
+        print(f"[Stage 4b] Universal League Self-Play {blue_champ} vs {red_champs} ({blue_4b_steps:,} steps)...")
         model.learn(
-            total_timesteps=self_play_steps,
+            total_timesteps=blue_4b_steps,
             reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4b-Gar", self_play_steps),
+            callback=_StepProgressCallback("Stage 4b-Gar", blue_4b_steps),
         )
         garen_sp_env.close()
 
-        # Stage 4c: Final Red counter-tune vs Blue pool so both sides remain sharp
-        final_amb_steps = max(5000, self_play_steps // 2)
-        amb_final_pool = OpponentPoolPolicy(
-            [
-                ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 25),
-                ScriptedPolicy(blue_champ, profile="aggressive", seed=args.seed + 27),
-                _frozen_garen,
-            ],
-            weights=[0.30, 0.20, 0.50],
-            seed=args.seed + 26,
-        )
-        amb_final_env = build_vec_env("standard", agent_side=1, opponent_policy=amb_final_pool)
-        amb_model.set_env(amb_final_env)
-        print(f"[Stage 4c] Final counter-tuning {red_champ} vs {blue_champ} Pool ({final_amb_steps:,} steps)...")
-        amb_model.learn(
-            total_timesteps=final_amb_steps,
-            reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4c-Red", final_amb_steps),
-        )
-        amb_final_env.close()
+        # Stage 4c: Final per-opponent Red counter-tune vs updated Universal Blue
+        _frozen_garen_4c = _make_policy_fn(model)
+        for rc_idx, rc in enumerate(red_champs):
+            rc_model = red_models[rc]
+            rc_model.lr_schedule = lambda _: 1.0e-4
+            rc_model.ent_coef = 0.012
+            rc_final_pool = OpponentPoolPolicy(
+                [
+                    ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 25 + rc_idx * 5),
+                    ScriptedPolicy(blue_champ, profile="aggressive", seed=args.seed + 27 + rc_idx * 5),
+                    _frozen_garen_4c,
+                ],
+                weights=[0.30, 0.20, 0.50],
+                seed=args.seed + 26 + rc_idx * 5,
+            )
+            rc_final_env = build_vec_env(agent_side=1, active_reds=[rc], opponent_policy=rc_final_pool)
+            rc_model.set_env(rc_final_env)
+            print(f"[Stage 4c][{rc}] Final counter-tuning {rc} vs {blue_champ} Pool ({red_4c_steps:,} steps)...")
+            rc_model.learn(
+                total_timesteps=red_4c_steps,
+                reset_num_timesteps=False,
+                callback=_StepProgressCallback(f"Stage 4c-{rc}", red_4c_steps),
+            )
+            rc_final_env.close()
+            red_policies[rc] = _make_policy_fn(rc_model)
 
-        # Stage 4d: Symmetric final Blue counter-tune vs updated Red pool
+        # Stage 4d: Symmetric final Universal Blue counter-tune vs updated Red pools
         model.lr_schedule = lambda _: 1.0e-4
-        blue_final_pool = OpponentPoolPolicy(
-            [
-                ScriptedPolicy(red_champ, profile="standard", seed=args.seed + 30),
-                ScriptedPolicy(red_champ, profile="aggressive", seed=args.seed + 31),
-                _learned_ambessa,
-            ],
-            weights=[0.25, 0.25, 0.50],
-            seed=args.seed + 32,
-        )
-        garen_final_env = build_vec_env("standard", agent_side=0, opponent_policy=blue_final_pool)
+        blue_final_pools = {
+            rc: OpponentPoolPolicy(
+                [
+                    ScriptedPolicy(rc, profile="standard", seed=args.seed + 30 + rc_idx * 5),
+                    ScriptedPolicy(rc, profile="aggressive", seed=args.seed + 31 + rc_idx * 5),
+                    red_policies[rc],
+                ],
+                weights=[0.25, 0.25, 0.50],
+                seed=args.seed + 32 + rc_idx * 5,
+            )
+            for rc_idx, rc in enumerate(red_champs)
+        }
+        garen_final_env = build_vec_env(agent_side=0, opponent_policy_by_champ=blue_final_pools)
         model.set_env(garen_final_env)
-        print(f"[Stage 4d] Final symmetric counter-tuning {blue_champ} vs {red_champ} Pool ({self_play_steps:,} steps)...")
+        print(f"[Stage 4d] Final symmetric counter-tuning Universal {blue_champ} vs {red_champs} ({blue_4d_steps:,} steps)...")
         model.learn(
-            total_timesteps=self_play_steps,
+            total_timesteps=blue_4d_steps,
             reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4d-Gar", self_play_steps),
+            callback=_StepProgressCallback("Stage 4d-Gar", blue_4d_steps),
         )
         garen_final_env.close()
 
-    def ppo_garen_policy(obs, mask, engine, side):
-        del engine, side
-        act, _ = model.predict(
-            np.asarray(obs, dtype=np.float32),
-            action_masks=np.asarray(mask, dtype=bool),
-            deterministic=True,
-        )
-        return int(act)
+    ppo_garen_policy = _make_policy_fn(model)
 
-    ppo_ambessa_policy = None
-    if amb_model is not None:
-        def ppo_ambessa_policy(obs, mask, engine, side):  # type: ignore[misc]
-            del engine, side
-            act, _ = amb_model.predict(
-                np.asarray(obs, dtype=np.float32),
-                action_masks=np.asarray(mask, dtype=bool),
-                deterministic=True,
-            )
-            return int(act)
-
-    # 3. Benchmark comparison
-    opp_eval = ScriptedPolicy(red_champ, profile="standard", seed=123)
-    res_scripted = evaluate_policy(
-        make_engine,
-        ScriptedPolicy(blue_champ, profile="standard", seed=456),
-        opp_eval,
-        n_episodes=eval_episodes,
-        agent_side=0,
-        base_seed=2000,
-    )
-    res_ppo = evaluate_policy(
-        make_engine,
-        ppo_garen_policy,
-        opp_eval,
-        n_episodes=eval_episodes,
-        agent_side=0,
-        base_seed=2000,
-    )
-
-    bench_rows = [
-        {"Agent": f"Scripted {blue_champ} (vs Scripted)", **{k: v for k, v in res_scripted.items() if k != "records"}},
-        {"Agent": f"MaskablePPO {blue_champ} (vs Scripted)", **{k: v for k, v in res_ppo.items() if k != "records"}},
-    ]
-    if ppo_ambessa_policy is not None:
-        res_ppo_vs_ppo = evaluate_policy(
-            make_engine,
-            ppo_garen_policy,
-            ppo_ambessa_policy,
-            n_episodes=eval_episodes,
-            agent_side=0,
-            base_seed=2000,
-        )
-        bench_rows.append(
-            {"Agent": f"MaskablePPO {blue_champ} vs PPO {red_champ}", **{k: v for k, v in res_ppo_vs_ppo.items() if k != "records"}}
-        )
-    bench_df = pd.DataFrame(bench_rows)
-    print("\n=== Benchmark Comparison ===")
-    print(bench_df.to_string(index=False))
+    # 3. Benchmark comparison across every opponent champion
+    bench_rows: list[dict[str, Any]] = []
+    per_matchup: dict[str, Any] = {}
+    align_rows: list[dict[str, Any]] = []
 
     def _alignment_row(label: str, recs: list[dict]) -> dict:
         blue_cs = [r["frames"][-1]["cs"] for r in recs if r.get("frames")]
@@ -728,9 +800,53 @@ def main() -> int:
             "GoldDiff@14": round(float(np.mean(g_diffs)), 1) if g_diffs else 0.0,
         }
 
-    align_rows = [_alignment_row("Scripted vs Scripted", res_scripted.get("records", []))]
-    if ppo_ambessa_policy is not None:
-        align_rows.append(_alignment_row(f"PPO {blue_champ} vs PPO {red_champ}", res_ppo_vs_ppo.get("records", [])))
+    for rc_idx, rc in enumerate(red_champs):
+        opp_eval = ScriptedPolicy(rc, profile="standard", seed=123 + rc_idx)
+        eng_fn = lambda s, _rc=rc: make_engine_for(_rc, s)
+        res_scr = evaluate_policy(
+            eng_fn,
+            ScriptedPolicy(blue_champ, profile="standard", seed=456 + rc_idx),
+            opp_eval,
+            n_episodes=eval_episodes,
+            agent_side=0,
+            base_seed=2000,
+        )
+        res_ppo_scr = evaluate_policy(
+            eng_fn,
+            ppo_garen_policy,
+            opp_eval,
+            n_episodes=eval_episodes,
+            agent_side=0,
+            base_seed=2000,
+        )
+        r_scr_row = {"Agent": f"Scripted {blue_champ} vs {rc}", **{k: v for k, v in res_scr.items() if k != "records"}}
+        r_ppo_scr_row = {"Agent": f"PPO {blue_champ} vs Scripted {rc}", **{k: v for k, v in res_ppo_scr.items() if k != "records"}}
+        bench_rows.extend([r_scr_row, r_ppo_scr_row])
+        m_entry: dict[str, Any] = {
+            "scripted_vs_scripted": r_scr_row,
+            "ppo_vs_scripted": r_ppo_scr_row,
+        }
+        if rc == primary_red:
+            align_rows.append(_alignment_row(f"Scripted vs {rc}", res_scr.get("records", [])))
+        if rc in red_policies:
+            res_ppo_ppo = evaluate_policy(
+                eng_fn,
+                ppo_garen_policy,
+                red_policies[rc],
+                n_episodes=eval_episodes,
+                agent_side=0,
+                base_seed=2000,
+            )
+            r_ppo_ppo_row = {"Agent": f"PPO {blue_champ} vs PPO {rc}", **{k: v for k, v in res_ppo_ppo.items() if k != "records"}}
+            bench_rows.append(r_ppo_ppo_row)
+            m_entry["ppo_vs_ppo"] = r_ppo_ppo_row
+            align_rows.append(_alignment_row(f"PPO {blue_champ} vs PPO {rc}", res_ppo_ppo.get("records", [])))
+        per_matchup[rc] = m_entry
+
+    bench_df = pd.DataFrame(bench_rows)
+    print("\n=== Benchmark Comparison ===")
+    print(bench_df.to_string(index=False))
+
     align_rows.append(
         {
             "Matchup": "Real-LoL 1v1 Reference",
@@ -744,28 +860,31 @@ def main() -> int:
     print("\n=== Real-LoL Alignment Check (14m) ===")
     print(pd.DataFrame(align_rows).to_string(index=False))
 
-    fig, axes = plt.subplots(1, 3, figsize=(13, 4))
+    fig, axes = plt.subplots(1, 3, figsize=(max(13, 3.6 * len(red_champs) + 5), 4.4))
+    bar_palette = ["#64748b", "#2563eb", "#7c3aed"]
+    bar_cols = [bar_palette[i % len(bar_palette)] for i in range(len(bench_df))]
     for ax, col, label in [
         (axes[0], "mean_gold_diff_14", "Mean Gold Diff @ 14m"),
         (axes[1], "mean_cs_diff_14", "Mean CS Diff @ 14m"),
         (axes[2], "mean_xp_diff_14", "Mean XP Diff @ 14m"),
     ]:
-        bar_cols = ["#64748b", "#2563eb", "#7c3aed"][: len(bench_df)]
         ax.bar(bench_df["Agent"], bench_df[col], color=bar_cols)
         ax.axhline(0, color="gray", linestyle="--", linewidth=1)
         ax.set_title(label, fontweight="bold")
-        ax.tick_params(axis="x", labelsize=8)
+        ax.tick_params(axis="x", labelsize=7.5, rotation=22)
     plt.tight_layout()
     bench_path = out_dir / "02_benchmark.png"
     plt.savefig(bench_path, dpi=150)
     plt.close(fig)
 
-    # 4. Action distribution & State-Action Policy Map
+    # 4. Action distribution & State-Action Policy Map (across all configured opponents)
     level_action_rows = []
     state_action_rows = []
-    for ep in range(min(10, max(3, eval_episodes))):
-        eng = make_engine(3000 + ep)
-        opp = ScriptedPolicy(red_champ, profile="standard", seed=3000 + ep)
+    n_map_eps = max(len(red_champs), min(12, max(3, eval_episodes)))
+    for ep in range(n_map_eps):
+        rc = red_champs[ep % len(red_champs)]
+        eng = make_engine_for(rc, 3000 + ep)
+        opp = red_policies[rc] if rc in red_policies else ScriptedPolicy(rc, profile="standard", seed=3000 + ep)
         done = False
         while not done:
             ob = eng.get_observation(0)
@@ -793,7 +912,8 @@ def main() -> int:
     ct = ct.reindex(["Lv1-2", "Lv3-5", "Lv6-8", "Lv9+"]).dropna(how="all")
     ax = ct.plot(kind="bar", stacked=True, figsize=(11, 4.8), colormap="tab20")
     ax.set_ylabel("Action Share (%)")
-    ax.set_title(f"MaskablePPO {blue_champ} (vs {red_champ}) — Action Distribution by Level Band", fontweight="bold")
+    opp_title = "+".join(red_champs)
+    ax.set_title(f"MaskablePPO {blue_champ} (vs {opp_title}) — Action Distribution by Level Band", fontweight="bold")
     ax.legend(bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=8)
     plt.tight_layout()
     act_path = out_dir / "03_action_distribution.png"
@@ -831,72 +951,86 @@ def main() -> int:
     plt.savefig(map_path, dpi=150)
     plt.close(fig)
 
+    # 5. Save models, 3D/2D Replays, and Matchup Playbooks for every opponent
     model_path = out_dir / "model.zip"
     model.save(str(model_path))
-    if amb_model is not None:
-        amb_model_path = out_dir / f"{red_lower}_model.zip"
-        amb_model.save(str(amb_model_path))
-        print(f"Saved trained {red_champ} model ->", amb_model_path)
-
-    replay_eng = make_engine(2000)
-    replay_3d_path = out_dir / f"05_replay_3d_ppo_vs_{red_lower}.html"
-    replay_path = out_dir / f"05_replay_ppo_vs_{red_lower}.html"
-    if ppo_ambessa_policy is not None:
-        ppo_vs_ppo_data = record_episode_replay(replay_eng, ppo_garen_policy, ppo_ambessa_policy, seed=2000)
-        ppo_vs_ppo_title = f"Trained MaskablePPO {blue_champ} vs Trained MaskablePPO {red_champ} (3D Replay)"
-        replay_ppo_path = out_dir / "05_replay_3d_ppo_vs_ppo.html"
-        render_replay_3d_html(ppo_vs_ppo_data, replay_ppo_path, title=ppo_vs_ppo_title)
-        render_replay_3d_html(ppo_vs_ppo_data, replay_3d_path, title=ppo_vs_ppo_title)
-        render_replay_html(ppo_vs_ppo_data, replay_path, title=f"Trained PPO {blue_champ} vs Trained PPO {red_champ}")
-        print("Saved 3D PPO-vs-PPO interactive replay ->", replay_ppo_path)
-
-        replay_scripted_data = record_episode_replay(make_engine(2000), ppo_garen_policy, opp_eval, seed=2000)
-        replay_vs_scripted_path = out_dir / "05_replay_3d_ppo_vs_scripted.html"
-        render_replay_3d_html(
-            replay_scripted_data,
-            replay_vs_scripted_path,
-            title=f"MaskablePPO {blue_champ} vs Scripted {red_champ} (3D Replay)",
-        )
-        print("Saved 3D PPO-vs-Scripted replay ->", replay_vs_scripted_path)
-    else:
-        replay_data = record_episode_replay(replay_eng, ppo_garen_policy, opp_eval, seed=2000)
-        render_replay_3d_html(
-            replay_data,
-            replay_3d_path,
-            title=f"MaskablePPO {blue_champ} vs Scripted {red_champ} (3D Replay)",
-        )
-        render_replay_html(
-            replay_data,
-            replay_path,
-            title=f"MaskablePPO {blue_champ} vs Scripted {red_champ} (Quick RL Replay)",
-        )
-    print("Saved 3D interactive replay ->", replay_3d_path)
-    print("Saved 2D interactive replay ->", replay_path)
-
-    playbook_path = out_dir / "07_matchup_playbook.md"
-    playbook_opp = ppo_ambessa_policy if ppo_ambessa_policy is not None else opp_eval
-    playbook_red_label = f"PPO {red_champ}" if ppo_ambessa_policy is not None else f"Scripted {red_champ}"
+    print("Saved Blue model ->", model_path)
+    for rc, rc_m in red_models.items():
+        rc_model_path = out_dir / f"{rc.lower()}_model.zip"
+        rc_m.save(str(rc_model_path))
+        print(f"Saved trained {rc} model ->", rc_model_path)
 
     def _make_value_fn(m: MaskablePPO):
         def _val(obs: list[float]) -> float:
             with torch.no_grad():
                 t = torch.as_tensor(np.asarray(obs, dtype=np.float32)[None], device=m.device)
                 return float(m.policy.predict_values(t).item())
+
         return _val
 
-    generate_matchup_playbook(
-        make_engine,
-        ppo_garen_policy,
-        playbook_opp,
-        n_episodes=eval_episodes,
-        base_seed=3000,
-        blue_label=f"PPO {blue_champ}",
-        red_label=playbook_red_label,
-        blue_value_fn=_make_value_fn(model),
-        red_value_fn=_make_value_fn(amb_model) if amb_model is not None else None,
-        output_path=playbook_path,
-    )
-    print("Saved strategy playbook ->", playbook_path)
+    blue_val_fn = _make_value_fn(model)
+    for rc_idx, rc in enumerate(red_champs):
+        rc_low = rc.lower()
+        opp_eval_rc = ScriptedPolicy(rc, profile="standard", seed=123 + rc_idx)
+        eng_fn_rc = lambda s, _rc=rc: make_engine_for(_rc, s)
+        replay_3d_path = out_dir / f"05_replay_3d_ppo_vs_{rc_low}.html"
+        replay_path = out_dir / f"05_replay_ppo_vs_{rc_low}.html"
+        if rc in red_policies:
+            ppo_vs_ppo_data = record_episode_replay(eng_fn_rc(2000), ppo_garen_policy, red_policies[rc], seed=2000)
+            ppo_title = f"Trained MaskablePPO {blue_champ} vs Trained MaskablePPO {rc} (3D Replay)"
+            render_replay_3d_html(ppo_vs_ppo_data, replay_3d_path, title=ppo_title)
+            render_replay_html(ppo_vs_ppo_data, replay_path, title=f"Trained PPO {blue_champ} vs Trained PPO {rc}")
+            if rc == primary_red:
+                render_replay_3d_html(ppo_vs_ppo_data, out_dir / "05_replay_3d_ppo_vs_ppo.html", title=ppo_title)
+
+            scr_data = record_episode_replay(eng_fn_rc(2000), ppo_garen_policy, opp_eval_rc, seed=2000)
+            scr_3d_path = out_dir / (
+                "05_replay_3d_ppo_vs_scripted.html" if not is_universal else f"05_replay_3d_ppo_vs_scripted_{rc_low}.html"
+            )
+            render_replay_3d_html(
+                scr_data,
+                scr_3d_path,
+                title=f"MaskablePPO {blue_champ} vs Scripted {rc} (3D Replay)",
+            )
+            if is_universal and rc == primary_red:
+                render_replay_3d_html(
+                    scr_data,
+                    out_dir / "05_replay_3d_ppo_vs_scripted.html",
+                    title=f"MaskablePPO {blue_champ} vs Scripted {rc} (3D Replay)",
+                )
+        else:
+            scr_data = record_episode_replay(eng_fn_rc(2000), ppo_garen_policy, opp_eval_rc, seed=2000)
+            render_replay_3d_html(
+                scr_data,
+                replay_3d_path,
+                title=f"MaskablePPO {blue_champ} vs Scripted {rc} (3D Replay)",
+            )
+            render_replay_html(
+                scr_data,
+                replay_path,
+                title=f"MaskablePPO {blue_champ} vs Scripted {rc} (Quick RL Replay)",
+            )
+        print("Saved 3D interactive replay ->", replay_3d_path)
+
+        pb_opp = red_policies[rc] if rc in red_policies else opp_eval_rc
+        pb_red_label = f"PPO {rc}" if rc in red_policies else f"Scripted {rc}"
+        pb_blue_label = f"Universal PPO {blue_champ}" if is_universal else f"PPO {blue_champ}"
+        pb_out = out_dir / (f"07_matchup_playbook_{rc_low}.md" if is_universal else "07_matchup_playbook.md")
+        pb_txt = generate_matchup_playbook(
+            eng_fn_rc,
+            ppo_garen_policy,
+            pb_opp,
+            n_episodes=eval_episodes,
+            base_seed=3000 + rc_idx * 100,
+            blue_label=pb_blue_label,
+            red_label=pb_red_label,
+            blue_value_fn=blue_val_fn,
+            red_value_fn=_make_value_fn(red_models[rc]) if rc in red_models else None,
+            output_path=pb_out,
+        )
+        if is_universal and rc == primary_red:
+            (out_dir / "07_matchup_playbook.md").write_text(pb_txt, encoding="utf-8")
+        print("Saved strategy playbook ->", pb_out)
 
     summary_path = out_dir / "summary.json"
     summary_path.write_text(
@@ -904,17 +1038,25 @@ def main() -> int:
             {
                 "elapsed_sec": round(time.monotonic() - t0, 2),
                 "preset": args.preset,
+                "obs_dim": OBS_DIM,
                 "blue_champ": blue_champ,
-                "red_champ": red_champ,
+                "red_champ": primary_red,
+                "red_champs": red_champs,
+                "champ_weights": dict(zip(red_champs, [round(w, 4) for w in champ_weights])),
+                "focus_champ": args.focus_champ,
+                "resumed_blue": resumed_blue,
+                "resumed_red": resumed_red,
                 "stage_steps": list(stage_steps),
                 "self_play_steps": self_play_steps,
                 "net_arch": net_arch,
                 "n_envs": args.n_envs,
                 "device": device_label,
                 "blue_rune_preset": args.blue_rune_preset,
-                "red_rune_preset": red_rune_preset,
+                "red_rune_preset": red_rune_presets_map[primary_red],
+                "red_rune_presets": red_rune_presets_map,
                 "blue_spell": args.blue_spell,
                 "red_spell": args.red_spell,
+                "per_matchup": per_matchup,
                 "benchmark": bench_rows,
             },
             ensure_ascii=False,

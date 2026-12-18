@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Callable
+import random
+from typing import Any, Callable, Sequence
 
 try:
     import gymnasium as gym
@@ -14,7 +15,7 @@ except ImportError:  # pragma: no cover - tested in environments without gymnasi
     np = None  # type: ignore[assignment]
     HAS_GYMNASIUM = False
 
-from .champions import CHAMPION_KITS, ChampionBaseStats, RuneConfig
+from .champions import CHAMPION_KITS, DEFAULT_RUNES, ChampionBaseStats, RuneConfig
 from .mechanics import NUM_ACTIONS, OBS_DIM, TopLaneSimEngine
 from .opponents import ScriptedPolicy
 
@@ -32,8 +33,11 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         agent_side: int = 0,
         blue_champ: str = "Garen",
         red_champ: str = "Ambessa",
+        red_champs: Sequence[str] | None = None,
+        red_champ_weights: Sequence[float] | None = None,
         opponent_profile: str = "standard",
         opponent_policy: Callable[[list[float], list[bool], TopLaneSimEngine, int], int] | None = None,
+        opponent_policy_by_champ: dict[str, Callable[[list[float], list[bool], TopLaneSimEngine, int], int]] | None = None,
         blue_skill_order: tuple[str, ...] | None = None,
         red_skill_order: tuple[str, ...] | None = None,
         blue_starting_item: int | None = None,
@@ -42,6 +46,7 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         red_build_mode: str = "standard",
         blue_runes: RuneConfig | None = None,
         red_runes: RuneConfig | None = None,
+        red_runes_by_champ: dict[str, RuneConfig] | None = None,
         blue_spell: str = "tp",
         red_spell: str = "tp",
         champion_stats_override: dict[str, ChampionBaseStats] | None = None,
@@ -61,8 +66,6 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         cal = calibration_weights or {}
         if blue_starting_item is None:
             blue_starting_item = int(cal.get("recommended_starting_item") or 1054)
-        if red_starting_item is None:
-            red_starting_item = 1054 if red_champ == "KSante" else 1055
         if blue_skill_order is None and blue_champ == "Garen":
             rec_max = str(cal.get("recommended_first_max") or "E").upper()
             if rec_max == "Q":
@@ -78,33 +81,55 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         self.agent_side = int(agent_side)
         self.opp_side = 1 - self.agent_side
         self.opponent_profile = opponent_profile
-        opp_champ = red_champ if self.agent_side == 0 else blue_champ
-        self.opponent_policy = opponent_policy or ScriptedPolicy(
-            champion_key=opp_champ,
-            profile=opponent_profile,
-            recall_gold_threshold=opp_recall_gold,
-            seed=seed,
-        )
-
-        self.engine = TopLaneSimEngine(
-            blue_champ=blue_champ,
-            red_champ=red_champ,
-            blue_skill_order=blue_skill_order,
-            red_skill_order=red_skill_order,
-            blue_starting_item=blue_starting_item,
-            red_starting_item=red_starting_item,
-            blue_build_mode=blue_build_mode,
-            red_build_mode=red_build_mode,
-            blue_runes=blue_runes,
-            red_runes=red_runes,
-            blue_spell=blue_spell,
-            red_spell=red_spell,
-            champion_stats_override=champion_stats_override,
-            calibration_weights=cal,
-            seed=seed,
-        )
-        self._episode_count = 0
         self._base_seed = seed
+        self._matchup_rng = random.Random(seed + 7919)
+
+        resolved_reds = list(red_champs) if red_champs else [red_champ]
+        if not resolved_reds:
+            resolved_reds = [red_champ]
+        self._red_champs: list[str] = resolved_reds
+        if red_champ_weights is not None and len(red_champ_weights) == len(resolved_reds):
+            self._red_champ_weights: list[float] = [float(w) for w in red_champ_weights]
+        else:
+            self._red_champ_weights = [1.0] * len(resolved_reds)
+
+        self._engines_by_red: dict[str, TopLaneSimEngine] = {}
+        self._policies_by_red: dict[str, Callable[[list[float], list[bool], TopLaneSimEngine, int], int]] = {}
+        for rc_idx, rc in enumerate(resolved_reds):
+            rc_start = (1054 if rc == "KSante" else 1055) if red_starting_item is None else red_starting_item
+            rc_runes = (red_runes_by_champ or {}).get(rc, red_runes if len(resolved_reds) == 1 and red_runes is not None else DEFAULT_RUNES.get(rc))
+            self._engines_by_red[rc] = TopLaneSimEngine(
+                blue_champ=blue_champ,
+                red_champ=rc,
+                blue_skill_order=blue_skill_order,
+                red_skill_order=red_skill_order,
+                blue_starting_item=blue_starting_item,
+                red_starting_item=rc_start,
+                blue_build_mode=blue_build_mode,
+                red_build_mode=red_build_mode,
+                blue_runes=blue_runes,
+                red_runes=rc_runes,
+                blue_spell=blue_spell,
+                red_spell=red_spell,
+                champion_stats_override=champion_stats_override,
+                calibration_weights=cal,
+                seed=seed,
+            )
+            opp_champ = rc if self.agent_side == 0 else blue_champ
+            pol = (opponent_policy_by_champ or {}).get(rc)
+            if pol is None:
+                pol = opponent_policy or ScriptedPolicy(
+                    champion_key=opp_champ,
+                    profile=opponent_profile,
+                    recall_gold_threshold=opp_recall_gold,
+                    seed=seed + rc_idx,
+                )
+            self._policies_by_red[rc] = pol
+
+        self.active_red_champ: str = resolved_reds[0]
+        self.engine = self._engines_by_red[self.active_red_champ]
+        self.opponent_policy = self._policies_by_red[self.active_red_champ]
+        self._episode_count = 0
 
     def _to_obs_array(self, obs: list[float]) -> Any:
         if HAS_GYMNASIUM and np is not None:
@@ -129,9 +154,17 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         else:
             ep_seed = self._base_seed + self._episode_count
         self._episode_count += 1
+        if len(self._red_champs) > 1:
+            self.active_red_champ = self._matchup_rng.choices(
+                self._red_champs,
+                weights=self._red_champ_weights,
+                k=1,
+            )[0]
+            self.engine = self._engines_by_red[self.active_red_champ]
+            self.opponent_policy = self._policies_by_red[self.active_red_champ]
         self.engine.reset(seed=ep_seed)
         obs = self.engine.get_observation(self.agent_side)
-        return self._to_obs_array(obs), {"t": self.engine.t}
+        return self._to_obs_array(obs), {"t": self.engine.t, "red_champ": self.active_red_champ}
 
     def step(self, action: Any) -> tuple[Any, float, bool, bool, dict[str, Any]]:
         agent_action = int(action)
@@ -155,21 +188,21 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
 
     def set_opponent_profile(self, profile: str) -> None:
         self.opponent_profile = profile
-        opp_champ = (
-            self.engine.red_champ_key
-            if self.agent_side == 0
-            else self.engine.blue_champ_key
-        )
-        self.opponent_policy = ScriptedPolicy(
-            champion_key=opp_champ,
-            profile=profile,
-            seed=self._base_seed,
-        )
+        for rc in self._red_champs:
+            opp_champ = rc if self.agent_side == 0 else self._engines_by_red[rc].blue_champ_key
+            self._policies_by_red[rc] = ScriptedPolicy(
+                champion_key=opp_champ,
+                profile=profile,
+                seed=self._base_seed,
+            )
+        self.opponent_policy = self._policies_by_red[self.active_red_champ]
 
     def set_opponent_policy(
         self,
         policy: Callable[[list[float], list[bool], TopLaneSimEngine, int], int],
     ) -> None:
+        for rc in self._red_champs:
+            self._policies_by_red[rc] = policy
         self.opponent_policy = policy
 
     def render(self) -> str:

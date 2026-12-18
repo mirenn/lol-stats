@@ -135,6 +135,10 @@ class ScriptedPolicy:
                 elif self.champion_key == "KSante":
                     if q_ready and (mask is None or mask[Action.TRADE_Q]) and self.rng.random() < 0.45:
                         return _valid(Action.TRADE_Q)
+                elif self.champion_key == "Aatrox":
+                    q_window_open = engine is not None and engine.champs[side].aatrox_q_window > 0.0
+                    if q_ready and (q_window_open or self.rng.random() < 0.45):
+                        return _valid(Action.TRADE_Q)
                 else:
                     if q_ready and self.rng.random() < 0.35:
                         return _valid(Action.TRADE_Q)
@@ -174,8 +178,12 @@ class ScriptedPolicy:
 
         # True lethal check (all-in R or execute Q) before last-hitting
         if not opp_dead and dist_opp <= 0.095 and self_hp >= 0.40:
-            if self_lvl >= 6.0 and r_ready and opp_hp < (0.45 if self.profile == "aggressive" else 0.38):
-                return _valid(Action.ALL_IN_R)
+            if self.champion_key == "Aatrox":
+                if self_lvl >= 6.0 and r_ready and opp_hp < (0.68 if self.profile == "aggressive" else 0.58) and dist_opp <= 0.09:
+                    return _valid(Action.ALL_IN_R)
+            else:
+                if self_lvl >= 6.0 and r_ready and opp_hp < (0.45 if self.profile == "aggressive" else 0.38):
+                    return _valid(Action.ALL_IN_R)
             if opp_hp < 0.24 and q_ready:
                 return _valid(Action.TRADE_Q)
 
@@ -226,6 +234,30 @@ class ScriptedPolicy:
                             self.profile == "aggressive" or self.rng.random() < 0.55
                         ):
                             return _valid(Action.EXTENDED_E)
+            elif self.champion_key == "Aatrox":
+                c_state = engine.champs[side] if engine is not None else None
+                q_stage = c_state.aatrox_q_stage if c_state is not None else 0
+                q_window_open = c_state is not None and c_state.aatrox_q_window > 0.0
+                if opp_e_spinning and w_ready and dist_opp <= 0.058 and (mask is None or mask[Action.DEFENSIVE_W]):
+                    return _valid(Action.DEFENSIVE_W)
+                if q_window_open and q_ready:
+                    if q_stage == 2 and e_ready and dist_opp <= 0.055 and (mask is None or mask[Action.EXTENDED_E]):
+                        return _valid(Action.EXTENDED_E)
+                    if dist_opp <= 0.052:
+                        return _valid(Action.TRADE_Q)
+                if (
+                    not opp_bp_mitigating
+                    and dist_opp <= 0.075
+                    and ally_minions >= enemy_minions - wave_slack
+                ):
+                    if w_ready and 0.025 <= dist_opp <= 0.056 and (mask is None or mask[Action.DEFENSIVE_W]) and (
+                        self.profile == "aggressive" or self.rng.random() < 0.45
+                    ):
+                        return _valid(Action.DEFENSIVE_W)
+                    if q_ready and e_ready and 0.035 <= dist_opp <= 0.074 and (mask is None or mask[Action.EXTENDED_E]):
+                        return _valid(Action.EXTENDED_E)
+                    if q_ready and dist_opp <= 0.056 and (self.profile == "aggressive" or self.rng.random() < 0.65):
+                        return _valid(Action.TRADE_Q)
             else:
                 if (
                     not opp_w_active_stance
