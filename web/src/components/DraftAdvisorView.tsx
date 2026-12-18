@@ -892,8 +892,9 @@ export function DraftAdvisorView({
                         }
                         className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
                       >
-                        <option value="gemini-2.5-flash">gemini-2.5-flash（推奨）</option>
-                        <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite（高速）</option>
+                        <option value="gemini-4-hydrogen">gemini-4-hydrogen（推奨・高速）</option>
+                        <option value="gemini-4-neon">gemini-4-neon（高精度・有料枠）</option>
+                        <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（軽量）</option>
                       </select>
                     </div>
                   )}
@@ -950,8 +951,9 @@ export function DraftAdvisorView({
                       }
                       className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
                     >
-                      <option value="gemini-2.5-flash">gemini-2.5-flash（推奨）</option>
-                      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite（高速）</option>
+                      <option value="gemini-4-hydrogen">gemini-4-hydrogen（推奨・高速）</option>
+                      <option value="gemini-4-neon">gemini-4-neon（高精度・有料枠）</option>
+                      <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（軽量）</option>
                     </select>
                   </div>
                 )}

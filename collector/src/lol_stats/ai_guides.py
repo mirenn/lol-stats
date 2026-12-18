@@ -15,7 +15,7 @@ from .db import load_ai_guides_for_patch, upsert_ai_guide
 logger = logging.getLogger(__name__)
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_GUIDE_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GUIDE_MODEL = "gemini-4-neon"
 USD_TO_JPY_REF = 155.0
 
 # Conservative USD per 1M token pricing (input, output incl. thinking) for budget guardrails.

@@ -100,7 +100,7 @@ uv run lol-stats aggregate --output ../web/public/data
   - `CF_PAGES_PROJECT`（デフォルト: `lol-stats-jp`）
   - `RIOT_PLATFORMS`（デフォルト: `jp1,kr,euw1,na1`、`asia`/`europe`/`americas` ごとに並列収集）
   - `RIOT_RATE_LIMITS`（開発/Personal キー: `18:1,95:120`、Production Key 取得後: `450:10,28000:600` など）
-  - `GEMINI_GUIDE_MODEL`（デフォルト: `gemini-3.5-flash-lite`、高品質重視なら `gemini-4-neon` や `gemini-3.8-flash`）
+  - `GEMINI_GUIDE_MODEL`（デフォルト: `gemini-4-neon`、さらに軽量化したい場合は `gemini-4-hydrogen` や `gemini-3.5-flash-lite`）
   - `AI_GUIDE_MAX_PER_RUN`（デフォルト: `15`、1回の定期実行で生成する上限数）
   - `AI_GUIDE_MAX_COST_USD`（デフォルト: `0.50`、1回あたりの推定上限 USD）
   - `AI_GUIDE_MIN_GAMES`（デフォルト: `30`、AI 攻略メモを生成する最小試合数）
@@ -120,7 +120,7 @@ uv run lol-stats generate-guides --output ../web/public/data --dry-run
 uv run lol-stats generate-guides --output ../web/public/data --champions Garen,Darius,Yasuo --min-games 5
 
 # 3. 上位チャンピオンをバッチ生成（上限件数 & USD 予算キャップつき）
-uv run lol-stats generate-guides --output ../web/public/data --model gemini-3.5-flash-lite --max-guides 30 --max-cost-usd 0.50
+uv run lol-stats generate-guides --output ../web/public/data --model gemini-4-neon --max-guides 30 --max-cost-usd 0.50
 ```
 
 ### Production Key 申請時のチェックリスト

@@ -1,7 +1,10 @@
 import type { AssetsJson, Role } from "../types/stats";
 import { ALL_ROLES, scoreChampionMatch } from "./search";
 
-export type VisionModelId = "gemini-2.5-flash" | "gemini-2.5-flash-lite";
+export type VisionModelId =
+  | "gemini-4-hydrogen"
+  | "gemini-4-neon"
+  | "gemini-3.5-flash-lite";
 export type KeyStorageMode = "session" | "local";
 
 export interface VisionSettings {
@@ -71,7 +74,7 @@ const JPEG_QUALITY = 0.82;
 const COOLDOWN_MS = 3000;
 
 export const DEFAULT_VISION_SETTINGS: VisionSettings = {
-  model: "gemini-2.5-flash",
+  model: "gemini-4-hydrogen",
   storageMode: "local",
   dailyLimit: 15,
   monthlyLimit: 150,
@@ -112,7 +115,11 @@ export function loadVisionSettings(): VisionSettings {
     if (!raw) return { ...DEFAULT_VISION_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<VisionSettings>;
     const model: VisionModelId =
-      parsed.model === "gemini-2.5-flash-lite" ? "gemini-2.5-flash-lite" : "gemini-2.5-flash";
+      parsed.model === "gemini-4-neon" ||
+      parsed.model === "gemini-3.5-flash-lite" ||
+      parsed.model === "gemini-4-hydrogen"
+        ? parsed.model
+        : "gemini-4-hydrogen";
     const storageMode: KeyStorageMode =
       parsed.storageMode === "session" ? "session" : "local";
     const dailyLimit =
