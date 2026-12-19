@@ -216,7 +216,15 @@ class ChampionKitsMixin:
         gw_mult = 0.60 if c.grievous_rem > 0.0 else 1.0
         c.hp = min(c.max_hp, c.hp + dealt * vamp_pct * r_mult * gw_mult)
 
-    def _cast_q_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
+    def _cast_q_aatrox(
+        self,
+        c: ChampionState,
+        opp: ChampionState,
+        *,
+        with_e_dash: bool = False,
+    ) -> None:
+        if c.q_rank <= 0 or c.q_cd > 0.0 or c.silence_rem > 0.0:
+            return
         stage = max(0, min(2, c.aatrox_q_stage))
         q_ranges = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_RANGE)
         sweet_mins = (0.036, 0.028, 0.0)
@@ -234,9 +242,34 @@ class ChampionKitsMixin:
             c.aatrox_q_window = 0.0
             c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
 
+        # Authentic LoL QE: E dash triggers *during* Q windup to reposition the Q sweet-spot
+        # and track lateral sidesteps (unlike EQ, which cannot cancel E dash into Q).
+        qe_used = False
+        e_from_pos, e_from_lat = c.pos, c.lat
+        if (
+            with_e_dash
+            and c.e_rank > 0
+            and c.e_cd <= 0.0
+            and c.resource >= c.kit.e_cost
+            and not opp.is_dead
+        ):
+            qe_used = True
+            c.resource -= c.kit.e_cost
+            c.e_cd = c.kit.e_cd[c.e_rank - 1] * c.cdr_mult()
+            dx = opp.pos - c.pos
+            dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
+            d_pre = math.hypot(dx, dy)
+            target_dist = (0.045, 0.038, 0.020)[stage]
+            step = max(-AATROX_E_DASH, min(AATROX_E_DASH, d_pre - target_dist))
+            if d_pre > 1e-5:
+                c.pos = max(0.04, min(0.96, c.pos + (dx / d_pre) * step))
+                lat_step = max(-0.45, min(0.45, (opp.lat - c.lat) * 0.65))
+                c.lat = max(-0.95, min(0.95, c.lat + lat_step))
+            c.in_bush = bush_index(c.pos, c.lat) >= 0
+
         dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
         ref_pos, ref_lat = opp.pos, opp.lat
-        if stage == 0 and getattr(self, "_subtick_start_pos", None):
+        if stage == 0 and not qe_used and getattr(self, "_subtick_start_pos", None):
             ref_pos, ref_lat = self._subtick_start_pos[1 - c.side]
         if not opp.is_dead:
             self._face_target(c, ref_pos, ref_lat)
@@ -245,7 +278,7 @@ class ChampionKitsMixin:
         hit = False
         sweet_spot = False
         q1_aligned = True
-        if stage == 0 and not opp.is_dead and getattr(self, "_subtick_start_pos", None):
+        if stage == 0 and not qe_used and not opp.is_dead and getattr(self, "_subtick_start_pos", None):
             dx = opp.pos - c.pos
             dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
             cos_f = math.cos(c.facing)
@@ -283,7 +316,25 @@ class ChampionKitsMixin:
             "tlat": round(opp.lat, 3),
             "hit": hit,
             "sweet_spot": sweet_spot,
+            "qe_combo": qe_used,
         })
+        if qe_used:
+            self._log_replay_event({
+                "type": "dash",
+                "side": c.side,
+                "from": round(e_from_pos, 4),
+                "from_lat": round(e_from_lat, 3),
+                "to": round(c.pos, 4),
+                "to_lat": round(c.lat, 3),
+            })
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "E",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+                "qe_combo": True,
+            })
 
     def _cast_w_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
         hit = False
@@ -318,6 +369,8 @@ class ChampionKitsMixin:
     def _cast_e_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
         aa_reset = c.aa_cd > 0.05
         c.aa_cd = 0.0
+        # Authentic LoL EQ rule: standalone E dash locks Q until the dash completes (~0.25s)
+        c.q_cd = max(c.q_cd, 0.25)
         from_pos, from_lat = c.pos, c.lat
         defensive = (c.hp / max(1.0, c.max_hp)) < 0.35 or opp.e_spin_rem > 0.0
         if not opp.is_dead:

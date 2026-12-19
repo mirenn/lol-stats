@@ -369,10 +369,21 @@ class WorldStepMixin:
                     _move_toward_2d(max(0.04, min(0.96, opp.pos - fwd * standoff)), c.lat)
                 elif cur_d > standoff:
                     _move_toward_2d(opp.pos, opp.lat)
-                if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
-                    self._cast_e(c, opp)
-                if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
-                    self._cast_q(c, opp)
+                if c.champion_key == "Aatrox":
+                    d_now = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                    if c.q_rank > 0 and c.q_cd <= 0.0 and c.e_rank > 0 and c.e_cd <= 0.0 and d_now <= e_range:
+                        # Authentic LoL QE: simultaneous Q cast + E dash reposition
+                        self._cast_q_aatrox(c, opp, with_e_dash=True)
+                    elif c.q_rank > 0 and c.q_cd <= 0.0 and d_now <= q_range:
+                        self._cast_q(c, opp)
+                    elif c.e_rank > 0 and c.e_cd <= 0.0 and d_now <= e_range:
+                        # Standalone E (no simultaneous EQ cancel into Q)
+                        self._cast_e(c, opp)
+                else:
+                    if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
+                        self._cast_e(c, opp)
+                    if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                        self._cast_q(c, opp)
                 self._perform_aa(c, opp, wave_enemy, dt)
                 self._try_cast_ignite(c, opp)
             elif wave_enemy:
@@ -394,11 +405,14 @@ class WorldStepMixin:
                 if c.r_rank > 0 and c.r_cd <= 0.0:
                     self._cast_r(c, opp)
                 if c.champion_key == "Aatrox":
-                    # Aatrox aligns sweet-spot with E dash before Q slash
-                    if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
-                        self._cast_e(c, opp)
-                    if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                    d_now = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                    if c.q_rank > 0 and c.q_cd <= 0.0 and c.e_rank > 0 and c.e_cd <= 0.0 and d_now <= e_range:
+                        # Authentic LoL QE: simultaneous Q cast + E dash reposition
+                        self._cast_q_aatrox(c, opp, with_e_dash=True)
+                    elif c.q_rank > 0 and c.q_cd <= 0.0 and d_now <= q_range:
                         self._cast_q(c, opp)
+                    elif c.e_rank > 0 and c.e_cd <= 0.0 and d_now <= e_range:
+                        self._cast_e(c, opp)
                 else:
                     if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
                         self._cast_q(c, opp)

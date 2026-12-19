@@ -1546,6 +1546,51 @@ def test_v3_rl_shop_actions_items_and_playbook(tmp_path: Path) -> None:
     assert "ブッシュワード使用回数" in report
 
 
+def test_aatrox_qe_simultaneous_and_eq_lock() -> None:
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="Aatrox",
+        record_replay=True,
+        seed=501,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    eng._grant_xp(aatrox, 700)  # Lv3 (Q/W/E unlocked)
+
+    # 1. Standalone E dash locks Q for 0.25s (EQ cannot cancel into immediate Q)
+    garen.pos, garen.lat = 0.48, 0.0
+    aatrox.pos, aatrox.lat = 0.54, 0.0
+    aatrox.q_cd = 0.0
+    aatrox.e_cd = 0.0
+    eng._cast_e(aatrox, garen)
+    assert aatrox.e_cd > 0.0
+    assert aatrox.q_cd >= 0.25
+    hp_after_e = garen.hp
+    eng._cast_q(aatrox, garen)
+    assert garen.hp == hp_after_e  # Q blocked during E dash lock!
+
+    # 2. Simultaneous QE: dashes during Q1 windup to hit sweet-spot even when target sidesteps
+    aatrox.q_cd = 0.0
+    aatrox.e_cd = 0.0
+    aatrox.aatrox_q_stage = 0
+    aatrox.pos, aatrox.lat = 0.560, 0.0
+    # Simulate Garen sidestepping from lat=0.0 -> lat=0.70 during the subtick
+    eng._subtick_start_pos = [(0.500, 0.0), (0.560, 0.0)]
+    garen.pos, garen.lat = 0.500, 0.70
+    hp_before_qe = garen.hp
+    eng._pending_events.clear()
+    eng._cast_q_aatrox(aatrox, garen, with_e_dash=True)
+    eng._subtick_start_pos = None
+
+    assert aatrox.q_cd > 0.0 and aatrox.e_cd > 0.0
+    assert garen.hp < hp_before_qe
+    assert garen.suppress_rem >= 0.25  # sweet-spot knockup landed via QE tracking!
+    cast_evs = [ev for ev in eng._pending_events if ev.get("type") == "cast"]
+    assert len(cast_evs) == 2
+    assert cast_evs[0]["skill"] == "Q1" and cast_evs[0].get("qe_combo") is True
+    assert cast_evs[1]["skill"] == "E" and cast_evs[1].get("qe_combo") is True
+
+
+
 
 
 
