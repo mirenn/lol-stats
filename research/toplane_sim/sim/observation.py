@@ -49,7 +49,7 @@ class ObservationMixin:
     def _snapshot_replay_frame(self, action_blue: int, action_red: int) -> None:
         self.replay_frames.append(
             {
-                "t": round(self.t, 1),
+                "t": round(self.t, 2),
                 "actions": [action_blue, action_red],
                 "champs": [
                     {

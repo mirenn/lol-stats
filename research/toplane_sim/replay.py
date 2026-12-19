@@ -45,7 +45,7 @@ def record_episode_replay(
             "blue_champ": engine.blue_champ_key,
             "red_champ": engine.red_champ_key,
             "seed": engine.base_seed,
-            "duration_sec": round(engine.t, 1),
+            "duration_sec": round(engine.t, 2),
             "summary": engine.export_timeline_record(side=0),
             "runes": [
                 {

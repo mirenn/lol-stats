@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -110,7 +111,7 @@ def parse_args() -> argparse.Namespace:
         "--decision-dt",
         type=float,
         default=DEFAULT_DECISION_DT,
-        help="RL decision interval in seconds (default: 0.5; supports 0.25, 0.5, 1.0)",
+        help="RL decision interval in seconds (default: 0.4; supports 0.25, 0.4, 0.5, 1.0)",
     )
     parser.add_argument(
         "--frame-stack",
@@ -255,8 +256,16 @@ def main() -> int:
     preset_cfgs = {
         "custom": {
             "stage_steps": (args.steps_per_stage, args.steps_per_stage, args.steps_per_stage),
-            "amb_stage_steps": (args.steps_per_stage, args.steps_per_stage, args.steps_per_stage),
-            "self_play_steps": args.self_play_steps,
+            "red_stage_steps": (args.steps_per_stage, args.steps_per_stage, args.steps_per_stage),
+            "sp_round_steps": (
+                (
+                    args.self_play_steps,
+                    max(1_000, args.self_play_steps // 2),
+                    max(1_000, args.self_play_steps // 2),
+                )
+                if args.self_play_steps > 0
+                else (0, 0, 0)
+            ),
             "default_eval": 15,
             "default_arch": [128, 128],
             "ppo_n_steps": min(512, max(128, args.steps_per_stage // max(1, args.n_envs))),
@@ -265,8 +274,8 @@ def main() -> int:
         },
         "quick": {
             "stage_steps": (20_000, 30_000, 30_000),
-            "amb_stage_steps": (20_000, 24_000, 24_000),
-            "self_play_steps": 20_000,
+            "red_stage_steps": (20_000, 30_000, 30_000),
+            "sp_round_steps": (20_000, 15_000, 10_000),
             "default_eval": 15,
             "default_arch": [128, 128],
             "ppo_n_steps": 512,
@@ -275,8 +284,8 @@ def main() -> int:
         },
         "colab_pro": {
             "stage_steps": (60_000, 100_000, 100_000),
-            "amb_stage_steps": (60_000, 80_000, 80_000),
-            "self_play_steps": 60_000,
+            "red_stage_steps": (60_000, 100_000, 100_000),
+            "sp_round_steps": (60_000, 50_000, 30_000),
             "default_eval": 30,
             "default_arch": [256, 256],
             "ppo_n_steps": 1024,
@@ -285,8 +294,8 @@ def main() -> int:
         },
         "deep": {
             "stage_steps": (100_000, 160_000, 160_000),
-            "amb_stage_steps": (100_000, 128_000, 128_000),
-            "self_play_steps": 120_000,
+            "red_stage_steps": (100_000, 160_000, 160_000),
+            "sp_round_steps": (100_000, 80_000, 60_000),
             "default_eval": 40,
             "default_arch": [256, 256],
             "ppo_n_steps": 1024,
@@ -297,15 +306,18 @@ def main() -> int:
     cfg = preset_cfgs[args.preset]
     dt_scale = max(1.0, 1.0 / max(0.25, args.decision_dt))
     stage_steps = cfg["stage_steps"]
-    amb_stage_steps = cfg["amb_stage_steps"]
-    self_play_steps = cfg["self_play_steps"]
+    red_stage_steps = cfg["red_stage_steps"]
+    sp_round_steps = cfg["sp_round_steps"]
+    self_play_steps = sum(sp_round_steps)
     eval_episodes = args.eval_episodes if args.eval_episodes is not None else cfg["default_eval"]
     net_arch = list(args.net_arch) if args.net_arch else list(cfg["default_arch"])
-    ppo_n_steps = (
-        cfg["ppo_n_steps"]
-        if args.preset == "custom"
-        else int(min(2048, round(cfg["ppo_n_steps"] * dt_scale)))
-    )
+    if args.preset == "custom":
+        ppo_n_steps = cfg["ppo_n_steps"]
+    else:
+        scaled_n_steps = int(min(2048, round(cfg["ppo_n_steps"] * dt_scale)))
+        target_rollout = 8192 if args.preset in ("colab_pro", "deep") else 4096
+        env_capped = max(256, (target_rollout // max(1, args.n_envs) // 64) * 64)
+        ppo_n_steps = min(scaled_n_steps, env_capped)
     ppo_batch_size = cfg["ppo_batch_size"]
     ppo_n_epochs = cfg["ppo_n_epochs"]
     gamma_eff = round(0.995 ** args.decision_dt, 5)
@@ -314,8 +326,8 @@ def main() -> int:
     print(
         f"Sim={SIM_VERSION} (dt={args.decision_dt}s, stack={args.frame_stack}, obs={expected_obs_dim}, act={NUM_ACTIONS}, gamma={gamma_eff}) | "
         f"Device: {device_label} (cpus={os.cpu_count() or 1}) | Preset: {args.preset} | "
-        f"StageSteps={stage_steps} | SelfPlay={self_play_steps:,} | NetArch={net_arch} | "
-        f"Envs={args.n_envs} (subproc={bool(args.subproc and args.n_envs >= 2)})"
+        f"BlueSteps={stage_steps} | RedSteps={red_stage_steps} | SelfPlayRounds={sp_round_steps} (total={self_play_steps:,}/side) | "
+        f"NetArch={net_arch} | n_steps={ppo_n_steps} | Envs={args.n_envs} (subproc={bool(args.subproc and args.n_envs >= 2)})"
     )
 
     blue_champ = args.blue_champ
@@ -361,10 +373,18 @@ def main() -> int:
             f"{args.red_spell.upper()} | {red_runes_by_champ[rc].summary()}"
         )
 
-    def make_engine_for(rc: str, s: int) -> TopLaneSimEngine:
+    def make_engine_for(
+        rc: str,
+        s: int,
+        *,
+        blue_build_mode: str = "rl",
+        red_build_mode: str = "standard",
+    ) -> TopLaneSimEngine:
         return TopLaneMatchupEnv(
             blue_champ=blue_champ,
             red_champ=rc,
+            blue_build_mode=blue_build_mode,
+            red_build_mode=red_build_mode,
             blue_runes=blue_runes,
             red_runes=red_runes_by_champ[rc],
             blue_spell=args.blue_spell,
@@ -377,7 +397,7 @@ def main() -> int:
         ).engine
 
     # 1. Diagnostic 14m rollout trace (Scripted vs Scripted for primary_red)
-    diag_eng = make_engine_for(primary_red, args.seed)
+    diag_eng = make_engine_for(primary_red, args.seed, blue_build_mode="standard", red_build_mode="standard")
     pb = ScriptedPolicy(blue_champ, profile="standard", seed=1)
     pr = ScriptedPolicy(primary_red, profile="standard", seed=2)
     trace = []
@@ -436,6 +456,8 @@ def main() -> int:
         active_weights: list[float] | None = None,
         opponent_policy=None,
         opponent_policy_by_champ: dict[str, Any] | None = None,
+        blue_build_mode: str = "rl",
+        red_build_mode: str = "standard",
         use_subproc: bool = False,
     ) -> DummyVecEnv | SubprocVecEnv:
         env_reds = active_reds or red_champs
@@ -449,6 +471,8 @@ def main() -> int:
                     red_champ=env_reds[0],
                     red_champs=env_reds,
                     red_champ_weights=env_weights,
+                    blue_build_mode=blue_build_mode,
+                    red_build_mode=red_build_mode,
                     blue_runes=blue_runes,
                     red_runes_by_champ=red_runes_by_champ,
                     blue_spell=args.blue_spell,
@@ -497,6 +521,15 @@ def main() -> int:
 
         return _policy
 
+    def _clone_frozen_policy(ppo_obj: MaskablePPO):
+        """Return an immutable inference-only policy snapshot for symmetric FSP self-play."""
+        buf = io.BytesIO()
+        ppo_obj.save(buf)
+        buf.seek(0)
+        frozen = MaskablePPO.load(buf, device=ppo_obj.device)
+        frozen.policy.set_training_mode(False)
+        return _make_policy_fn(frozen)
+
     def _make_blue_pool_by_champ(profiles_and_weights: list[tuple[str, float]], seed_base: int) -> dict[str, OpponentPoolPolicy]:
         pools: dict[str, OpponentPoolPolicy] = {}
         for rc_idx, rc in enumerate(red_champs):
@@ -527,6 +560,8 @@ def main() -> int:
         vec_env = build_vec_env(
             agent_side=0,
             opponent_policy_by_champ=stage_opp_map,
+            blue_build_mode="rl",
+            red_build_mode="standard",
             use_subproc=True,
         )
         if model is None:
@@ -578,27 +613,16 @@ def main() -> int:
     resumed_red: list[str] = []
 
     if self_play_steps > 0:
-        _frozen_garen = _make_policy_fn(model)
+        sp_r1_steps, sp_r2_steps, sp_r3_steps = sp_round_steps
         sp_n_steps = (
             ppo_n_steps
             if args.preset != "custom"
-            else min(512, max(128, self_play_steps // max(1, args.n_envs)))
+            else min(512, max(128, sp_r1_steps // max(1, args.n_envs)))
         )
+        red_resumed_r1_steps = max(min(30_000, sp_r1_steps), sp_r1_steps // 2)
 
-        if is_universal and args.preset == "colab_pro":
-            red_stage_steps = (40_000, 50_000, 50_000)
-            red_4b_steps = 40_000
-            red_resumed_4b_steps = 30_000
-            red_4c_steps = 20_000
-            blue_4b_steps = 60_000
-            blue_4d_steps = 90_000
-        else:
-            red_stage_steps = amb_stage_steps
-            red_4b_steps = self_play_steps
-            red_resumed_4b_steps = max(min(20_000, self_play_steps), self_play_steps // 2)
-            red_4c_steps = max(min(5_000, self_play_steps), self_play_steps // 2)
-            blue_4b_steps = self_play_steps
-            blue_4d_steps = self_play_steps
+        # Immutable Round-0 snapshot of Blue before any self-play updates
+        blue_snap_r0 = _clone_frozen_policy(model)
 
         red_stages = [
             (
@@ -639,36 +663,53 @@ def main() -> int:
             ),
         ]
 
-        # Stage 4a + 4b-Red: train fresh or resume each Red champion
+        # Stage 4a + Stage 4b-Red (Round 1): train fresh or resume each Red champion with RL item branching
+        red_snaps_r1: dict[str, Any] = {}
         for rc_idx, rc in enumerate(red_champs):
             ckpt_rc = (args.resume_red_dir / f"{rc.lower()}_model.zip") if args.resume_red_dir else None
             rc_pool_4b = OpponentPoolPolicy(
                 [
                     ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 15 + rc_idx * 10),
                     ScriptedPolicy(blue_champ, profile="aggressive", seed=args.seed + 17 + rc_idx * 10),
-                    _frozen_garen,
+                    blue_snap_r0,
                 ],
-                weights=[0.35, 0.25, 0.40],
+                weights=[0.25, 0.25, 0.50],
                 seed=args.seed + 16 + rc_idx * 10,
             )
             if ckpt_rc is not None and ckpt_rc.is_file():
-                red_env_4b = build_vec_env(agent_side=1, active_reds=[rc], opponent_policy=rc_pool_4b)
+                red_env_4b = build_vec_env(
+                    agent_side=1,
+                    active_reds=[rc],
+                    opponent_policy=rc_pool_4b,
+                    blue_build_mode="rl",
+                    red_build_mode="rl",
+                )
                 rc_model = _load_and_validate_ppo(ckpt_rc, red_env_4b, f"Red({rc})")
                 rc_model.lr_schedule = lambda _: 1.0e-4
                 rc_model.ent_coef = 0.012
                 resumed_red.append(rc)
-                print(f"[Resume Red:{rc}] Loaded checkpoint -> {ckpt_rc}; skipping Stage 4a, co-evolving ({red_resumed_4b_steps:,} steps)...")
+                print(
+                    f"[Resume Red:{rc}] Loaded checkpoint -> {ckpt_rc}; skipping Stage 4a, "
+                    f"Round 1 co-evolving ({red_resumed_r1_steps:,} steps, red_build_mode=rl)..."
+                )
                 rc_model.learn(
-                    total_timesteps=red_resumed_4b_steps,
+                    total_timesteps=red_resumed_r1_steps,
                     reset_num_timesteps=False,
-                    callback=_StepProgressCallback(f"Stage 4b-{rc}", red_resumed_4b_steps),
+                    callback=_StepProgressCallback(f"Stage 4b-{rc}", red_resumed_r1_steps),
                 )
                 red_env_4b.close()
             else:
                 rc_model: MaskablePPO | None = None
                 for cur_idx, (a_label, a_ent, a_opp) in enumerate(red_stages, start=1):
                     rc_cur_steps = red_stage_steps[cur_idx - 1]
-                    rc_cur_env = build_vec_env(agent_side=1, active_reds=[rc], opponent_policy=a_opp, use_subproc=True)
+                    rc_cur_env = build_vec_env(
+                        agent_side=1,
+                        active_reds=[rc],
+                        opponent_policy=a_opp,
+                        blue_build_mode="standard",
+                        red_build_mode="rl",
+                        use_subproc=True,
+                    )
                     if rc_model is None:
                         rc_model = MaskablePPO(
                             "MlpPolicy",
@@ -687,7 +728,9 @@ def main() -> int:
                         )
                         warmstart_ppo_from_scripted(
                             rc_model,
-                            engine_factory=lambda s, _rc=rc: make_engine_for(_rc, s),
+                            engine_factory=lambda s, _rc=rc: make_engine_for(
+                                _rc, s, blue_build_mode="standard", red_build_mode="rl"
+                            ),
                             agent_side=1,
                             champ_key=rc,
                             opp_key=blue_champ,
@@ -696,7 +739,10 @@ def main() -> int:
                     else:
                         rc_model.ent_coef = min(0.015, a_ent)
                         rc_model.set_env(rc_cur_env)
-                    print(f"[Stage 4a.{cur_idx}][{rc}] Training {rc} vs {blue_champ} ({a_label}, {rc_cur_steps:,} steps)...")
+                    print(
+                        f"[Stage 4a.{cur_idx}][{rc}] Training {rc} (RL shop) vs {blue_champ} "
+                        f"({a_label}, {rc_cur_steps:,} steps)..."
+                    )
                     rc_model.learn(
                         total_timesteps=rc_cur_steps,
                         reset_num_timesteps=False,
@@ -707,14 +753,18 @@ def main() -> int:
                 assert rc_model is not None
                 _rc_diag_pol = _make_policy_fn(rc_model)
                 rc_diag = evaluate_policy(
-                    lambda s, _rc=rc: make_engine_for(_rc, s),
+                    lambda s, _rc=rc: make_engine_for(_rc, s, blue_build_mode="standard", red_build_mode="rl"),
                     _rc_diag_pol,
                     ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 12 + rc_idx),
                     n_episodes=4,
                     agent_side=1,
                     base_seed=2500 + rc_idx * 20,
                 )
-                rc_cs_avg = round(sum(r["frames"][-1]["cs"] for r in rc_diag["records"] if r.get("frames")) / max(1, len(rc_diag["records"])), 1)
+                rc_cs_avg = round(
+                    sum(r["frames"][-1]["cs"] for r in rc_diag["records"] if r.get("frames"))
+                    / max(1, len(rc_diag["records"])),
+                    1,
+                )
                 print(
                     f"  [Stage 4a Eval][{rc}] RedCS={rc_cs_avg:.1f} | GoldDiff@14={rc_diag['mean_gold_diff_14']:+.1f} | "
                     f"Kills={rc_diag['mean_solo_kills_14']:.1f} | Deaths={rc_diag['mean_deaths_14']:.1f}"
@@ -722,93 +772,185 @@ def main() -> int:
 
                 rc_model.lr_schedule = lambda _: 1.5e-4
                 rc_model.ent_coef = 0.015
-                red_env_4b = build_vec_env(agent_side=1, active_reds=[rc], opponent_policy=rc_pool_4b)
+                red_env_4b = build_vec_env(
+                    agent_side=1,
+                    active_reds=[rc],
+                    opponent_policy=rc_pool_4b,
+                    blue_build_mode="rl",
+                    red_build_mode="rl",
+                )
                 rc_model.set_env(red_env_4b)
-                print(f"[Stage 4b][{rc}] Co-evolving {rc} vs {blue_champ} Pool ({red_4b_steps:,} steps)...")
+                print(f"[Stage 4b][{rc}] Round 1 co-evolving {rc} vs {blue_champ} Pool ({sp_r1_steps:,} steps)...")
                 rc_model.learn(
-                    total_timesteps=red_4b_steps,
+                    total_timesteps=sp_r1_steps,
                     reset_num_timesteps=False,
-                    callback=_StepProgressCallback(f"Stage 4b-{rc}", red_4b_steps),
+                    callback=_StepProgressCallback(f"Stage 4b-{rc}", sp_r1_steps),
                 )
                 red_env_4b.close()
 
             red_models[rc] = rc_model
-            red_policies[rc] = _make_policy_fn(rc_model)
+            red_snaps_r1[rc] = _clone_frozen_policy(rc_model)
 
-        # Stage 4b-Gar: Universal Blue vs Multi-Matchup Red Pool (Scripted + PPO Red)
+        # Stage 4b-Blue (Round 1): Universal Blue vs Multi-Matchup Red Pool (symmetric weights & steps)
         model.lr_schedule = lambda _: 1.5e-4
         model.ent_coef = 0.015
-        blue_sp_pools = {
+        blue_pools_4b = {
             rc: OpponentPoolPolicy(
                 [
                     ScriptedPolicy(rc, profile="standard", seed=args.seed + 20 + rc_idx * 5),
                     ScriptedPolicy(rc, profile="aggressive", seed=args.seed + 21 + rc_idx * 5),
-                    red_policies[rc],
+                    red_snaps_r1[rc],
                 ],
                 weights=[0.25, 0.25, 0.50],
                 seed=args.seed + 22 + rc_idx * 5,
             )
             for rc_idx, rc in enumerate(red_champs)
         }
-        garen_sp_env = build_vec_env(agent_side=0, opponent_policy_by_champ=blue_sp_pools)
-        model.set_env(garen_sp_env)
-        print(f"[Stage 4b] Universal League Self-Play {blue_champ} vs {red_champs} ({blue_4b_steps:,} steps)...")
-        model.learn(
-            total_timesteps=blue_4b_steps,
-            reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4b-Gar", blue_4b_steps),
+        garen_env_4b = build_vec_env(
+            agent_side=0,
+            opponent_policy_by_champ=blue_pools_4b,
+            blue_build_mode="rl",
+            red_build_mode="rl",
         )
-        garen_sp_env.close()
+        model.set_env(garen_env_4b)
+        print(f"[Stage 4b] Round 1 Self-Play {blue_champ} vs {red_champs} ({sp_r1_steps:,} steps)...")
+        model.learn(
+            total_timesteps=sp_r1_steps,
+            reset_num_timesteps=False,
+            callback=_StepProgressCallback("Stage 4b-Blue", sp_r1_steps),
+        )
+        garen_env_4b.close()
+        blue_snap_r1 = _clone_frozen_policy(model)
 
-        # Stage 4c: Final per-opponent Red counter-tune vs updated Universal Blue
-        _frozen_garen_4c = _make_policy_fn(model)
+        # Stage 4c (Round 2): Symmetric alternating FSP co-evolution with historical snapshots
+        red_snaps_r2: dict[str, Any] = {}
         for rc_idx, rc in enumerate(red_champs):
             rc_model = red_models[rc]
             rc_model.lr_schedule = lambda _: 1.0e-4
             rc_model.ent_coef = 0.012
-            rc_final_pool = OpponentPoolPolicy(
+            rc_pool_4c = OpponentPoolPolicy(
                 [
                     ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 25 + rc_idx * 5),
                     ScriptedPolicy(blue_champ, profile="aggressive", seed=args.seed + 27 + rc_idx * 5),
-                    _frozen_garen_4c,
+                    blue_snap_r0,
+                    blue_snap_r1,
                 ],
-                weights=[0.30, 0.20, 0.50],
+                weights=[0.20, 0.15, 0.20, 0.45],
                 seed=args.seed + 26 + rc_idx * 5,
             )
-            rc_final_env = build_vec_env(agent_side=1, active_reds=[rc], opponent_policy=rc_final_pool)
-            rc_model.set_env(rc_final_env)
-            print(f"[Stage 4c][{rc}] Final counter-tuning {rc} vs {blue_champ} Pool ({red_4c_steps:,} steps)...")
-            rc_model.learn(
-                total_timesteps=red_4c_steps,
-                reset_num_timesteps=False,
-                callback=_StepProgressCallback(f"Stage 4c-{rc}", red_4c_steps),
+            rc_env_4c = build_vec_env(
+                agent_side=1,
+                active_reds=[rc],
+                opponent_policy=rc_pool_4c,
+                blue_build_mode="rl",
+                red_build_mode="rl",
             )
-            rc_final_env.close()
-            red_policies[rc] = _make_policy_fn(rc_model)
+            rc_model.set_env(rc_env_4c)
+            print(f"[Stage 4c][{rc}] Round 2 FSP counter-tuning {rc} vs {blue_champ} Pool ({sp_r2_steps:,} steps)...")
+            rc_model.learn(
+                total_timesteps=sp_r2_steps,
+                reset_num_timesteps=False,
+                callback=_StepProgressCallback(f"Stage 4c-{rc}", sp_r2_steps),
+            )
+            rc_env_4c.close()
+            red_snaps_r2[rc] = _clone_frozen_policy(rc_model)
 
-        # Stage 4d: Symmetric final Universal Blue counter-tune vs updated Red pools
         model.lr_schedule = lambda _: 1.0e-4
-        blue_final_pools = {
+        model.ent_coef = 0.012
+        blue_pools_4c = {
             rc: OpponentPoolPolicy(
                 [
                     ScriptedPolicy(rc, profile="standard", seed=args.seed + 30 + rc_idx * 5),
                     ScriptedPolicy(rc, profile="aggressive", seed=args.seed + 31 + rc_idx * 5),
-                    red_policies[rc],
+                    red_snaps_r1[rc],
+                    red_snaps_r2[rc],
                 ],
-                weights=[0.25, 0.25, 0.50],
+                weights=[0.20, 0.15, 0.20, 0.45],
                 seed=args.seed + 32 + rc_idx * 5,
             )
             for rc_idx, rc in enumerate(red_champs)
         }
-        garen_final_env = build_vec_env(agent_side=0, opponent_policy_by_champ=blue_final_pools)
-        model.set_env(garen_final_env)
-        print(f"[Stage 4d] Final symmetric counter-tuning Universal {blue_champ} vs {red_champs} ({blue_4d_steps:,} steps)...")
-        model.learn(
-            total_timesteps=blue_4d_steps,
-            reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4d-Gar", blue_4d_steps),
+        garen_env_4c = build_vec_env(
+            agent_side=0,
+            opponent_policy_by_champ=blue_pools_4c,
+            blue_build_mode="rl",
+            red_build_mode="rl",
         )
-        garen_final_env.close()
+        model.set_env(garen_env_4c)
+        print(f"[Stage 4c] Round 2 FSP counter-tuning {blue_champ} vs {red_champs} ({sp_r2_steps:,} steps)...")
+        model.learn(
+            total_timesteps=sp_r2_steps,
+            reset_num_timesteps=False,
+            callback=_StepProgressCallback("Stage 4c-Blue", sp_r2_steps),
+        )
+        garen_env_4c.close()
+        blue_snap_r2 = _clone_frozen_policy(model)
+
+        # Stage 4d (Round 3): Simultaneous-freeze symmetric polish — both sides update against
+        # frozen pre-4d snapshots (blue_snap_r2 & red_snaps_r2) with equal steps & low LR so
+        # neither side gets a last-mover / post-hoc advantage.
+        for rc_idx, rc in enumerate(red_champs):
+            rc_model = red_models[rc]
+            rc_model.lr_schedule = lambda _: 6.0e-5
+            rc_model.ent_coef = 0.008
+            rc_pool_4d = OpponentPoolPolicy(
+                [
+                    ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 45 + rc_idx * 5),
+                    ScriptedPolicy(blue_champ, profile="aggressive", seed=args.seed + 47 + rc_idx * 5),
+                    blue_snap_r1,
+                    blue_snap_r2,
+                ],
+                weights=[0.15, 0.10, 0.25, 0.50],
+                seed=args.seed + 46 + rc_idx * 5,
+            )
+            rc_env_4d = build_vec_env(
+                agent_side=1,
+                active_reds=[rc],
+                opponent_policy=rc_pool_4d,
+                blue_build_mode="rl",
+                red_build_mode="rl",
+            )
+            rc_model.set_env(rc_env_4d)
+            print(f"[Stage 4d][{rc}] Simultaneous-freeze polish {rc} vs frozen {blue_champ} ({sp_r3_steps:,} steps)...")
+            rc_model.learn(
+                total_timesteps=sp_r3_steps,
+                reset_num_timesteps=False,
+                callback=_StepProgressCallback(f"Stage 4d-{rc}", sp_r3_steps),
+            )
+            rc_env_4d.close()
+
+        model.lr_schedule = lambda _: 6.0e-5
+        model.ent_coef = 0.008
+        blue_pools_4d = {
+            rc: OpponentPoolPolicy(
+                [
+                    ScriptedPolicy(rc, profile="standard", seed=args.seed + 50 + rc_idx * 5),
+                    ScriptedPolicy(rc, profile="aggressive", seed=args.seed + 51 + rc_idx * 5),
+                    red_snaps_r1[rc],
+                    red_snaps_r2[rc],
+                ],
+                weights=[0.15, 0.10, 0.25, 0.50],
+                seed=args.seed + 52 + rc_idx * 5,
+            )
+            for rc_idx, rc in enumerate(red_champs)
+        }
+        garen_env_4d = build_vec_env(
+            agent_side=0,
+            opponent_policy_by_champ=blue_pools_4d,
+            blue_build_mode="rl",
+            red_build_mode="rl",
+        )
+        model.set_env(garen_env_4d)
+        print(f"[Stage 4d] Simultaneous-freeze polish {blue_champ} vs frozen {red_champs} ({sp_r3_steps:,} steps)...")
+        model.learn(
+            total_timesteps=sp_r3_steps,
+            reset_num_timesteps=False,
+            callback=_StepProgressCallback("Stage 4d-Blue", sp_r3_steps),
+        )
+        garen_env_4d.close()
+
+        for rc in red_champs:
+            red_policies[rc] = _make_policy_fn(red_models[rc])
 
     ppo_garen_policy = _make_policy_fn(model)
 
@@ -834,9 +976,17 @@ def main() -> int:
 
     for rc_idx, rc in enumerate(red_champs):
         opp_eval = ScriptedPolicy(rc, profile="standard", seed=123 + rc_idx)
-        eng_fn = lambda s, _rc=rc: make_engine_for(_rc, s)
+        eng_fn_scr_scr = lambda s, _rc=rc: make_engine_for(
+            _rc, s, blue_build_mode="standard", red_build_mode="standard"
+        )
+        eng_fn_ppo_scr = lambda s, _rc=rc: make_engine_for(
+            _rc, s, blue_build_mode="rl", red_build_mode="standard"
+        )
+        eng_fn_ppo_ppo = lambda s, _rc=rc: make_engine_for(
+            _rc, s, blue_build_mode="rl", red_build_mode="rl"
+        )
         res_scr = evaluate_policy(
-            eng_fn,
+            eng_fn_scr_scr,
             ScriptedPolicy(blue_champ, profile="standard", seed=456 + rc_idx),
             opp_eval,
             n_episodes=eval_episodes,
@@ -844,7 +994,7 @@ def main() -> int:
             base_seed=2000,
         )
         res_ppo_scr = evaluate_policy(
-            eng_fn,
+            eng_fn_ppo_scr,
             ppo_garen_policy,
             opp_eval,
             n_episodes=eval_episodes,
@@ -862,7 +1012,7 @@ def main() -> int:
             align_rows.append(_alignment_row(f"Scripted vs {rc}", res_scr.get("records", [])))
         if rc in red_policies:
             res_ppo_ppo = evaluate_policy(
-                eng_fn,
+                eng_fn_ppo_ppo,
                 ppo_garen_policy,
                 red_policies[rc],
                 n_episodes=eval_episodes,
@@ -915,7 +1065,8 @@ def main() -> int:
     n_map_eps = max(len(red_champs), min(12, max(3, eval_episodes)))
     for ep in range(n_map_eps):
         rc = red_champs[ep % len(red_champs)]
-        eng = make_engine_for(rc, 3000 + ep)
+        red_bm = "rl" if rc in red_policies else "standard"
+        eng = make_engine_for(rc, 3000 + ep, blue_build_mode="rl", red_build_mode=red_bm)
         opp = red_policies[rc] if rc in red_policies else ScriptedPolicy(rc, profile="standard", seed=3000 + ep)
         done = False
         while not done:
@@ -1004,18 +1155,23 @@ def main() -> int:
     for rc_idx, rc in enumerate(red_champs):
         rc_low = rc.lower()
         opp_eval_rc = ScriptedPolicy(rc, profile="standard", seed=123 + rc_idx)
-        eng_fn_rc = lambda s, _rc=rc: make_engine_for(_rc, s)
+        eng_fn_ppo_scr = lambda s, _rc=rc: make_engine_for(
+            _rc, s, blue_build_mode="rl", red_build_mode="standard"
+        )
+        eng_fn_ppo_ppo = lambda s, _rc=rc: make_engine_for(
+            _rc, s, blue_build_mode="rl", red_build_mode="rl"
+        )
         replay_3d_path = out_dir / f"05_replay_3d_ppo_vs_{rc_low}.html"
         replay_path = out_dir / f"05_replay_ppo_vs_{rc_low}.html"
         if rc in red_policies:
-            ppo_vs_ppo_data = record_episode_replay(eng_fn_rc(2000), ppo_garen_policy, red_policies[rc], seed=2000)
+            ppo_vs_ppo_data = record_episode_replay(eng_fn_ppo_ppo(2000), ppo_garen_policy, red_policies[rc], seed=2000)
             ppo_title = f"Trained MaskablePPO {blue_champ} vs Trained MaskablePPO {rc} (3D Replay)"
             render_replay_3d_html(ppo_vs_ppo_data, replay_3d_path, title=ppo_title)
             render_replay_html(ppo_vs_ppo_data, replay_path, title=f"Trained PPO {blue_champ} vs Trained PPO {rc}")
             if rc == primary_red:
                 render_replay_3d_html(ppo_vs_ppo_data, out_dir / "05_replay_3d_ppo_vs_ppo.html", title=ppo_title)
 
-            scr_data = record_episode_replay(eng_fn_rc(2000), ppo_garen_policy, opp_eval_rc, seed=2000)
+            scr_data = record_episode_replay(eng_fn_ppo_scr(2000), ppo_garen_policy, opp_eval_rc, seed=2000)
             scr_3d_path = out_dir / (
                 "05_replay_3d_ppo_vs_scripted.html" if not is_universal else f"05_replay_3d_ppo_vs_scripted_{rc_low}.html"
             )
@@ -1031,7 +1187,7 @@ def main() -> int:
                     title=f"MaskablePPO {blue_champ} vs Scripted {rc} (3D Replay)",
                 )
         else:
-            scr_data = record_episode_replay(eng_fn_rc(2000), ppo_garen_policy, opp_eval_rc, seed=2000)
+            scr_data = record_episode_replay(eng_fn_ppo_scr(2000), ppo_garen_policy, opp_eval_rc, seed=2000)
             render_replay_3d_html(
                 scr_data,
                 replay_3d_path,
@@ -1045,11 +1201,12 @@ def main() -> int:
         print("Saved 3D interactive replay ->", replay_3d_path)
 
         pb_opp = red_policies[rc] if rc in red_policies else opp_eval_rc
+        pb_eng_fn = eng_fn_ppo_ppo if rc in red_policies else eng_fn_ppo_scr
         pb_red_label = f"PPO {rc}" if rc in red_policies else f"Scripted {rc}"
         pb_blue_label = f"Universal PPO {blue_champ}" if is_universal else f"PPO {blue_champ}"
         pb_out = out_dir / (f"07_matchup_playbook_{rc_low}.md" if is_universal else "07_matchup_playbook.md")
         pb_txt = generate_matchup_playbook(
-            eng_fn_rc,
+            pb_eng_fn,
             ppo_garen_policy,
             pb_opp,
             n_episodes=eval_episodes,
@@ -1084,8 +1241,15 @@ def main() -> int:
                 "resumed_blue": resumed_blue,
                 "resumed_red": resumed_red,
                 "stage_steps": list(stage_steps),
+                "red_stage_steps": list(red_stage_steps),
+                "sp_round_steps": list(sp_round_steps),
                 "self_play_steps": self_play_steps,
+                "self_play_mode": "symmetric_alternating_fsp",
+                "blue_build_mode": "rl",
+                "red_ppo_build_mode": "rl",
+                "red_scripted_build_mode": "standard",
                 "net_arch": net_arch,
+                "ppo_n_steps": ppo_n_steps,
                 "n_envs": args.n_envs,
                 "device": device_label,
                 "blue_rune_preset": args.blue_rune_preset,

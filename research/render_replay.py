@@ -148,6 +148,8 @@ def main() -> int:
     env = TopLaneMatchupEnv(
         blue_champ="Garen",
         red_champ=args.red_champ,
+        blue_build_mode="rl" if args.model is not None else "standard",
+        red_build_mode="rl" if args.opponent_model is not None else "standard",
         champion_stats_override={"Garen": garen_stats, args.red_champ: red_stats},
         calibration_weights=calibration_data,
         decision_dt=args.decision_dt,

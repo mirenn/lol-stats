@@ -1137,14 +1137,19 @@ def test_replay_aa_motion_cooldown_and_xp_level_up(tmp_path: Path) -> None:
 
 
 def test_v2_micro_obs_frame_stack_poke_aa_sidestep_and_dt() -> None:
-    # 1. Configurable decision_dt (0.5s default and 0.25s high-freq) & frame_stack
-    eng_05 = TopLaneSimEngine(decision_dt=DEFAULT_DECISION_DT, frame_stack=2, seed=50)
-    t0 = eng_05.t
-    obs1, _, _, _, _ = eng_05.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
-    assert math.isclose(eng_05.t, t0 + 0.5, rel_tol=1e-6)
+    # 1. Configurable decision_dt (0.4s default, 0.5s, and 0.25s high-freq) & frame_stack
+    assert math.isclose(DEFAULT_DECISION_DT, 0.4, rel_tol=1e-6)
+    eng_def = TopLaneSimEngine(decision_dt=DEFAULT_DECISION_DT, frame_stack=2, seed=50)
+    t0 = eng_def.t
+    obs1, _, _, _, _ = eng_def.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+    assert math.isclose(eng_def.t, t0 + 0.4, rel_tol=1e-6)
     assert len(obs1) == BASE_OBS_DIM * 2 == 208
     # Previous frame time (t=60 -> 0.0) sits in second stack slice; current frame sits in first slice
     assert obs1[0] > obs1[BASE_OBS_DIM]
+
+    eng_05 = TopLaneSimEngine(decision_dt=0.5, frame_stack=2, seed=50)
+    eng_05.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+    assert math.isclose(eng_05.t, 60.5, rel_tol=1e-6)
 
     eng_025 = TopLaneSimEngine(decision_dt=0.25, frame_stack=1, seed=50)
     obs_single, _, _, _, _ = eng_025.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
@@ -1588,6 +1593,104 @@ def test_aatrox_qe_simultaneous_and_eq_lock() -> None:
     assert len(cast_evs) == 2
     assert cast_evs[0]["skill"] == "Q1" and cast_evs[0].get("qe_combo") is True
     assert cast_evs[1]["skill"] == "E" and cast_evs[1].get("qe_combo") is True
+
+
+def test_v3_dt_04_replay_rounding_and_red_rl_shop(tmp_path: Path) -> None:
+    # 1. Replay frame timestamps round to 2 decimals so dt=0.4 and dt=0.25 play at uniform speed
+    for dt_val, expected_ts in (
+        (0.4, [60.4, 60.8, 61.2, 61.6, 62.0]),
+        (0.25, [60.25, 60.5, 60.75, 61.0, 61.25]),
+    ):
+        eng_dt = TopLaneSimEngine(decision_dt=dt_val, frame_stack=3, record_replay=True, seed=601)
+        for _ in range(5):
+            eng_dt.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+        ts = [fr["t"] for fr in eng_dt.replay_frames]
+        assert ts == expected_ts
+        for a, b in zip(ts, ts[1:]):
+            assert math.isclose(b - a, dt_val, abs_tol=1e-6)
+
+    # Full 14-minute rollout at dt=0.4 terminates cleanly at 840.0s (no float-drift overshoot)
+    eng_full = TopLaneSimEngine(decision_dt=0.4, frame_stack=3, seed=602)
+    steps = 0
+    done = False
+    while not done:
+        _, _, term, trunc, info = eng_full.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+        steps += 1
+        done = term or trunc
+    assert steps == 1950
+    assert math.isclose(eng_full.t, 840.0, abs_tol=1e-6)
+    assert info["t"] == 840.0
+
+    # 2. Default env keeps Scripted Red on standard mode; explicit red_build_mode="rl" unlocks Red SHOP_*
+    env_std = TopLaneMatchupEnv(blue_champ="Garen", red_champ="Ambessa", seed=603)
+    assert env_std.engine.champs[0].manual_shop is True
+    assert env_std.engine.champs[1].manual_shop is False
+
+    for rc, exp_offense_id in (
+        ("Ambessa", 3133),  # Caulfield's Warhammer (1050g)
+        ("KSante", 3067),   # Kindlegem (800g)
+        ("Aatrox", 3133),   # Caulfield's Warhammer (1050g)
+        ("Teemo", 3020),    # Sorcerer's Shoes (1100g)
+    ):
+        env_rl = TopLaneMatchupEnv(
+            agent_side=1,
+            blue_champ="Garen",
+            red_champ=rc,
+            blue_build_mode="rl",
+            red_build_mode="rl",
+            decision_dt=0.4,
+            frame_stack=3,
+            seed=604,
+        )
+        eng = env_rl.engine
+        eng.record_replay = True
+        red = eng.champs[1]
+        assert red.manual_shop is True
+        red.current_gold = 1200.0
+        items_before = list(red.items)
+        eng._complete_recall_and_shop(red, from_channel=True)
+        assert red.at_fountain()
+        assert red.items == items_before  # no auto-buy in RL mode
+
+        mask_r = eng.get_action_mask(1)
+        assert mask_r[Action.RECALL] is False
+        assert mask_r[Action.SHOP_OFFENSE] is True
+
+        eng.step(Action.HOLD_SPACE, Action.SHOP_OFFENSE, agent_side=1)
+        assert red.has_item(exp_offense_id)
+        assert red.shop_branch_counts.get("offense", 0) == 1
+        assert any(
+            ev.get("type") == "shop_buy" and ev.get("side") == 1 and ev.get("branch") == "offense"
+            for fr in eng.replay_frames
+            for ev in fr.get("events", [])
+        )
+
+    # 3. Playbook with red_build_mode="rl" reports RL branch ratios for both Blue and Red
+    def make_both_rl(s: int) -> TopLaneSimEngine:
+        return TopLaneMatchupEnv(
+            blue_champ="Garen",
+            red_champ="Ambessa",
+            blue_build_mode="rl",
+            red_build_mode="rl",
+            decision_dt=0.4,
+            frame_stack=3,
+            seed=s,
+        ).engine
+
+    pb_path = tmp_path / "both_rl_playbook.md"
+    report = generate_matchup_playbook(
+        make_both_rl,
+        ScriptedPolicy("Garen", profile="standard", seed=1),
+        ScriptedPolicy("Ambessa", profile="standard", seed=2),
+        n_episodes=2,
+        base_seed=700,
+        blue_label="PPO Garen",
+        red_label="PPO Ambessa",
+        output_path=pb_path,
+    )
+    assert pb_path.is_file()
+    assert report.count("ビルド分岐選択比率") == 2
+    assert "固定ビルドパス（自動購入）" not in report
 
 
 

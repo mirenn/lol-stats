@@ -375,7 +375,7 @@ class TopLaneSimEngine(
             n_sub = max(1, int(round(self.decision_dt / 0.5)))
             sub_dt = self.decision_dt / n_sub
         for _ in range(n_sub):
-            if self.t >= self.next_wave_time and self.t < self.end_time:
+            if self.t >= self.next_wave_time - 1e-9 and self.t < self.end_time - 1e-9:
                 self._spawn_wave()
                 self.next_wave_time += 30.0
 
@@ -398,7 +398,7 @@ class TopLaneSimEngine(
             self._last_snapshot_minute = curr_minute
 
         terminated = (
-            self.t >= self.end_time
+            self.t >= self.end_time - 1e-9
             or self.turrets[0].hp <= 0.0
             or self.turrets[1].hp <= 0.0
         )
@@ -430,7 +430,7 @@ class TopLaneSimEngine(
             reward += 1.5 * g_bonus + 0.8 * x_bonus
 
         info = {
-            "t": round(self.t, 1),
+            "t": round(self.t, 2),
             "gold_diff": round(c.total_gold - opp.total_gold, 1),
             "xp_diff": c.xp - opp.xp,
             "cs_diff": c.cs - opp.cs,
