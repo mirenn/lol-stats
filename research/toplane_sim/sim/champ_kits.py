@@ -87,7 +87,7 @@ class ChampionKitsMixin:
             if c.ksante_all_out_rem > 0.0 and dealt > 0.0:
                 c.hp = min(c.max_hp, c.hp + dealt * 0.10)
             c.ksante_mark_rem = 4.0
-            ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+            ten = opp.tenacity_mult()
             opp.slow_rem = max(opp.slow_rem, 0.6 * ten)
             if is_q3:
                 opp.suppress_rem = max(opp.suppress_rem, 0.45 * ten)
@@ -136,7 +136,7 @@ class ChampionKitsMixin:
             if c.ksante_all_out_rem > 0.0 and dealt > 0.0:
                 c.hp = min(c.max_hp, c.hp + dealt * 0.10)
             c.ksante_mark_rem = 4.0
-            ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+            ten = opp.tenacity_mult()
             opp.suppress_rem = max(opp.suppress_rem, 0.50 * ten)
         self._log_replay_event({
             "type": "cast",
@@ -161,7 +161,11 @@ class ChampionKitsMixin:
         })
 
     def _cast_r_ksante(self, c: ChampionState, opp: ChampionState) -> None:
-        if c.resource < c.kit.r_cost or dist_2d(c.pos, c.lat, opp.pos, opp.lat) > R_KSANTE_RANGE:
+        if (
+            c.resource < c.kit.r_cost
+            or dist_2d(c.pos, c.lat, opp.pos, opp.lat) > R_KSANTE_RANGE
+            or not self._can_see(c, opp)
+        ):
             return
         self._face_target(c, opp.pos, opp.lat)
         c.resource -= c.kit.r_cost
@@ -256,7 +260,7 @@ class ChampionKitsMixin:
             self._aatrox_vamp_heal(c, dealt)
             c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - (4.0 if sweet_spot else 2.0))
             if sweet_spot:
-                ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+                ten = opp.tenacity_mult()
                 opp.suppress_rem = max(opp.suppress_rem, 0.25 * ten)
                 opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
 
@@ -290,7 +294,7 @@ class ChampionKitsMixin:
             dealt = self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
             self._aatrox_vamp_heal(c, dealt)
             c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - 2.0)
-            ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+            ten = opp.tenacity_mult()
             opp.slow_rem = max(opp.slow_rem, 1.5 * ten)
             c.aatrox_w_tether_rem = 1.5
             c.aatrox_w_anchor_pos = opp.pos
@@ -371,17 +375,18 @@ class ChampionKitsMixin:
         })
 
     def _cast_q_teemo(self, c: ChampionState, opp: ChampionState) -> None:
-        if c.resource < c.kit.q_cost or opp.is_dead:
+        if c.resource < c.kit.q_cost or opp.is_dead or not self._can_see(c, opp):
             return
         dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
         if dist > TEEMO_Q_RANGE:
             return
+        self._reveal_if_in_bush(c)
         c.resource -= c.kit.q_cost
         c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
         self._face_target(c, opp.pos, opp.lat)
         raw = 80.0 + 45.0 * (c.q_rank - 1) + 0.70 * c.total_ap()
         self._deal_damage_to_champ(c.side, opp, raw, damage_type="magic")
-        ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+        ten = opp.tenacity_mult()
         blind_dur = (2.0 + 0.25 * (c.q_rank - 1)) * ten
         opp.blind_rem = max(opp.blind_rem, blind_dur)
         self._log_replay_event({

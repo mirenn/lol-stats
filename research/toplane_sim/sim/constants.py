@@ -47,6 +47,10 @@ TEEMO_Q_RANGE = 0.056
 TEEMO_R_RANGE = 0.048
 TEEMO_TRAP_TRIGGER_RANGE = 0.018
 MINION_BODY_RADIUS = 0.010
+BUSH_REVEAL_DURATION = 1.5
+WARD_COOLDOWN = 90.0
+WARD_DURATION = 60.0
+WARD_CAST_RANGE = 0.085
 
 XP_THRESHOLDS: tuple[int, ...] = (
     0,     # Lv 1
@@ -62,12 +66,12 @@ XP_THRESHOLDS: tuple[int, ...] = (
     7300,  # Lv 11
 )
 
-SIM_VERSION = "v2"
+SIM_VERSION = "v3"
 DEFAULT_DECISION_DT = 0.5
 DEFAULT_FRAME_STACK = 2
-BASE_OBS_DIM = 76 + MAX_CHAMPION_SLOTS
+BASE_OBS_DIM = 88 + MAX_CHAMPION_SLOTS
 OBS_DIM = BASE_OBS_DIM * DEFAULT_FRAME_STACK
-NUM_ACTIONS = 14
+NUM_ACTIONS = 19
 
 
 class Action(IntEnum):
@@ -85,6 +89,26 @@ class Action(IntEnum):
     BUSH_STEP = 11
     POKE_AA = 12
     SIDESTEP = 13
+    WARD_BUSH = 14
+    SHOP_OFFENSE = 15
+    SHOP_ARMOR = 16
+    SHOP_MR = 17
+    SHOP_ANTIHEAL = 18
+
+
+SHOP_ACTIONS: tuple[Action, ...] = (
+    Action.SHOP_OFFENSE,
+    Action.SHOP_ARMOR,
+    Action.SHOP_MR,
+    Action.SHOP_ANTIHEAL,
+)
+
+SHOP_ACTION_TO_BRANCH: dict[Action, str] = {
+    Action.SHOP_OFFENSE: "offense",
+    Action.SHOP_ARMOR: "armor",
+    Action.SHOP_MR: "mr",
+    Action.SHOP_ANTIHEAL: "antiheal",
+}
 
 
 ACTION_NAMES: tuple[str, ...] = (
@@ -102,4 +126,9 @@ ACTION_NAMES: tuple[str, ...] = (
     "BUSH_STEP",
     "POKE_AA",
     "SIDESTEP",
+    "WARD_BUSH",
+    "SHOP_OFFENSE",
+    "SHOP_ARMOR",
+    "SHOP_MR",
+    "SHOP_ANTIHEAL",
 )

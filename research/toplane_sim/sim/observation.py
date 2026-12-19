@@ -13,7 +13,11 @@ from .constants import (
     LANE_UNITS_PER_NORM,
     NUM_ACTIONS,
     RED_TURRET_POS,
+    SHOP_ACTION_TO_BRANCH,
+    SHOP_ACTIONS,
+    TOP_BUSHES,
     TURRET_RANGE,
+    WARD_CAST_RANGE,
     XP_THRESHOLDS,
 )
 from .entities import (
@@ -55,6 +59,9 @@ class ObservationMixin:
                         "lat": round(c.lat, 3),
                         "facing": round(c.facing, 3),
                         "in_bush": c.in_bush,
+                        "hidden": (not c.is_dead) and (not self._can_see(self.champs[1 - c.side], c)),
+                        "bush_reveal": round(c.bush_reveal_rem, 1),
+                        "ward_cd": round(c.ward_cd, 1),
                         "hp": round(c.hp, 1),
                         "max_hp": round(c.max_hp, 1),
                         "shield": round(c.shield, 1),
@@ -151,6 +158,17 @@ class ObservationMixin:
                     }
                     for tr in self.traps
                 ],
+                "wards": [
+                    {
+                        "uid": w.uid,
+                        "side": w.side,
+                        "bush": w.bush_idx,
+                        "pos": round(w.pos, 4),
+                        "lat": round(w.lat, 3),
+                        "rem": round(w.rem, 1),
+                    }
+                    for w in self.wards
+                ],
                 "events": list(self._pending_events),
             }
         )
@@ -170,6 +188,7 @@ class ObservationMixin:
             return mask
 
         dist_opp = dist_2d(c.pos, c.lat, opp.pos, opp.lat) if not opp.is_dead else 1.0
+        opp_visible = self._can_see(c, opp)
         at_fountain = c.at_fountain()
         has_energy_q = (
             (c.champion_key == "Ambessa" and c.ambessa_q2_window > 0.0)
@@ -186,6 +205,7 @@ class ObservationMixin:
             and has_energy_q
             and c.silence_rem <= 0.0
             and dist_opp <= 0.16
+            and (opp_visible or c.champion_key != "Teemo")
         )
         mask[Action.DEFENSIVE_W] = (
             c.w_rank > 0
@@ -227,13 +247,14 @@ class ObservationMixin:
             or (dist_opp <= 0.10 and c.hp < c.max_hp * 0.85)
             or (c.attacked_enemy_champ_timer > 0.0 and c.hp < c.max_hp * 0.80)
         )
-        mask[Action.RECALL] = (at_fountain and can_buy) or (
+        mask[Action.RECALL] = (at_fountain and (not c.manual_shop) and can_buy) or (
             s_self >= 0.20 and (can_buy or needs_heal) and (safe_recall_spot or can_continue_recall)
         )
         mask[Action.TELEPORT_LANE] = (c.summoner_spell == "tp") and at_fountain and c.tp_cd <= 0.0
         mask[Action.BUSH_STEP] = 0.26 <= c.pos <= 0.74
         mask[Action.POKE_AA] = (
             not opp.is_dead
+            and opp_visible
             and not at_fountain
             and c.e_spin_rem <= 0.0
             and dist_opp <= max(0.095, c.aa_range() + 0.05)
@@ -244,6 +265,27 @@ class ObservationMixin:
             and not at_fountain
             and dist_opp <= 0.14
         )
+        has_wardable_bush = any(
+            (not self._has_active_ward_in_bush(c.side, i))
+            and dist_2d(c.pos, c.lat, (tb[0] + tb[1]) * 0.5, -0.78) <= WARD_CAST_RANGE + 0.045
+            for i, tb in enumerate(TOP_BUSHES)
+        )
+        mask[Action.WARD_BUSH] = (
+            not at_fountain
+            and c.ward_cd <= 0.0
+            and 0.30 <= c.pos <= 0.70
+            and has_wardable_bush
+        )
+        any_shop_valid = False
+        for s_act in SHOP_ACTIONS:
+            branch = SHOP_ACTION_TO_BRANCH[s_act]
+            valid_shop = at_fountain and self._can_afford_branch(c, branch)
+            mask[s_act] = valid_shop
+            if valid_shop:
+                any_shop_valid = True
+        if at_fountain and c.manual_shop and any_shop_valid and c.current_gold >= 700.0:
+            mask[Action.PUSH_WAVE] = False
+            mask[Action.FREEZE_THIN] = False
         if at_fountain and c.hp < c.max_hp * 0.92:
             mask[Action.HOLD_SPACE] = True
         return mask
@@ -421,6 +463,19 @@ class ObservationMixin:
             1.0 if (opp.summoner_spell == "tp" and opp.tp_cd <= 0.0) else 0.0,
             1.0 if c.grievous_rem > 0.0 else 0.0,
             turret_aggro_danger,
+            # v3 vision & build-branching observations (indices 76..87)
+            _clip(c.bonus_ad() / 100.0, 0.0, 2.0),
+            _clip(c.total_armor() / 200.0, 0.0, 2.0),
+            _clip(c.total_mr() / 200.0, 0.0, 2.0),
+            1.0 if c.has_grievous_item() else 0.0,
+            1.0 if c.at_fountain() else 0.0,
+            1.0 if c.ward_cd <= 0.0 else 0.0,
+            _clip(opp.total_ad() / 200.0, 0.0, 2.0),
+            _clip(opp.total_ap() / 200.0, 0.0, 2.0),
+            _clip(opp.total_armor() / 200.0, 0.0, 2.0),
+            _clip(opp.total_mr() / 200.0, 0.0, 2.0),
+            1.0 if self._can_see(c, opp) else 0.0,
+            1.0 if (not c.is_dead and not self._can_see(opp, c)) else 0.0,
         ]
         opp_slot = CHAMPION_SLOT_ID.get(opp.champion_key, -1)
         obs.extend(1.0 if i == opp_slot else 0.0 for i in range(MAX_CHAMPION_SLOTS))

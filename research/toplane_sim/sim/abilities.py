@@ -96,15 +96,16 @@ class AbilitiesMixin:
             if not opp.is_dead:
                 self._face_target(c, opp.pos, opp.lat)
             aa_reset = False
-            if dist <= GAREN_Q_RANGE and not opp.is_dead:
+            if dist <= GAREN_Q_RANGE and not opp.is_dead and self._can_see(c, opp):
                 aa_reset = c.aa_cd > 0.05
+                self._reveal_if_in_bush(c)
                 if c.blind_rem > 0.0:
                     missed = True
                 else:
                     hit = True
                     raw = 30.0 + 30.0 * (c.q_rank - 1) + 1.50 * c.total_ad()
                     self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical", is_aa=True)
-                    ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+                    ten = opp.tenacity_mult()
                     opp.silence_rem = max(opp.silence_rem, 1.5 * ten)
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                 c.last_aa_target = "champ"
@@ -276,7 +277,7 @@ class AbilitiesMixin:
                     damage_type="physical",
                     armor_pen_pct=0.12 * c.ambessa_r_passive,
                 )
-                opp.slow_rem = max(opp.slow_rem, 1.5 * (0.90 if opp.runes.shard_defense == "tenacity" else 1.0))
+                opp.slow_rem = max(opp.slow_rem, 1.5 * opp.tenacity_mult())
                 if c.ambessa_r_passive > 0:
                     c.hp = min(c.max_hp, c.hp + dealt * 0.10)
                 self._apply_eclipse_proc(c, opp)
@@ -298,9 +299,11 @@ class AbilitiesMixin:
             c.summoner_spell == "ignite"
             and c.ignite_cd <= 0.0
             and not opp.is_dead
+            and self._can_see(c, opp)
             and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= 0.065
             and (opp.hp / max(1.0, opp.max_hp)) < 0.45
         ):
+            self._reveal_if_in_bush(c)
             c.ignite_cd = 180.0
             opp.ignite_dot_rem = 5.0
             opp.ignite_dps = (70.0 + 20.0 * c.level) / 5.0
@@ -311,7 +314,7 @@ class AbilitiesMixin:
             return
         dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
         if c.champion_key == "Garen":
-            if dist > GAREN_R_RANGE:
+            if dist > GAREN_R_RANGE or not self._can_see(c, opp):
                 return
             self._face_target(c, opp.pos, opp.lat)
             c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()

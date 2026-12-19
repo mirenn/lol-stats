@@ -339,6 +339,8 @@ frames.forEach((f, idx) => {
       ev.type === "kill" ||
       ev.type === "plate" ||
       ev.type === "recall_done" ||
+      ev.type === "shop_buy" ||
+      ev.type === "ward_place" ||
       ev.type === "bush_aggro_drop" ||
       isKeyLv ||
       (ev.type === "cast" && ev.skill === "R");
@@ -354,6 +356,7 @@ frames.forEach((f, idx) => {
         ev.type === "kill" ? (ev.side === 0 ? "#3b82f6" : "#ef4444")
         : ev.type === "plate" ? "#f59e0b"
         : ev.type === "level_up" ? ((ev.level === 2 || ev.level === 6) && ev.first ? "#fde047" : "#c084fc")
+        : ev.type === "ward_place" ? "#facc15"
         : ev.type === "bush_aggro_drop" ? "#22c55e"
         : "#10b981";
       dot.title = ev.type === "level_up"
@@ -378,8 +381,18 @@ frames.forEach((f, idx) => {
     } else if (ev.type === "recall_done") {
       const who = ev.side === 0 ? metaBlue : metaRed;
       const bought = (ev.items || []).map((id) => itemNames[String(id)] || id).join(", ");
-      desc = `${who} Shop: ${bought || "Heal"}`;
+      desc = `${who} Recall: ${bought || "Fountain"}`;
       col = "#34d399";
+    } else if (ev.type === "shop_buy") {
+      const who = ev.side === 0 ? metaBlue : metaRed;
+      const bought = (ev.items || []).map((id) => itemNames[String(id)] || id).join(", ");
+      const br = ev.branch ? ` [${String(ev.branch).toUpperCase()}]` : "";
+      desc = `${who} Shop${br}: ${bought}`;
+      col = "#2dd4bf";
+    } else if (ev.type === "ward_place") {
+      const who = ev.side === 0 ? metaBlue : metaRed;
+      desc = `${who} Ward Bush #${(ev.bush ?? 0) + 1}`;
+      col = "#fde047";
     } else if (ev.type === "bush_aggro_drop") {
       const who = ev.side === 0 ? metaBlue : metaRed;
       desc = `${who} Bush Aggro Drop`;

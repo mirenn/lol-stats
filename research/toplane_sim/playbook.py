@@ -81,6 +81,9 @@ class _SideCollector:
         self.first_shop_secs: list[float] = []
         self.first_shop_bundles: Counter[str] = Counter()
         self.all_bought_items: Counter[str] = Counter()
+        self.item_episodes: Counter[str] = Counter()
+        self.shop_branches: Counter[str] = Counter()
+        self.ward_uses = 0
         self.second_recall_secs: list[float] = []
         self.cond_trials: dict[str, int] = defaultdict(int)
         self.cond_commits: dict[str, int] = defaultdict(int)
@@ -531,10 +534,17 @@ def generate_matchup_playbook(
                 col.first_shop_bundles[_format_item_list(list(shop_recalls[0]["items"]))] += 1
                 if len(shop_recalls) >= 2:
                     col.second_recall_secs.append(float(shop_recalls[1]["t"]))
+            ep_items: set[str] = set()
             for rc in c.recalls:
                 for iid in rc.get("items", []):
                     name = ITEMS[iid].name if iid in ITEMS else str(iid)
                     col.all_bought_items[name] += 1
+                    ep_items.add(name)
+            for name in ep_items:
+                col.item_episodes[name] += 1
+            for br, cnt in c.shop_branch_counts.items():
+                col.shop_branches[br] += cnt
+            col.ward_uses += c.action_counts.get(int(Action.WARD_BUSH), 0)
 
     b_col, r_col = collectors
     eng0 = engine_factory(base_seed)
@@ -627,14 +637,28 @@ def generate_matchup_playbook(
     ])
     for col in (b_col, r_col):
         top_first = ", ".join(f"`{k}` ({v}回)" for k, v in col.first_shop_bundles.most_common(3)) or "記録なし"
-        top_all = ", ".join(f"`{k}` ({v}回)" for k, v in col.all_bought_items.most_common(5)) or "記録なし"
+        top_all = ", ".join(
+            f"`{k}` ({col.item_episodes.get(k, 0) / max(1, n_episodes) * 100:.0f}% / {v}回)"
+            for k, v in col.all_bought_items.most_common(6)
+        ) or "記録なし"
+        branch_total = sum(col.shop_branches.values())
+        if branch_total > 0:
+            branch_labels = {"offense": "火力/MS", "armor": "物理防御(AR)", "mr": "魔法防御(MR)", "antiheal": "回復阻害(GW)"}
+            branch_str = " / ".join(
+                f"{branch_labels.get(br, br)} `{cnt / branch_total * 100:.1f}%`"
+                for br, cnt in col.shop_branches.most_common()
+            )
+        else:
+            branch_str = "固定ビルドパス（自動購入）"
         rec2_str = f"{mean(col.second_recall_secs):.1f}s" if col.second_recall_secs else "N/A"
         first_s_str = f"{mean(col.first_shop_secs):.1f}s" if col.first_shop_secs else "N/A"
         lines.extend([
             f"### {col.label}",
             f"- **初回購入タイミング**: 平均 `{first_s_str}` / 2回目購入平均 `{rec2_str}`",
+            f"- **ビルド分岐選択比率**: {branch_str}",
             f"- **主な初回購入セット**: {top_first}",
-            f"- **14分までの頻出購入アイテム**: {top_all}",
+            f"- **14分までの頻出購入アイテム（採用試合率）**: {top_all}",
+            f"- **ブッシュワード使用回数**: 試合平均 `{col.ward_uses / max(1, n_episodes):.2f}` 回",
             "",
         ])
 

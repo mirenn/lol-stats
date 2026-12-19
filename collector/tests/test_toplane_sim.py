@@ -400,13 +400,18 @@ def test_replay_recording_and_html_export(tmp_path: Path) -> None:
 
 
 def test_2d_bush_aggro_drop_and_3d_replay(tmp_path: Path) -> None:
-    assert SIM_VERSION == "v2"
-    assert BASE_OBS_DIM == 76 + MAX_CHAMPION_SLOTS == 92
-    assert OBS_DIM == BASE_OBS_DIM * DEFAULT_FRAME_STACK == 184
-    assert NUM_ACTIONS == 14
+    assert SIM_VERSION == "v3"
+    assert BASE_OBS_DIM == 88 + MAX_CHAMPION_SLOTS == 104
+    assert OBS_DIM == BASE_OBS_DIM * DEFAULT_FRAME_STACK == 208
+    assert NUM_ACTIONS == 19
     assert Action.BUSH_STEP == 11
     assert Action.POKE_AA == 12
     assert Action.SIDESTEP == 13
+    assert Action.WARD_BUSH == 14
+    assert Action.SHOP_OFFENSE == 15
+    assert Action.SHOP_ARMOR == 16
+    assert Action.SHOP_MR == 17
+    assert Action.SHOP_ANTIHEAL == 18
     assert len(TOP_BUSHES) == 3
 
     assert math.isclose(dist_2d(0.4, 0.0, 0.5, 0.0), 0.1, rel_tol=1e-6)
@@ -982,8 +987,8 @@ def test_universal_multi_matchup_env_obs_slots_replay_and_playbook(tmp_path: Pat
         rc = info["red_champ"]
         seen_reds.add(rc)
         slot = CHAMPION_SLOT_ID[rc]
-        one_hot = list(obs[76:BASE_OBS_DIM])
-        assert len(obs) == OBS_DIM == 184
+        one_hot = list(obs[BASE_OBS_DIM - MAX_CHAMPION_SLOTS : BASE_OBS_DIM])
+        assert len(obs) == OBS_DIM == 208
         assert len(one_hot) == MAX_CHAMPION_SLOTS == 16
         assert one_hot[slot] == 1.0
         assert sum(one_hot) == 1.0
@@ -1137,14 +1142,14 @@ def test_v2_micro_obs_frame_stack_poke_aa_sidestep_and_dt() -> None:
     t0 = eng_05.t
     obs1, _, _, _, _ = eng_05.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
     assert math.isclose(eng_05.t, t0 + 0.5, rel_tol=1e-6)
-    assert len(obs1) == BASE_OBS_DIM * 2 == 184
+    assert len(obs1) == BASE_OBS_DIM * 2 == 208
     # Previous frame time (t=60 -> 0.0) sits in second stack slice; current frame sits in first slice
     assert obs1[0] > obs1[BASE_OBS_DIM]
 
     eng_025 = TopLaneSimEngine(decision_dt=0.25, frame_stack=1, seed=50)
     obs_single, _, _, _, _ = eng_025.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
     assert math.isclose(eng_025.t, 60.25, rel_tol=1e-6)
-    assert len(obs_single) == BASE_OBS_DIM == 92
+    assert len(obs_single) == BASE_OBS_DIM == 104
 
     # 2. Trading stance observations: opp_just_aa_minion, opp_aa_cd, low_hp_allies, aggro
     eng = TopLaneSimEngine(decision_dt=0.5, frame_stack=2, seed=51)
@@ -1324,6 +1329,175 @@ def test_teemo_ranged_blind_poison_traps_replay_and_playbook(tmp_path: Path) -> 
     )
     assert pb_path.is_file()
     assert "ブラインド" in report
+
+
+def test_v3_bush_vision_denial_and_stealth_ward(tmp_path: Path) -> None:
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="Teemo",
+        blue_build_mode="rl",
+        record_replay=True,
+        seed=301,
+    )
+    garen, teemo = eng.champs[0], eng.champs[1]
+    eng._grant_xp(teemo, 1200)  # Lv4 with Q/W/E
+    eng._grant_xp(garen, 1200)
+
+    # Put Garen inside center bush (idx=1: pos 0.475..0.525, lat -1.0..-0.58) and Teemo outside in range
+    garen.pos, garen.lat = 0.500, -0.78
+    garen.in_bush = True
+    garen.bush_reveal_rem = 0.0
+    teemo.pos, teemo.lat = 0.515, -0.25
+    teemo.in_bush = False
+
+    assert bush_index(garen.pos, garen.lat) == 1
+    assert bush_index(teemo.pos, teemo.lat) == -1
+    assert eng._can_see(teemo, garen) is False
+    assert eng._can_see(garen, teemo) is True
+
+    # Teemo cannot AA or Q Garen while Garen is hidden in bush
+    mask_t = eng.get_action_mask(1)
+    assert mask_t[Action.POKE_AA] is False
+    assert mask_t[Action.TRADE_Q] is False
+    assert mask_t[Action.WARD_BUSH] is True
+
+    hp_before = garen.hp
+    teemo.aa_cd = 0.0
+    teemo.q_cd = 0.0
+    eng._perform_aa(teemo, garen, None, 0.5)
+    eng._cast_q(teemo, garen)
+    assert garen.hp == hp_before
+    assert garen.blind_rem == 0.0
+
+    # AoE skill (Garen E) still hits across bush boundary and reveals attacker
+    hp_t_before = teemo.hp
+    teemo.pos, teemo.lat = 0.505, -0.40  # within GAREN_E_RANGE (0.034)
+    garen.e_cd = 0.0
+    eng._cast_e(garen, teemo)
+    eng._step_champ_timers_and_dots(garen, teemo, 0.5)
+    assert teemo.hp < hp_t_before
+    assert garen.bush_reveal_rem > 0.0
+    assert eng._can_see(teemo, garen) is True
+
+    # Expire reveal -> Garen is unseen again
+    garen.bush_reveal_rem = 0.0
+    assert eng._can_see(teemo, garen) is False
+
+    # Teemo drops Stealth Ward into Garen's bush -> reveals Garen and enables AA & Q
+    teemo.ward_cd = 0.0
+    eng.step(Action.BUSH_STEP, Action.WARD_BUSH)
+    assert len(eng.wards) == 1
+    assert eng.wards[0].side == 1 and eng.wards[0].bush_idx == 1
+    assert teemo.ward_cd > 80.0
+    assert eng._can_see(teemo, garen) is True
+
+    hp_before_ward_q = garen.hp
+    teemo.q_cd = 0.0
+    teemo.resource = teemo.max_resource
+    eng._cast_q(teemo, garen)
+    assert garen.hp < hp_before_ward_q
+    assert garen.blind_rem > 0.0
+
+    # 3D replay records hidden state, wards, and ward_place event
+    assert any("wards" in fr and len(fr["wards"]) > 0 for fr in eng.replay_frames)
+    assert any(
+        ev.get("type") == "ward_place"
+        for fr in eng.replay_frames
+        for ev in fr.get("events", [])
+    )
+    out_3d = tmp_path / "v3_vision_3d.html"
+    replay_payload = {
+        "meta": {"blue_champ": "Garen", "red_champ": "Teemo", "sim_version": SIM_VERSION},
+        "action_names": [],
+        "items": {},
+        "frames": eng.replay_frames,
+    }
+    render_replay_3d_html(replay_payload, out_3d)
+    html_txt = out_3d.read_text(encoding="utf-8")
+    for marker in ("wardPool", "UNSEEN", "ward_place", "shop_buy"):
+        assert marker in html_txt
+
+
+def test_v3_rl_shop_actions_items_and_playbook(tmp_path: Path) -> None:
+    env = TopLaneMatchupEnv(
+        blue_champ="Garen",
+        red_champ="Teemo",
+        seed=401,
+    )
+    eng = env.engine
+    garen, teemo = eng.champs[0], eng.champs[1]
+    assert garen.manual_shop is True
+
+    # Outside fountain: all SHOP_* actions are strictly masked out
+    mask_lane = eng.get_action_mask(0)
+    for act in (Action.SHOP_OFFENSE, Action.SHOP_ARMOR, Action.SHOP_MR, Action.SHOP_ANTIHEAL):
+        assert mask_lane[act] is False
+
+    # Recall completion moves to fountain without auto-buying in RL mode
+    garen.current_gold = 1300.0
+    items_before = list(garen.items)
+    eng._complete_recall_and_shop(garen, from_channel=True)
+    assert garen.at_fountain()
+    assert garen.items == items_before  # no auto-buy!
+
+    mask_fountain = eng.get_action_mask(0)
+    assert mask_fountain[Action.RECALL] is False
+    for act in (Action.SHOP_OFFENSE, Action.SHOP_ARMOR, Action.SHOP_MR, Action.SHOP_ANTIHEAL):
+        assert mask_fountain[act] is True
+
+    # Choose SHOP_MR with 1300g -> immediately buys Mercury's Treads (3111, 1250g)
+    eng.step(Action.SHOP_MR, Action.HOLD_SPACE)
+    assert garen.has_item(3111)
+    assert garen.shop_branch_counts.get("mr", 0) == 1
+    assert math.isclose(garen.tenacity_mult(), 0.70, rel_tol=1e-4)
+
+    # Boot exclusivity: Plated Steelcaps (3047) cannot be purchased once Mercury's Treads is owned
+    garen.current_gold = 1500.0
+    assert eng._is_item_owned_or_superseded(garen, 3047) is True
+    assert eng._is_item_owned_or_superseded(garen, 1001) is True
+
+    # Next SHOP_MR with 1250g -> Spectre's Cowl (3211), then +1550g -> Force of Nature (4401)
+    garen.current_gold = 1250.0
+    eng.step(Action.SHOP_MR, Action.HOLD_SPACE)
+    assert garen.has_item(3211)
+    # Spectre's Cowl triggers post-damage sustain
+    garen.cowl_regen_rem = 0.0
+    eng._deal_damage_to_champ(1, garen, 50.0, damage_type="magic")
+    assert garen.cowl_regen_rem == 8.0
+
+    garen.current_gold = 1550.0
+    eng.step(Action.SHOP_MR, Action.HOLD_SPACE)
+    assert garen.has_item(4401)
+    assert not garen.has_item(3211)
+
+    # SHOP_ANTIHEAL without armor components -> Executioner's Calling (3123) + physical GW proc
+    garen.current_gold = 800.0
+    eng.step(Action.SHOP_ANTIHEAL, Action.HOLD_SPACE)
+    assert garen.has_item(3123)
+    assert garen.has_grievous_item() is True
+    teemo.grievous_rem = 0.0
+    eng._deal_damage_to_champ(0, teemo, 40.0, damage_type="physical")
+    assert teemo.grievous_rem >= 3.0
+
+    # Playbook reports build branch breakdown and ward stats
+    def make_eng(s: int) -> TopLaneSimEngine:
+        return TopLaneMatchupEnv(blue_champ="Garen", red_champ="Teemo", seed=s).engine
+
+    pb_path = tmp_path / "v3_playbook.md"
+    report = generate_matchup_playbook(
+        make_eng,
+        ScriptedPolicy("Garen", profile="standard", seed=1),
+        ScriptedPolicy("Teemo", profile="standard", seed=2),
+        n_episodes=2,
+        base_seed=600,
+        blue_label="RL Garen",
+        red_label="Scripted Teemo",
+        output_path=pb_path,
+    )
+    assert pb_path.is_file()
+    assert "ビルド分岐選択比率" in report
+    assert "ブッシュワード使用回数" in report
+
 
 
 

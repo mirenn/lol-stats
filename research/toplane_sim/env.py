@@ -48,7 +48,7 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         red_skill_order: tuple[str, ...] | None = None,
         blue_starting_item: int | None = None,
         red_starting_item: int | None = None,
-        blue_build_mode: str = "standard",
+        blue_build_mode: str = "rl",
         red_build_mode: str = "standard",
         blue_runes: RuneConfig | None = None,
         red_runes: RuneConfig | None = None,

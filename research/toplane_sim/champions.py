@@ -49,6 +49,7 @@ class ItemSpec:
     move_speed: float = 0.0
     lifesteal: float = 0.0
     aa_reduction_pct: float = 0.0
+    tenacity_pct: float = 0.0
     thorns_damage: float = 0.0
     grievous_wounds: bool = False
     is_starter: bool = False
@@ -440,7 +441,34 @@ ITEMS: dict[int, ItemSpec] = {
         cost=1250,
         mr=20.0,
         move_speed=45.0,
-        replaces=(1001,),
+        tenacity_pct=0.30,
+        replaces=(1001, 1033),
+    ),
+    1033: ItemSpec(1033, "Null-Magic Mantle", cost=400, mr=20.0),
+    3123: ItemSpec(
+        3123,
+        "Executioner's Calling",
+        cost=800,
+        ad=15.0,
+        grievous_wounds=True,
+        replaces=(1036,),
+    ),
+    3211: ItemSpec(
+        3211,
+        "Spectre's Cowl",
+        cost=1250,
+        hp=200.0,
+        mr=35.0,
+        replaces=(1028, 1033),
+    ),
+    4401: ItemSpec(
+        4401,
+        "Force of Nature",
+        cost=2800,
+        hp=400.0,
+        mr=55.0,
+        move_speed=20.0,
+        replaces=(3211, 1028, 1033),
     ),
     3115: ItemSpec(
         3115,
@@ -502,6 +530,42 @@ CHAMPION_BUILD_PATHS: dict[str, dict[str, tuple[int, ...]]] = {
     "KSante": KSANTE_BUILD_PATHS,
     "Aatrox": AATROX_BUILD_PATHS,
     "Teemo": TEEMO_BUILD_PATHS,
+}
+
+BOOTS_UPGRADE_IDS: frozenset[int] = frozenset({3047, 3111, 3020})
+
+# RL shop branch paths (ordered by component -> upgrade tier; engine selects the best affordable item)
+CHAMPION_SHOP_BRANCHES: dict[str, dict[str, tuple[int, ...]]] = {
+    "Garen": {
+        "offense": (1001, 1036, 1028, 3044, 6631, 3071),
+        "armor": (1029, 1001, 3047, 1031, 3075),
+        "mr": (1033, 1001, 3111, 1028, 3211, 4401),
+        "antiheal": (3123, 3076, 3075),
+    },
+    "Ambessa": {
+        "offense": (1036, 1001, 3133, 6692, 3071),
+        "armor": (1029, 1001, 3047, 1031, 3075),
+        "mr": (1033, 1001, 3111, 1028, 3211, 4401),
+        "antiheal": (3123, 3076, 3075),
+    },
+    "KSante": {
+        "offense": (1028, 1001, 3067, 6662, 6665),
+        "armor": (1029, 1001, 3047, 1031, 6662, 3075),
+        "mr": (1033, 1001, 3111, 3211, 4401, 6665),
+        "antiheal": (3076, 3075),
+    },
+    "Aatrox": {
+        "offense": (1036, 1001, 3133, 6692, 6610, 3071),
+        "armor": (1029, 1001, 3047, 1031, 3075),
+        "mr": (1033, 1001, 3111, 1028, 3211, 4401),
+        "antiheal": (3123, 3076, 3075),
+    },
+    "Teemo": {
+        "offense": (1052, 1001, 1043, 1026, 3020, 3115, 3147, 6653),
+        "armor": (1029, 1001, 3047, 1031),
+        "mr": (1033, 1001, 3111, 3211, 4401),
+        "antiheal": (3076, 3123),
+    },
 }
 
 

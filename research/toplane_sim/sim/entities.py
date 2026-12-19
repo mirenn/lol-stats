@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+from typing import Any
 
 from ..champions import (
     ChampionBaseStats,
@@ -66,6 +67,16 @@ class TrapEntity:
 
 
 @dataclass(slots=True)
+class WardEntity:
+    uid: int
+    side: int
+    bush_idx: int
+    pos: float
+    lat: float
+    rem: float = 60.0
+
+
+@dataclass(slots=True)
 class ChampionState:
     side: int
     champion_key: str
@@ -107,6 +118,8 @@ class ChampionState:
     flash_cd: float = 0.0
     ignite_cd: float = 0.0
     tp_cd: float = 0.0
+    ward_cd: float = 0.0
+    bush_reveal_rem: float = 0.0
 
     # Skill ranks
     q_rank: int = 0
@@ -150,9 +163,11 @@ class ChampionState:
     tp_channel: float = 0.0
     respawn_timer: float = 0.0
     dshield_regen_rem: float = 0.0
+    cowl_regen_rem: float = 0.0
     grievous_rem: float = 0.0
     ignite_dot_rem: float = 0.0
     ignite_dps: float = 0.0
+    manual_shop: bool = False
 
     # Runes & Summoner Spell
     runes: RuneConfig = field(default_factory=RuneConfig)
@@ -179,6 +194,7 @@ class ChampionState:
     recalls: list[dict[str, Any]] = field(default_factory=list)
     skill_history: list[str] = field(default_factory=list)
     action_counts: dict[int, int] = field(default_factory=dict)
+    shop_branch_counts: dict[str, int] = field(default_factory=dict)
 
     @property
     def is_dead(self) -> bool:
@@ -341,6 +357,17 @@ class ChampionState:
 
     def has_item(self, item_id: int) -> bool:
         return item_id in self.items
+
+    def has_grievous_item(self) -> bool:
+        return any(ITEMS[iid].grievous_wounds for iid in self.items if iid in ITEMS)
+
+    def tenacity_mult(self) -> float:
+        mult = 0.90 if self.runes.shard_defense == "tenacity" else 1.0
+        for iid in self.items:
+            spec = ITEMS.get(iid)
+            if spec and spec.tenacity_pct > 0.0:
+                mult *= max(0.3, 1.0 - spec.tenacity_pct)
+        return mult
 
     def aa_mitigation_mult(self) -> float:
         reduction = sum(ITEMS[iid].aa_reduction_pct for iid in self.items if iid in ITEMS)

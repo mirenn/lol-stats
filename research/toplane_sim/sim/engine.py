@@ -25,6 +25,7 @@ from .entities import (
     MinionEntity,
     TrapEntity,
     TurretState,
+    WardEntity,
 )
 from .abilities import AbilitiesMixin
 from .champ_kits import ChampionKitsMixin
@@ -87,6 +88,8 @@ class TopLaneSimEngine(
         self.red_skill_order = red_skill_order or CHAMPION_KITS[red_champ].default_skill_order
         self.blue_starting_item = blue_starting_item
         self.red_starting_item = red_starting_item
+        self.blue_build_mode = blue_build_mode
+        self.red_build_mode = red_build_mode
         self.blue_build_path = CHAMPION_BUILD_PATHS[blue_champ].get(
             blue_build_mode, CHAMPION_BUILD_PATHS[blue_champ]["standard"]
         )
@@ -106,6 +109,8 @@ class TopLaneSimEngine(
         self.minions: list[MinionEntity] = []
         self.next_trap_uid: int = 1
         self.traps: list[TrapEntity] = []
+        self.next_ward_uid: int = 1
+        self.wards: list[WardEntity] = []
         self.turrets: list[TurretState] = []
         self.champs: list[ChampionState] = []
         self.minute_snapshots: list[dict[str, Any]] = []
@@ -125,6 +130,7 @@ class TopLaneSimEngine(
         skill_order: tuple[str, ...],
         starting_item: int,
         build_path: tuple[int, ...],
+        manual_shop: bool,
         runes: RuneConfig,
         summoner_spell: str,
     ) -> ChampionState:
@@ -155,6 +161,7 @@ class TopLaneSimEngine(
             item_gold_spent=starter.cost,
             current_gold=500.0 - starter.cost,
             total_gold=500.0,
+            manual_shop=manual_shop,
             runes=runes,
             summoner_spell=summoner_spell,
         )
@@ -175,6 +182,8 @@ class TopLaneSimEngine(
         self.minions = []
         self.next_trap_uid = 1
         self.traps = []
+        self.next_ward_uid = 1
+        self.wards = []
         self.turrets = [
             TurretState(side=0, pos=BLUE_TURRET_POS),
             TurretState(side=1, pos=RED_TURRET_POS),
@@ -186,6 +195,7 @@ class TopLaneSimEngine(
                 self.blue_skill_order,
                 self.blue_starting_item,
                 self.blue_build_path,
+                self.blue_build_mode == "rl",
                 self.blue_runes,
                 self.blue_spell,
             ),
@@ -195,6 +205,7 @@ class TopLaneSimEngine(
                 self.red_skill_order,
                 self.red_starting_item,
                 self.red_build_path,
+                self.red_build_mode == "rl",
                 self.red_runes,
                 self.red_spell,
             ),
@@ -404,8 +415,11 @@ class TopLaneSimEngine(
             reward += 0.85
         if c.deaths > prev_deaths:
             reward -= 2.20
-        if len(c.recalls) > prev_recalls and (c.item_gold_spent - prev_spent) >= 650:
+        delta_spent = c.item_gold_spent - prev_spent
+        if len(c.recalls) > prev_recalls and delta_spent >= 650:
             reward += 0.55
+        elif c.manual_shop and delta_spent >= 250:
+            reward += min(0.55, 0.55 * (delta_spent / 900.0))
         if prev_recall_ch > 0.0 and c.recall_channel <= 0.0 and len(c.recalls) == prev_recalls and not c.at_fountain() and not c.is_dead:
             reward -= 0.08
 

@@ -22,17 +22,22 @@ from .constants import (
     LANE_WIDTH_NORM,
     MELEE_RANGE,
     RED_TURRET_POS,
+    SHOP_ACTION_TO_BRANCH,
     TEEMO_AA_RANGE,
     TEEMO_Q_RANGE,
     TEEMO_TRAP_TRIGGER_RANGE,
     TOP_BUSHES,
     TURRET_RANGE,
+    WARD_CAST_RANGE,
+    WARD_COOLDOWN,
+    WARD_DURATION,
 )
 from .entities import (
     ChampionState,
     MinionEntity,
     TrapEntity,
     TurretState,
+    WardEntity,
     bush_index,
     dist_2d,
 )
@@ -53,9 +58,15 @@ class WorldStepMixin:
         if c.tp_channel > 0.0:
             return
 
+        if action in SHOP_ACTION_TO_BRANCH:
+            if c.at_fountain():
+                self._buy_from_branch(c, SHOP_ACTION_TO_BRANCH[Action(action)])
+            return
+
         if action == Action.RECALL:
             if c.at_fountain():
-                self._complete_recall_and_shop(c, from_channel=False)
+                if not c.manual_shop:
+                    self._complete_recall_and_shop(c, from_channel=False)
                 return
             if c.recall_channel <= 0.0:
                 c.recall_channel = 8.0
@@ -134,6 +145,56 @@ class WorldStepMixin:
             )
             bush_pos = (nearest_bush[0] + nearest_bush[1]) * 0.5
             _move_toward_2d(bush_pos, -0.78)
+            return
+
+        if action == Action.WARD_BUSH:
+            opp_b = -1 if opp.is_dead else bush_index(opp.pos, opp.lat)
+            target_b_idx = -1
+            if opp_b >= 0 and not self._can_see(c, opp) and not self._has_active_ward_in_bush(c.side, opp_b):
+                target_b_idx = opp_b
+            else:
+                unwarded = [
+                    i
+                    for i in range(len(TOP_BUSHES))
+                    if not self._has_active_ward_in_bush(c.side, i)
+                ]
+                if unwarded:
+                    target_b_idx = min(
+                        unwarded,
+                        key=lambda i: dist_2d(
+                            c.pos,
+                            c.lat,
+                            (TOP_BUSHES[i][0] + TOP_BUSHES[i][1]) * 0.5,
+                            -0.78,
+                        ),
+                    )
+            if target_b_idx >= 0:
+                tb = TOP_BUSHES[target_b_idx]
+                b_pos = (tb[0] + tb[1]) * 0.5
+                b_lat = -0.78
+                if dist_2d(c.pos, c.lat, b_pos, b_lat) > WARD_CAST_RANGE:
+                    _move_toward_2d(b_pos, b_lat)
+                if c.ward_cd <= 0.0 and dist_2d(c.pos, c.lat, b_pos, b_lat) <= WARD_CAST_RANGE:
+                    self._face_target(c, b_pos, b_lat)
+                    self.wards.append(
+                        WardEntity(
+                            uid=self.next_ward_uid,
+                            side=c.side,
+                            bush_idx=target_b_idx,
+                            pos=b_pos,
+                            lat=b_lat,
+                            rem=WARD_DURATION,
+                        )
+                    )
+                    self.next_ward_uid += 1
+                    c.ward_cd = WARD_COOLDOWN
+                    self._log_replay_event({
+                        "type": "ward_place",
+                        "side": c.side,
+                        "bush": target_b_idx,
+                        "pos": round(b_pos, 4),
+                        "lat": round(b_lat, 3),
+                    })
             return
 
         if action == Action.RETREAT:
@@ -563,7 +624,7 @@ class WorldStepMixin:
                 if champ_hit or minion_trigger:
                     total_shroom_dmg = 200.0 + 125.0 * (tr.rank - 1) + 0.50 * tr.ap
                     if not enemy_c.is_dead and dist_2d(enemy_c.pos, enemy_c.lat, tr.pos, tr.lat) <= 0.030:
-                        ten = 0.90 if enemy_c.runes.shard_defense == "tenacity" else 1.0
+                        ten = enemy_c.tenacity_mult()
                         enemy_c.slow_rem = max(enemy_c.slow_rem, 4.0 * ten)
                         shroom_dps = total_shroom_dmg / 4.0
                         enemy_c.poison_dot_rem = max(enemy_c.poison_dot_rem, 4.0)
@@ -585,6 +646,14 @@ class WorldStepMixin:
                 else:
                     surviving_traps.append(tr)
             self.traps = surviving_traps
+
+        if self.wards:
+            surviving_wards: list[WardEntity] = []
+            for w in self.wards:
+                w.rem -= dt
+                if w.rem > 0.0:
+                    surviving_wards.append(w)
+            self.wards = surviving_wards
 
         self.minions = [m for m in self.minions if m.hp > 0.0]
 
@@ -610,6 +679,8 @@ class WorldStepMixin:
         c.flash_cd = max(0.0, c.flash_cd - dt)
         c.ignite_cd = max(0.0, c.ignite_cd - dt)
         c.tp_cd = max(0.0, c.tp_cd - dt)
+        c.ward_cd = max(0.0, c.ward_cd - dt)
+        c.bush_reveal_rem = max(0.0, c.bush_reveal_rem - dt)
 
         c.silence_rem = max(0.0, c.silence_rem - dt)
         c.blind_rem = max(0.0, c.blind_rem - dt)
@@ -625,6 +696,7 @@ class WorldStepMixin:
         c.armor_shred_rem = max(0.0, c.armor_shred_rem - dt)
         c.attacked_enemy_champ_timer = max(0.0, c.attacked_enemy_champ_timer - dt)
         c.dshield_regen_rem = max(0.0, c.dshield_regen_rem - dt)
+        c.cowl_regen_rem = max(0.0, c.cowl_regen_rem - dt)
         c.grievous_rem = max(0.0, c.grievous_rem - dt)
         c.passive_ooc_timer += dt
 
@@ -687,7 +759,7 @@ class WorldStepMixin:
                     dx_pull = c.pos - pull_target
                     pull_target += math.copysign(min(0.010, abs(dx_pull)), dx_pull) if abs(dx_pull) > 1e-4 else 0.0
                     opp.pos = max(0.04, min(0.96, pull_target))
-                    ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+                    ten = opp.tenacity_mult()
                     opp.suppress_rem = max(opp.suppress_rem, 0.25 * ten)
                     opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
                     w_raw = 30.0 + 10.0 * max(0, c.w_rank - 1) + 0.40 * c.total_ad()
@@ -754,6 +826,8 @@ class WorldStepMixin:
         if c.dshield_regen_rem > 0.0:
             missing_frac = (c.max_hp - c.hp) / max(1.0, c.max_hp)
             hp_regen_sec += 2.5 + 3.0 * missing_frac
+        if c.cowl_regen_rem > 0.0:
+            hp_regen_sec += 5.0
         if c.sw_regen_rem > 0.0:
             missing_hp = max(0.0, c.max_hp - c.hp)
             hp_regen_sec += (3.0 + 0.04 * missing_hp) / 10.0

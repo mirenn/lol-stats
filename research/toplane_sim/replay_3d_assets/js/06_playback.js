@@ -53,7 +53,9 @@ function updateTargetPanel(f) {
     if ((c.blind || 0) > 0) tags.push(`BLINDED ${c.blind.toFixed(1)}s`);
     if ((c.poison || 0) > 0) tags.push(`POISON ${c.poison.toFixed(1)}s`);
     if ((c.ap || 0) > 0) tags.push(`AP ${Math.round(c.ap)}`);
-    if (c.in_bush) tags.push("IN BUSH");
+    if (c.hidden) tags.push("HIDDEN (UNSEEN)");
+    else if (c.in_bush) tags.push("IN BUSH (REVEALED)");
+    if ((c.ward_cd || 0) > 0) tags.push(`Ward CD ${Math.ceil(c.ward_cd)}s`);
     const itemsHtml = (c.items || []).slice(0, 6).map((id) => {
       const nm = itemNames[String(id)] || id;
       return `<div class="item-slot" style="width:20px;height:20px;" title="${nm}"><img src="${ddItemImg(id)}" alt="${nm}" /></div>`;
@@ -543,6 +545,27 @@ function animate(now) {
     ch.root.position.set(wp.x, c0.dead ? -0.9 : 0, wp.z);
     ch.root.rotation.y = ch.worldYaw;
     ch.root.visible = !c0.dead;
+    const isHidden = Boolean(c0.hidden) && !c0.dead;
+    if (ch._lastHidden !== isHidden) {
+      ch._lastHidden = isHidden;
+      const applyOpacity = (node) => {
+        if (!node) return;
+        node.traverse((child) => {
+          if (!child.isMesh || !child.material) return;
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          mats.forEach((m) => {
+            if (m._origOpacity === undefined) {
+              m._origOpacity = m.opacity !== undefined ? m.opacity : 1.0;
+              m._origTransparent = Boolean(m.transparent);
+            }
+            m.transparent = isHidden ? true : m._origTransparent;
+            m.opacity = isHidden ? Math.min(0.45, m._origOpacity) : m._origOpacity;
+          });
+        });
+      };
+      applyOpacity(ch.builtinRig);
+      applyOpacity(ch.glbRoot);
+    }
     ch.shieldMesh.visible = !c0.dead && (c0.w_shield > 0 || c0.shield > 1);
     ch.spinGroup.visible = !c0.dead && c0.e_spin > 0;
     if (ch.spinGroup.visible) ch.spinGroup.rotation.y += dt * 13.0;
@@ -624,7 +647,7 @@ function animate(now) {
       const hpFrac = Math.max(0, Math.min(1, c0.hp / Math.max(1, c0.max_hp)));
       const shFrac = Math.max(0, Math.min(1 - hpFrac, (c0.shield || 0) / Math.max(1, c0.max_hp)));
       oh.querySelector(".oh-name").textContent = `Lv${c0.lvl} ${c0.key}`;
-      oh.querySelector(".oh-action").textContent = c0.in_bush ? "BUSH" : (actionNames[f0.actions[side]] || "");
+      oh.querySelector(".oh-action").textContent = c0.hidden ? "HIDDEN" : (c0.in_bush ? "BUSH" : (actionNames[f0.actions[side]] || ""));
       const hpFill = oh.querySelector(".oh-hp-fill");
       hpFill.style.width = `${hpFrac * 100}%`;
       hpFill.style.background = side === 0 ? "#22c55e" : "#ef4444";
@@ -649,6 +672,8 @@ function animate(now) {
         st.push(`<span class="oh-lvl-pill">→Lv${c0.lvl + 1} (-${xpInfo.rem}xp)</span>`);
       }
       if (aggroCount[side] > 0) st.push(`<span class="oh-aggro-pill">AGGRO ×${aggroCount[side]} (${aggroMaxT[side].toFixed(1)}s)</span>`);
+      if (c0.hidden) st.push(`<span style="color:#67e8f9;background:rgba(8,51,68,0.85);padding:0 4px;border-radius:3px;">UNSEEN</span>`);
+      else if (c0.in_bush) st.push(`<span style="color:#fde047;">REVEALED</span>`);
       if (c0.blind > 0) st.push(`<span style="color:#d8b4fe;">BLIND ${c0.blind.toFixed(1)}s</span>`);
       if (c0.poison > 0) st.push(`<span style="color:#86efac;">POISON</span>`);
       if (c0.silence > 0) st.push("<span>SILENCED</span>");
@@ -750,6 +775,24 @@ function animate(now) {
     if (!activeTraps.has(uid)) {
       scene.remove(obj.grp);
       trapPool.delete(uid);
+    }
+  }
+
+  // Update Stealth Wards
+  const activeWards = new Set();
+  (f0.wards || []).forEach((w) => {
+    activeWards.add(w.uid);
+    const obj = getOrCreateWardObj(w);
+    const wp = laneToWorld(w.pos, w.lat || 0);
+    obj.grp.position.set(wp.x, 0, wp.z);
+    obj.gem.rotation.y = now * 0.0025 + w.uid;
+    obj.gem.position.y = 1.22 + Math.sin(now * 0.005 + w.uid) * 0.08;
+    obj.ring.material.opacity = 0.24 + Math.sin(now * 0.004 + w.uid) * 0.08;
+  });
+  for (const [uid, obj] of wardPool.entries()) {
+    if (!activeWards.has(uid)) {
+      scene.remove(obj.grp);
+      wardPool.delete(uid);
     }
   }
 

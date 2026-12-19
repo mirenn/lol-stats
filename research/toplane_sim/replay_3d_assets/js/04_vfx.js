@@ -191,6 +191,39 @@ function getOrCreateTrapObj(tr) {
   return obj;
 }
 
+// Dynamic Stealth Ward Pool
+const wardPool = new Map();
+function getOrCreateWardObj(w) {
+  let obj = wardPool.get(w.uid);
+  if (obj) return obj;
+  const grp = new THREE.Group();
+  const teamCol = w.side === 0 ? 0x38bdf8 : 0xfb7185;
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.10, 0.14, 1.05, 8),
+    new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xca8a04, emissiveIntensity: 0.4, roughness: 0.35 })
+  );
+  pole.position.y = 0.52;
+  const gemMat = new THREE.MeshStandardMaterial({
+    color: teamCol,
+    emissive: teamCol,
+    emissiveIntensity: 0.9,
+    roughness: 0.2,
+  });
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), gemMat);
+  gem.position.y = 1.22;
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(1.5, 1.75, 28),
+    new THREE.MeshBasicMaterial({ color: 0xfde047, side: THREE.DoubleSide, transparent: true, opacity: 0.32 })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.05;
+  grp.add(pole, gem, ring);
+  scene.add(grp);
+  obj = { grp, gem, ring };
+  wardPool.set(w.uid, obj);
+  return obj;
+}
+
 function spawnAaSlashVfx(x0, z0, x1, z1, side, targetKind, empowered) {
   const dx = x1 - x0;
   const dz = z1 - z0;

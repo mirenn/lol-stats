@@ -69,6 +69,7 @@ class ScriptedPolicy:
         self_xp_to_next = obs[65] if len(obs) > 65 else 1.0
         self_keystone_prog = obs[68] if len(obs) > 68 else 0.0
         turret_danger = len(obs) > 75 and obs[75] > 0.5
+        opp_visible = (len(obs) <= 86) or (obs[86] > 0.5)
 
         def _valid(act: Action) -> int:
             if mask is None or mask[int(act)]:
@@ -84,8 +85,23 @@ class ScriptedPolicy:
         # At fountain: shop (only if an item is affordable) or walk/TP back to lane
         can_buy = True if engine is None else engine._can_afford_any_item(engine.champs[side])
         if self_pos <= 0.10:
-            if can_buy and mask is not None and mask[Action.RECALL]:
-                return _valid(Action.RECALL)
+            if can_buy:
+                if mask is not None and mask[Action.RECALL]:
+                    return _valid(Action.RECALL)
+                if mask is not None:
+                    opp_ap = (obs[83] * 200.0) if len(obs) > 83 else 0.0
+                    opp_key = engine.champs[1 - side].champion_key if engine is not None else ""
+                    if opp_ap >= 15.0 or opp_key == "Teemo":
+                        pref = (Action.SHOP_MR, Action.SHOP_OFFENSE, Action.SHOP_ANTIHEAL, Action.SHOP_ARMOR)
+                    elif opp_key == "Aatrox" and self.profile != "passive_farmer":
+                        pref = (Action.SHOP_ANTIHEAL, Action.SHOP_ARMOR, Action.SHOP_OFFENSE, Action.SHOP_MR)
+                    elif self.profile == "passive_farmer":
+                        pref = (Action.SHOP_ARMOR, Action.SHOP_OFFENSE, Action.SHOP_ANTIHEAL, Action.SHOP_MR)
+                    else:
+                        pref = (Action.SHOP_OFFENSE, Action.SHOP_ARMOR, Action.SHOP_ANTIHEAL, Action.SHOP_MR)
+                    for s_act in pref:
+                        if mask[int(s_act)]:
+                            return int(s_act)
             if self_hp >= 0.90:
                 if tp_ready and (mask is None or mask[Action.TELEPORT_LANE]):
                     return _valid(Action.TELEPORT_LANE)
@@ -161,6 +177,18 @@ class ScriptedPolicy:
             if enemy_minions > ally_minions + 2.0 and self_pos < 0.50:
                 return _valid(Action.FREEZE_THIN)
             return _valid(Action.HOLD_SPACE)
+
+        # Ward bush if opponent is hiding unseen inside a bush nearby
+        if (
+            not opp_dead
+            and opp_in_bush
+            and not opp_visible
+            and dist_opp <= 0.12
+            and mask is not None
+            and mask[Action.WARD_BUSH]
+            and (self.champion_key == "Teemo" or self.profile in ("standard", "aggressive"))
+        ):
+            return _valid(Action.WARD_BUSH)
 
         # Bush play: drop minion aggro or reset passive safely when uncontested
         if (

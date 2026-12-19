@@ -3,11 +3,14 @@ from __future__ import annotations
 import math
 
 from ..champions import (
+    BOOTS_UPGRADE_IDS,
+    CHAMPION_SHOP_BRANCHES,
     ITEMS,
     lol_stat_at_level,
 )
 from .constants import (
     BLUE_FOUNTAIN_POS,
+    BUSH_REVEAL_DURATION,
     MINION_AGGRO_RANGE,
     MINION_BODY_RADIUS,
     RED_FOUNTAIN_POS,
@@ -17,13 +20,36 @@ from .constants import (
 from .entities import (
     ChampionState,
     MinionEntity,
+    bush_index,
     dist_2d,
     physical_damage_multiplier,
 )
 
 
 class CombatMixin:
-    """Combat, XP, rune procs, death handling, recall/shop, and auto-attack mechanics."""
+    """Combat, XP, rune procs, death handling, vision, recall/shop, and auto-attack mechanics."""
+
+    def _has_active_ward_in_bush(self, side: int, b_idx: int) -> bool:
+        if b_idx < 0:
+            return False
+        return any(w.side == side and w.bush_idx == b_idx and w.rem > 0.0 for w in self.wards)
+
+    def _can_see(self, observer: ChampionState, target: ChampionState) -> bool:
+        """True if observer has vision of target (handles top-lane bush fog-of-war and wards)."""
+        if target.is_dead:
+            return False
+        tb = bush_index(target.pos, target.lat)
+        if tb < 0:
+            return True
+        if target.bush_reveal_rem > 0.0:
+            return True
+        if not observer.is_dead and bush_index(observer.pos, observer.lat) == tb:
+            return True
+        return self._has_active_ward_in_bush(observer.side, tb)
+
+    def _reveal_if_in_bush(self, c: ChampionState) -> None:
+        if c.in_bush:
+            c.bush_reveal_rem = max(c.bush_reveal_rem, BUSH_REVEAL_DURATION)
 
     def _grant_xp(self, c: ChampionState, amount: int) -> None:
         if c.is_dead or amount <= 0:
@@ -208,6 +234,22 @@ class CombatMixin:
 
         if target.has_item(1054) and not from_turret and not from_minion:
             target.dshield_regen_rem = 8.0
+        if target.has_item(3211) and not from_turret and not from_minion:
+            target.cowl_regen_rem = 8.0
+
+        # Attacking from a bush reveals the attacker briefly
+        if attacker_side is not None and not from_minion and not from_turret and trigger_runes:
+            self._reveal_if_in_bush(self.champs[attacker_side])
+
+        # Executioner's Calling applies Grievous Wounds on physical damage to champions
+        if (
+            attacker_side is not None
+            and damage_type == "physical"
+            and not from_minion
+            and not from_turret
+            and self.champs[attacker_side].has_item(3123)
+        ):
+            target.grievous_rem = max(target.grievous_rem, 3.0)
 
         # Ambessa W counter-slam if hit by enemy champion while W shield active
         if (
@@ -319,6 +361,7 @@ class CombatMixin:
         victim.pos = BLUE_FOUNTAIN_POS if victim.side == 0 else RED_FOUNTAIN_POS
         victim.lat = 0.0
         victim.in_bush = False
+        victim.bush_reveal_rem = 0.0
         victim.facing = 0.0 if victim.side == 0 else math.pi
 
         if killer_side is not None:
@@ -339,9 +382,84 @@ class CombatMixin:
     def _is_item_owned_or_superseded(self, c: ChampionState, target_id: int) -> bool:
         if target_id in c.purchased_items or c.has_item(target_id):
             return True
+        if (target_id == 1001 or target_id in BOOTS_UPGRADE_IDS) and any(
+            owned in BOOTS_UPGRADE_IDS for owned in c.items
+        ):
+            return True
         return any(target_id in ITEMS[owned].replaces for owned in c.items if owned in ITEMS)
 
+    def _branch_candidates(self, c: ChampionState, branch: str) -> tuple[int, ...]:
+        champ_branches = CHAMPION_SHOP_BRANCHES.get(c.champion_key, CHAMPION_SHOP_BRANCHES["Garen"])
+        if branch == "antiheal" and c.champion_key in ("Garen", "Ambessa", "Aatrox"):
+            if c.has_item(3076):
+                return (3075,)
+            if c.has_item(3123) or c.has_item(3075):
+                return ()
+            if c.has_item(1029) or c.has_item(3047) or c.has_item(1031):
+                return (3076, 3075)
+            return (3123,)
+        return champ_branches.get(branch, ())
+
+    def _select_branch_item(self, c: ChampionState, branch: str) -> tuple[int, int, list[int]] | None:
+        """Select the highest-tier affordable item in `branch` (earlier in tuple breaks ties)."""
+        candidates = self._branch_candidates(c, branch)
+        best: tuple[int, int, int, int, list[int]] | None = None
+        for idx, target_id in enumerate(candidates):
+            if self._is_item_owned_or_superseded(c, target_id):
+                continue
+            spec = ITEMS[target_id]
+            replaced_ids = [rep_id for rep_id in spec.replaces if rep_id in c.items]
+            if not replaced_ids and len(c.items) >= 6:
+                continue
+            refund = sum(ITEMS[rep_id].cost for rep_id in replaced_ids)
+            effective_cost = max(0, spec.cost - refund)
+            if c.current_gold >= effective_cost:
+                # Prefer highest total item cost (completed/tier-2 over basic component), tie-break by earlier index
+                rank_key = (spec.cost, -idx)
+                if best is None or rank_key > (best[0], best[1]):
+                    best = (spec.cost, -idx, target_id, effective_cost, replaced_ids)
+        if best is None:
+            return None
+        return best[2], best[3], best[4]
+
+    def _can_afford_branch(self, c: ChampionState, branch: str) -> bool:
+        return self._select_branch_item(c, branch) is not None
+
+    def _buy_from_branch(self, c: ChampionState, branch: str) -> list[int]:
+        if not c.at_fountain():
+            return []
+        sel = self._select_branch_item(c, branch)
+        if sel is None:
+            return []
+        target_id, effective_cost, replaced_ids = sel
+        spec = ITEMS[target_id]
+        c.current_gold -= effective_cost
+        for rep_id in replaced_ids:
+            c.items.remove(rep_id)
+        c.items.append(target_id)
+        c.purchased_items.add(target_id)
+        c.purchased_items.update(spec.replaces)
+        c.item_gold_spent += effective_cost
+        old_max = c.max_hp
+        c.max_hp = c.computed_max_hp()
+        c.hp = min(c.max_hp, c.hp + max(0.0, c.max_hp - old_max))
+        c.shop_branch_counts[branch] = c.shop_branch_counts.get(branch, 0) + 1
+
+        if c.recalls and (self.t - float(c.recalls[-1]["t"])) <= 15.0:
+            c.recalls[-1]["items"].append(target_id)
+        else:
+            c.recalls.append({"t": round(self.t, 1), "items": [target_id]})
+        self._log_replay_event({
+            "type": "shop_buy",
+            "side": c.side,
+            "branch": branch,
+            "items": [target_id],
+        })
+        return [target_id]
+
     def _can_afford_any_item(self, c: ChampionState) -> bool:
+        if c.manual_shop:
+            return any(self._can_afford_branch(c, b) for b in ("offense", "armor", "mr", "antiheal"))
         for target_id in c.build_path:
             if self._is_item_owned_or_superseded(c, target_id):
                 continue
@@ -366,37 +484,39 @@ class CombatMixin:
         c.pos = BLUE_FOUNTAIN_POS if c.side == 0 else RED_FOUNTAIN_POS
         c.lat = 0.0
         c.in_bush = False
+        c.bush_reveal_rem = 0.0
         c.facing = 0.0 if c.side == 0 else math.pi
         c.hp = c.max_hp
         c.resource = c.max_resource
         c.recall_channel = 0.0
 
         bought: list[int] = []
-        for target_id in c.build_path:
-            if self._is_item_owned_or_superseded(c, target_id):
-                continue
-            spec = ITEMS[target_id]
-            refund = 0
-            replaced_ids: list[int] = []
-            for rep_id in spec.replaces:
-                if rep_id in c.items:
-                    refund += ITEMS[rep_id].cost
-                    replaced_ids.append(rep_id)
-            if not replaced_ids and len(c.items) >= 6:
-                continue
-            effective_cost = max(0, spec.cost - refund)
-            if c.current_gold >= effective_cost:
-                c.current_gold -= effective_cost
-                for rep_id in replaced_ids:
-                    c.items.remove(rep_id)
-                c.items.append(target_id)
-                c.purchased_items.add(target_id)
-                c.purchased_items.update(spec.replaces)
-                c.item_gold_spent += effective_cost
-                bought.append(target_id)
-                old_max = c.max_hp
-                c.max_hp = c.computed_max_hp()
-                c.hp = min(c.max_hp, c.hp + max(0.0, c.max_hp - old_max))
+        if not c.manual_shop:
+            for target_id in c.build_path:
+                if self._is_item_owned_or_superseded(c, target_id):
+                    continue
+                spec = ITEMS[target_id]
+                refund = 0
+                replaced_ids: list[int] = []
+                for rep_id in spec.replaces:
+                    if rep_id in c.items:
+                        refund += ITEMS[rep_id].cost
+                        replaced_ids.append(rep_id)
+                if not replaced_ids and len(c.items) >= 6:
+                    continue
+                effective_cost = max(0, spec.cost - refund)
+                if c.current_gold >= effective_cost:
+                    c.current_gold -= effective_cost
+                    for rep_id in replaced_ids:
+                        c.items.remove(rep_id)
+                    c.items.append(target_id)
+                    c.purchased_items.add(target_id)
+                    c.purchased_items.update(spec.replaces)
+                    c.item_gold_spent += effective_cost
+                    bought.append(target_id)
+                    old_max = c.max_hp
+                    c.max_hp = c.computed_max_hp()
+                    c.hp = min(c.max_hp, c.hp + max(0.0, c.max_hp - old_max))
 
         if record_recall and ((from_channel and not was_at_fountain) or bought):
             c.recalls.append({"t": round(self.t, 1), "items": bought})
@@ -441,9 +561,10 @@ class CombatMixin:
         if c.aa_cd > 0.0 or c.suppress_rem > 0.0 or c.e_spin_rem > 0.0:
             return
         base_range = c.aa_range()
-        if target_champ is not None and not target_champ.is_dead:
+        if target_champ is not None and not target_champ.is_dead and self._can_see(c, target_champ):
             if dist_2d(c.pos, c.lat, target_champ.pos, target_champ.lat) <= base_range:
                 self._face_target(c, target_champ.pos, target_champ.lat)
+                self._reveal_if_in_bush(c)
                 tx, tlat = target_champ.pos, target_champ.lat
                 if c.blind_rem > 0.0:
                     c.aa_cd = 1.0 / max(0.5, c.attack_speed())
@@ -553,6 +674,7 @@ class CombatMixin:
             reach = base_range + (0.014 if last_hit_execute else 0.008)
             if dist_2d(c.pos, c.lat, target_minion.pos, target_minion.lat) <= reach:
                 self._face_target(c, target_minion.pos, target_minion.lat)
+                self._reveal_if_in_bush(c)
                 if c.blind_rem > 0.0:
                     c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                     c.last_aa_target = "minion"
