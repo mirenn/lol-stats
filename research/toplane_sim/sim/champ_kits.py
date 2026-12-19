@@ -90,7 +90,8 @@ class ChampionKitsMixin:
             ten = opp.tenacity_mult()
             opp.slow_rem = max(opp.slow_rem, 0.6 * ten)
             if is_q3:
-                opp.suppress_rem = max(opp.suppress_rem, 0.45 * ten)
+                # Airborne/knockup is immune to Tenacity in LoL
+                opp.suppress_rem = max(opp.suppress_rem, 0.45)
                 dx = c.pos - opp.pos
                 if abs(dx) > 1e-4:
                     opp.pos = max(0.03, min(0.97, opp.pos + math.copysign(min(0.010, abs(dx)), dx)))
@@ -136,8 +137,8 @@ class ChampionKitsMixin:
             if c.ksante_all_out_rem > 0.0 and dealt > 0.0:
                 c.hp = min(c.max_hp, c.hp + dealt * 0.10)
             c.ksante_mark_rem = 4.0
-            ten = opp.tenacity_mult()
-            opp.suppress_rem = max(opp.suppress_rem, 0.50 * ten)
+            # Knockback/airborne is immune to Tenacity in LoL
+            opp.suppress_rem = max(opp.suppress_rem, 0.50)
         self._log_replay_event({
             "type": "cast",
             "side": c.side,
@@ -261,7 +262,8 @@ class ChampionKitsMixin:
             c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - (4.0 if sweet_spot else 2.0))
             if sweet_spot:
                 ten = opp.tenacity_mult()
-                opp.suppress_rem = max(opp.suppress_rem, 0.25 * ten)
+                # Aatrox Q sweet-spot knockup is immune to Tenacity; brief follow-up slow is reduced
+                opp.suppress_rem = max(opp.suppress_rem, 0.25)
                 opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
 
         minion_dmg = 0.55 * base_dmg * stage_mult

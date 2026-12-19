@@ -1460,15 +1460,62 @@ def test_v3_rl_shop_actions_items_and_playbook(tmp_path: Path) -> None:
     garen.current_gold = 1250.0
     eng.step(Action.SHOP_MR, Action.HOLD_SPACE)
     assert garen.has_item(3211)
-    # Spectre's Cowl triggers post-damage sustain
-    garen.cowl_regen_rem = 0.0
-    eng._deal_damage_to_champ(1, garen, 50.0, damage_type="magic")
-    assert garen.cowl_regen_rem == 8.0
+    # Spectre's Cowl grants passive +100% base HP regen (no OP flat burst vs AD)
+    garen.pos = 0.50
+    garen.hp = garen.max_hp * 0.5
+    garen.dshield_regen_rem = 0.0
+    garen.passive_ooc_timer = 0.0
+    hp_cowl_before = garen.hp
+    eng._step_champ_timers_and_dots(garen, teemo, 1.0)
+    regen_with_cowl = garen.hp - hp_cowl_before
+    garen.items.remove(3211)
+    garen.hp = garen.max_hp * 0.5
+    garen.passive_ooc_timer = 0.0
+    hp_no_cowl = garen.hp
+    eng._step_champ_timers_and_dots(garen, teemo, 1.0)
+    regen_without_cowl = garen.hp - hp_no_cowl
+    assert math.isclose(regen_with_cowl, regen_without_cowl * 2.0, rel_tol=1e-4)
+    garen.items.append(3211)
+    garen.pos = 0.04
 
     garen.current_gold = 1550.0
     eng.step(Action.SHOP_MR, Action.HOLD_SPACE)
     assert garen.has_item(4401)
     assert not garen.has_item(3211)
+
+    # Force of Nature Steadfast stacks ONLY on magic damage, NOT physical damage
+    mr_base_fon = garen.total_mr()
+    ms_base_fon = garen.move_speed_norm()
+    eng._deal_damage_to_champ(1, garen, 40.0, damage_type="physical")
+    assert garen.fon_stacks == 0
+    assert math.isclose(garen.total_mr(), mr_base_fon, rel_tol=1e-6)
+    for _ in range(6):
+        eng._deal_damage_to_champ(1, garen, 30.0, damage_type="magic")
+    assert garen.fon_stacks == 6
+    assert math.isclose(garen.total_mr(), mr_base_fon + 60.0, rel_tol=1e-4)
+    assert garen.move_speed_norm() > ms_base_fon
+
+    # Tenacity reduces Teemo Q Blind but does NOT reduce airborne knockups (Aatrox Q sweet-spot)
+    eng_aa = TopLaneSimEngine(blue_champ="Garen", red_champ="Aatrox", seed=402)
+    g2, a2 = eng_aa.champs[0], eng_aa.champs[1]
+    g2.items.append(3111)  # Mercury's Treads (30% tenacity)
+    g2.pos, g2.lat = 0.500, 0.0
+    a2.pos, a2.lat = 0.545, 0.0  # distance 0.045 -> Aatrox Q1 sweet-spot (0.036..0.056)
+    a2.q_cd = 0.0
+    eng_aa._cast_q(a2, g2)
+    assert math.isclose(g2.suppress_rem, 0.25, rel_tol=1e-4)  # knockup immune to tenacity
+    assert math.isclose(g2.slow_rem, 0.35 * 0.70, rel_tol=1e-4)  # slow reduced by tenacity
+
+    # Liandry's Torment burn + Black Cleaver armor shred + Doran's Ring mana regen
+    teemo.items.append(6653)
+    garen.liandry_dot_rem = 0.0
+    eng._deal_damage_to_champ(1, garen, 50.0, damage_type="magic")
+    assert garen.liandry_dot_rem >= 3.0
+    garen.items.append(3071)
+    ar_before_bc = teemo.total_armor()
+    eng._deal_damage_to_champ(0, teemo, 40.0, damage_type="physical")
+    assert teemo.cleaver_shred_rem >= 4.0
+    assert math.isclose(teemo.total_armor(), ar_before_bc * 0.76, rel_tol=1e-4)
 
     # SHOP_ANTIHEAL without armor components -> Executioner's Calling (3123) + physical GW proc
     garen.current_gold = 800.0

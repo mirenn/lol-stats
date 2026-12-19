@@ -328,7 +328,7 @@ ITEMS: dict[int, ItemSpec] = {
         cost=1200,
         armor=25.0,
         move_speed=45.0,
-        aa_reduction_pct=0.10,
+        aa_reduction_pct=0.12,
         replaces=(1001, 1029),
     ),
     3076: ItemSpec(
@@ -461,13 +461,22 @@ ITEMS: dict[int, ItemSpec] = {
         mr=35.0,
         replaces=(1028, 1033),
     ),
+    3742: ItemSpec(
+        3742,
+        "Dead Man's Plate",
+        cost=2900,
+        hp=350.0,
+        armor=55.0,
+        move_speed=20.0,
+        replaces=(1031, 1028, 1029),
+    ),
     4401: ItemSpec(
         4401,
         "Force of Nature",
         cost=2800,
         hp=400.0,
         mr=55.0,
-        move_speed=20.0,
+        move_speed=14.0,
         replaces=(3211, 1028, 1033),
     ),
     3115: ItemSpec(
@@ -538,25 +547,25 @@ BOOTS_UPGRADE_IDS: frozenset[int] = frozenset({3047, 3111, 3020})
 CHAMPION_SHOP_BRANCHES: dict[str, dict[str, tuple[int, ...]]] = {
     "Garen": {
         "offense": (1001, 1036, 1028, 3044, 6631, 3071),
-        "armor": (1029, 1001, 3047, 1031, 3075),
+        "armor": (1029, 1001, 3047, 1031, 3742),
         "mr": (1033, 1001, 3111, 1028, 3211, 4401),
         "antiheal": (3123, 3076, 3075),
     },
     "Ambessa": {
         "offense": (1036, 1001, 3133, 6692, 3071),
-        "armor": (1029, 1001, 3047, 1031, 3075),
+        "armor": (1029, 1001, 3047, 1031, 3742),
         "mr": (1033, 1001, 3111, 1028, 3211, 4401),
         "antiheal": (3123, 3076, 3075),
     },
     "KSante": {
         "offense": (1028, 1001, 3067, 6662, 6665),
-        "armor": (1029, 1001, 3047, 1031, 6662, 3075),
+        "armor": (1029, 1001, 3047, 1031, 6662, 3742),
         "mr": (1033, 1001, 3111, 3211, 4401, 6665),
         "antiheal": (3076, 3075),
     },
     "Aatrox": {
         "offense": (1036, 1001, 3133, 6692, 6610, 3071),
-        "armor": (1029, 1001, 3047, 1031, 3075),
+        "armor": (1029, 1001, 3047, 1031, 3742),
         "mr": (1033, 1001, 3111, 1028, 3211, 4401),
         "antiheal": (3123, 3076, 3075),
     },

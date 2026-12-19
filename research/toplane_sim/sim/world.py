@@ -631,6 +631,8 @@ class WorldStepMixin:
                         enemy_c.poison_dps = max(enemy_c.poison_dps, shroom_dps)
                         # Initial detonation tick
                         self._deal_damage_to_champ(tr.side, enemy_c, shroom_dps * 0.5, damage_type="magic", trigger_runes=False)
+                        if self.champs[tr.side].has_item(6653):
+                            enemy_c.liandry_dot_rem = max(enemy_c.liandry_dot_rem, 3.0)
                     for m in self.minions:
                         if m.side != tr.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, tr.pos, tr.lat) <= 0.030:
                             m.hp -= total_shroom_dmg * 0.70
@@ -694,9 +696,14 @@ class WorldStepMixin:
             c.teemo_was_in_bush = c.in_bush
         c.w_dr_rem = max(0.0, c.w_dr_rem - dt)
         c.armor_shred_rem = max(0.0, c.armor_shred_rem - dt)
+        c.cleaver_shred_rem = max(0.0, c.cleaver_shred_rem - dt)
+        c.sundered_cd = max(0.0, c.sundered_cd - dt)
+        if c.fon_rem > 0.0:
+            c.fon_rem = max(0.0, c.fon_rem - dt)
+            if c.fon_rem <= 0.0:
+                c.fon_stacks = 0
         c.attacked_enemy_champ_timer = max(0.0, c.attacked_enemy_champ_timer - dt)
         c.dshield_regen_rem = max(0.0, c.dshield_regen_rem - dt)
-        c.cowl_regen_rem = max(0.0, c.cowl_regen_rem - dt)
         c.grievous_rem = max(0.0, c.grievous_rem - dt)
         c.passive_ooc_timer += dt
 
@@ -760,7 +767,8 @@ class WorldStepMixin:
                     pull_target += math.copysign(min(0.010, abs(dx_pull)), dx_pull) if abs(dx_pull) > 1e-4 else 0.0
                     opp.pos = max(0.04, min(0.96, pull_target))
                     ten = opp.tenacity_mult()
-                    opp.suppress_rem = max(opp.suppress_rem, 0.25 * ten)
+                    # Aatrox W pull displacement is immune to Tenacity; follow-up slow is reduced
+                    opp.suppress_rem = max(opp.suppress_rem, 0.25)
                     opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
                     w_raw = 30.0 + 10.0 * max(0, c.w_rank - 1) + 0.40 * c.total_ad()
                     w_dealt = self._deal_damage_to_champ(c.side, opp, w_raw, damage_type="physical")
@@ -811,23 +819,29 @@ class WorldStepMixin:
             if c.poison_dot_rem <= 0.0:
                 c.poison_dps = 0.0
 
+        # Liandry's Torment %maxHP magic burn DoT
+        if c.liandry_dot_rem > 0.0:
+            c.liandry_dot_rem = max(0.0, c.liandry_dot_rem - dt)
+            self._deal_damage_to_champ(opp.side, c, 0.02 * c.max_hp * dt, damage_type="magic", trigger_runes=False)
+
         # Resource regen (Energy or Mana)
         if c.max_resource > 0.0:
             regen = c.stats.resource_regen_per_sec
             if c.stats.resource_type == "Mana":
                 regen += 0.12 * (c.level - 1)
+                if c.has_item(1056):  # Doran's Ring passive mana regen
+                    regen += 1.25
             c.resource = min(c.max_resource, c.resource + regen * dt)
 
-        # HP regen (base + fountain + DShield + Garen passive)
+        # HP regen (base + Spectre's Cowl +100% base regen + fountain + DShield + Garen passive)
         heal_mult = 0.6 if c.grievous_rem > 0.0 else 1.0
-        hp_regen_sec = lol_stat_at_level(c.stats.hp_regen_5, c.stats.hp_regen_per_level, c.level) / 5.0
+        base_hp_regen = lol_stat_at_level(c.stats.hp_regen_5, c.stats.hp_regen_per_level, c.level) / 5.0
+        hp_regen_sec = base_hp_regen * (2.0 if c.has_item(3211) else 1.0)
         if c.at_fountain():
             hp_regen_sec += c.max_hp * 0.10
         if c.dshield_regen_rem > 0.0:
             missing_frac = (c.max_hp - c.hp) / max(1.0, c.max_hp)
             hp_regen_sec += 2.5 + 3.0 * missing_frac
-        if c.cowl_regen_rem > 0.0:
-            hp_regen_sec += 5.0
         if c.sw_regen_rem > 0.0:
             missing_hp = max(0.0, c.max_hp - c.hp)
             hp_regen_sec += (3.0 + 0.04 * missing_hp) / 10.0

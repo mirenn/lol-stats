@@ -158,12 +158,16 @@ class ChampionState:
     aatrox_w_anchor_pos: float = 0.5
     aatrox_r_rem: float = 0.0
     iceborn_cd: float = 0.0
+    sundered_cd: float = 0.0
+    cleaver_shred_rem: float = 0.0
+    fon_stacks: int = 0
+    fon_rem: float = 0.0
+    liandry_dot_rem: float = 0.0
     attacked_enemy_champ_timer: float = 0.0
     recall_channel: float = 0.0
     tp_channel: float = 0.0
     respawn_timer: float = 0.0
     dshield_regen_rem: float = 0.0
-    cowl_regen_rem: float = 0.0
     grievous_rem: float = 0.0
     ignite_dot_rem: float = 0.0
     ignite_dps: float = 0.0
@@ -287,6 +291,8 @@ class ChampionState:
     def bonus_mr(self) -> float:
         w_res = self.garen_w_resists()
         item_bonus = sum(ITEMS[iid].mr for iid in self.items if iid in ITEMS)
+        if self.has_item(4401) and self.fon_rem > 0.0 and self.fon_stacks > 0:
+            item_bonus += 10.0 * min(6, self.fon_stacks)
         bonus = item_bonus + w_res
         if w_res >= 30.0:
             bonus *= 1.10
@@ -299,6 +305,8 @@ class ChampionState:
         total = base + self.bonus_armor()
         if self.armor_shred_rem > 0.0:
             total *= 0.75
+        if self.cleaver_shred_rem > 0.0:
+            total *= 0.76
         return total
 
     def total_mr(self) -> float:
@@ -330,6 +338,8 @@ class ChampionState:
 
     def move_speed_norm(self) -> float:
         item_ms = sum(ITEMS[iid].move_speed for iid in self.items if iid in ITEMS)
+        if self.has_item(4401) and self.fon_rem > 0.0 and self.fon_stacks >= 6:
+            item_ms += 20.0
         ms = self.stats.move_speed + item_ms
         if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
             ms += 25.0

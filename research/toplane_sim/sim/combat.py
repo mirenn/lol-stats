@@ -234,22 +234,46 @@ class CombatMixin:
 
         if target.has_item(1054) and not from_turret and not from_minion:
             target.dshield_regen_rem = 8.0
-        if target.has_item(3211) and not from_turret and not from_minion:
-            target.cowl_regen_rem = 8.0
+
+        # Force of Nature (Steadfast): magic damage from enemy champ stacks bonus MR (+10/stack up to 6) & MS
+        if (
+            target.has_item(4401)
+            and damage_type == "magic"
+            and attacker_side is not None
+            and not from_minion
+            and not from_turret
+        ):
+            target.fon_stacks = min(6, target.fon_stacks + 1)
+            target.fon_rem = 7.0
 
         # Attacking from a bush reveals the attacker briefly
         if attacker_side is not None and not from_minion and not from_turret and trigger_runes:
             self._reveal_if_in_bush(self.champs[attacker_side])
 
-        # Executioner's Calling applies Grievous Wounds on physical damage to champions
+        # Executioner's Calling (GW) & Black Cleaver (Carve armor shred) on physical damage to champions
         if (
             attacker_side is not None
             and damage_type == "physical"
             and not from_minion
             and not from_turret
-            and self.champs[attacker_side].has_item(3123)
         ):
-            target.grievous_rem = max(target.grievous_rem, 3.0)
+            atk_c = self.champs[attacker_side]
+            if atk_c.has_item(3123):
+                target.grievous_rem = max(target.grievous_rem, 3.0)
+            if atk_c.has_item(3071):
+                target.cleaver_shred_rem = max(target.cleaver_shred_rem, 4.0)
+
+        # Liandry's Torment (Torment): ability magic damage applies 2% max HP/s burn for 3s
+        if (
+            attacker_side is not None
+            and damage_type == "magic"
+            and not is_aa
+            and not from_minion
+            and not from_turret
+            and trigger_runes
+            and self.champs[attacker_side].has_item(6653)
+        ):
+            target.liandry_dot_rem = max(target.liandry_dot_rem, 3.0)
 
         # Ambessa W counter-slam if hit by enemy champion while W shield active
         if (
@@ -615,7 +639,13 @@ class CombatMixin:
                 if c.has_item(6662) and c.iceborn_cd <= 0.0:
                     raw += lol_stat_at_level(c.stats.ad, c.stats.ad_per_level, c.level)
                     c.iceborn_cd = 2.0
-                    target_champ.slow_rem = max(target_champ.slow_rem, 1.2)
+                    target_champ.slow_rem = max(target_champ.slow_rem, 1.2 * target_champ.tenacity_mult())
+                if c.has_item(6610) and c.sundered_cd <= 0.0:
+                    base_ad_val = lol_stat_at_level(c.stats.ad, c.stats.ad_per_level, c.level)
+                    raw += 0.65 * base_ad_val
+                    c.sundered_cd = 6.0
+                    gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+                    c.hp = min(c.max_hp, c.hp + (0.06 * max(0.0, c.max_hp - c.hp) + 0.50 * base_ad_val) * gw_m)
                 dealt = self._deal_damage_to_champ(
                     c.side,
                     target_champ,
