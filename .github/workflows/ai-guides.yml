@@ -1,0 +1,113 @@
+name: Generate AI Guides
+
+on:
+  schedule:
+    - cron: "18 3 * * *"
+  workflow_dispatch:
+    inputs:
+      max_guides:
+        description: "Max champion-role guides to generate in this run"
+        required: false
+        default: "15"
+      max_cost_usd:
+        description: "Estimated USD budget cap per run"
+        required: false
+        default: "0.50"
+      min_games:
+        description: "Minimum games required for a champion-role guide"
+        required: false
+        default: "30"
+
+concurrency:
+  group: lol-stats-r2-writer
+  cancel-in-progress: false
+
+jobs:
+  generate-guides:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check required secrets
+        id: check_secrets
+        env:
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
+        run: |
+          if [ -z "$R2_ENDPOINT_URL" ]; then
+            echo "::warning::R2_ENDPOINT_URL secret is missing. Skipping AI guide generation."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$GOOGLE_APPLICATION_CREDENTIALS_JSON" ]; then
+            echo "::warning::Neither GEMINI_API_KEY nor GOOGLE_APPLICATION_CREDENTIALS_JSON is configured. Skipping."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python & uv
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install collector dependencies
+        if: steps.check_secrets.outputs.ready == 'true'
+        working-directory: collector
+        run: uv sync --frozen || uv sync
+
+      - name: Pull SQLite snapshot from Cloudflare R2
+        if: steps.check_secrets.outputs.ready == 'true'
+        working-directory: collector
+        env:
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || 'lol-stats-state' }}
+          R2_DB_KEY: ${{ vars.R2_DB_KEY || 'state/lol_stats.sqlite.gz' }}
+        run: uv run lol-stats r2-pull
+
+      - name: Aggregate current stats & generate missing AI champion guides
+        if: steps.check_secrets.outputs.ready == 'true'
+        working-directory: collector
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
+          GEMINI_GUIDE_MODEL: ${{ vars.GEMINI_GUIDE_MODEL || 'gemini-helium' }}
+          GEMINI_VERTEX_PROJECT: ${{ vars.GEMINI_VERTEX_PROJECT || '' }}
+          GEMINI_VERTEX_LOCATION: ${{ vars.GEMINI_VERTEX_LOCATION || 'global' }}
+          INPUT_MAX_GUIDES: ${{ inputs.max_guides }}
+          VAR_AI_GUIDE_MAX_PER_RUN: ${{ vars.AI_GUIDE_MAX_PER_RUN }}
+          INPUT_MAX_COST_USD: ${{ inputs.max_cost_usd }}
+          VAR_AI_GUIDE_MAX_COST_USD: ${{ vars.AI_GUIDE_MAX_COST_USD }}
+          INPUT_MIN_GAMES: ${{ inputs.min_games }}
+          VAR_AI_GUIDE_MIN_GAMES: ${{ vars.AI_GUIDE_MIN_GAMES }}
+        run: |
+          MAX_GUIDES="${INPUT_MAX_GUIDES:-${VAR_AI_GUIDE_MAX_PER_RUN:-15}}"
+          MAX_COST_USD="${INPUT_MAX_COST_USD:-${VAR_AI_GUIDE_MAX_COST_USD:-0.50}}"
+          MIN_GAMES="${INPUT_MIN_GAMES:-${VAR_AI_GUIDE_MIN_GAMES:-30}}"
+          uv run lol-stats ddragon
+          uv run lol-stats aggregate --output ../web/public/data
+          uv run lol-stats generate-guides \
+            --output ../web/public/data \
+            --max-guides "$MAX_GUIDES" \
+            --max-cost-usd "$MAX_COST_USD" \
+            --min-games "$MIN_GAMES"
+
+      - name: Push updated SQLite snapshot to Cloudflare R2
+        if: steps.check_secrets.outputs.ready == 'true'
+        working-directory: collector
+        env:
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || 'lol-stats-state' }}
+          R2_DB_KEY: ${{ vars.R2_DB_KEY || 'state/lol_stats.sqlite.gz' }}
+        run: uv run lol-stats r2-push

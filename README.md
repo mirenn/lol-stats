@@ -1,7 +1,7 @@
 # LoL Stats JP
 
 JP1 を中心としたマルチリージョン（`JP1` / `KR` / `EUW1` / `NA1`）・Emerald+ ランクソロ向けの、**軽量・高速・bot チェックなし**な League of Legends 統計サイトです。  
-収集と集計はバッチ処理（GitHub Actions または手元PC）＋ SQLite（直近6パッチ保持・3ルーティング並列収集）で行い、集計済みの静的 JSON とフロントエンド（Vite + React）だけを Cloudflare Pages で配信することで、維持費ほぼ0円・試合前3秒の確認体験を実現します。
+収集と集計はバッチ処理（GitHub Actions または手元PC）＋ SQLite（直近2パッチ保持・3ルーティング並列収集）で行い、集計済みの静的 JSON とフロントエンド（Vite + React）だけを Cloudflare Pages で配信することで、維持費ほぼ0円・試合前3秒の確認体験を実現します。
 
 ## 構成
 
@@ -9,7 +9,10 @@ JP1 を中心としたマルチリージョン（`JP1` / `KR` / `EUW1` / `NA1`�
 lol-stats/
 ├── collector/   # Python (uv) Riot API 収集・SQLite WAL・R2同期・JSON集計 CLI
 ├── web/         # Vite + React + TypeScript + Tailwind CSS v4 静的フロントエンド
-├── .github/workflows/collect-and-deploy.yml  # 定期収集 & Cloudflare Pages 自動デプロイ
+├── .github/workflows/
+│   ├── collect.yml    # 毎時50分の定期収集 & R2 保存（直近2パッチ保持）
+│   ├── deploy.yml     # 4時間おきの集計 & Cloudflare Pages デプロイ
+│   └── ai-guides.yml  # 1日1回の AI 攻略メモ生成（独立実行）
 ├── .env.example
 └── PLAN.md
 ```
@@ -61,13 +64,13 @@ copy .env.example .env
 # .env の RIOT_API_KEY を編集
 ```
 
-実行例（10分間・3ルーティング並列で複数サーバーを取得し、直近6パッチを保持して集計）:
+実行例（10分間・3ルーティング並列で複数サーバーを取得し、直近2パッチを保持して集計）:
 
 ```powershell
 cd collector
 uv run lol-stats ddragon
 uv run lol-stats collect --platforms jp1,kr,euw1,na1 --max-seconds 600 --max-matches 3000
-uv run lol-stats cleanup --keep-patches 6
+uv run lol-stats cleanup --keep-patches 2
 uv run lol-stats aggregate --output ../web/public/data
 ```
 
@@ -101,12 +104,18 @@ uv run lol-stats aggregate --output ../web/public/data
   - `CF_PAGES_PROJECT`（デフォルト: `lol-stats-jp`）
   - `RIOT_PLATFORMS`（デフォルト: `jp1,kr,euw1,na1`、`asia`/`europe`/`americas` ごとに並列収集）
   - `RIOT_RATE_LIMITS`（開発/Personal キー: `18:1,95:120`、Production Key 取得後: `450:10,28000:600` など）
+  - `COLLECT_MAX_MINUTES`（デフォルト: `50`、1回の定期収集時間）
+  - `COLLECT_MAX_MATCHES`（デフォルト: `20000`、1回の定期収集の最大試合数）
+  - `KEEP_PATCHES`（デフォルト: `2`、R2 の SQLite に保持する直近パッチ数）
   - `GEMINI_GUIDE_MODEL`（デフォルト: `gemini-helium`、さらに重厚にしたい場合は `gemini-4-neon`）
   - `AI_GUIDE_MAX_PER_RUN`（デフォルト: `15`、1回の定期実行で生成する上限数）
   - `AI_GUIDE_MAX_COST_USD`（デフォルト: `0.50`、1回あたりの推定上限 USD）
   - `AI_GUIDE_MIN_GAMES`（デフォルト: `30`、AI 攻略メモを生成する最小試合数）
 
-設定後、GitHub Actions の **Collect JP1 Stats & Deploy Pages** を手動実行（`workflow_dispatch`）または6時間ごとの定期実行で自動更新されます。
+設定後、GitHub Actions の 3 つのワークフロー（手動 `workflow_dispatch` も可）で自動運用されます。
+- **Collect Stats** (`collect.yml`): 毎時 `:23` に 50 分収集し、直近2パッチに整理して R2 へ保存
+- **Aggregate & Deploy Pages** (`deploy.yml`): 4 時間おき（`17 */4 * * *`）に R2 から集計・ビルドして Cloudflare Pages へデプロイ
+- **Generate AI Guides** (`ai-guides.yml`): 1 日 1 回（UTC `03:18`）に未生成の AI 攻略メモをバッチ生成して R2 へキャッシュ保存（`collect.yml` とは `lol-stats-r2-writer` で排他制御）
 
 ### AI 攻略メモのバッチ生成（Google AI Pro クレジット活用）
 実戦統計（ルーン・2コア・対構成ビルド・不利対面）をもとに、試合前のロード画面で3秒で読める日本語の「AI 攻略メモ」を Gemini API で事前生成し、静的 JSON に埋め込んで Cloudflare Pages から配信します。生成済みメモは SQLite（`ai_guides` テーブル）にキャッシュされて R2 へ保存されるため、同じパッチでは二重生成されません。

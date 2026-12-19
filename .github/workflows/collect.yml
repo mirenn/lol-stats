@@ -1,0 +1,109 @@
+name: Collect Stats
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      max_minutes:
+        description: "Max collection runtime in minutes"
+        required: false
+        default: "50"
+      keep_patches:
+        description: "Number of recent patches to keep in R2 SQLite"
+        required: false
+        default: "2"
+      max_matches:
+        description: "Max matches to save across all platforms per run"
+        required: false
+        default: "20000"
+
+concurrency:
+  group: lol-stats-r2-writer
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check required secrets
+        id: check_secrets
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+        run: |
+          if [ -z "$RIOT_API_KEY" ]; then
+            echo "::warning::RIOT_API_KEY secret is not configured yet. Skipping collection."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          if [ -n "$R2_ENDPOINT_URL" ]; then
+            echo "has_r2=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_r2=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Python & uv
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install collector dependencies
+        if: steps.check_secrets.outputs.ready == 'true'
+        working-directory: collector
+        run: uv sync --frozen || uv sync
+
+      - name: Pull SQLite snapshot from Cloudflare R2
+        if: steps.check_secrets.outputs.ready == 'true' && steps.check_secrets.outputs.has_r2 == 'true'
+        working-directory: collector
+        env:
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || 'lol-stats-state' }}
+          R2_DB_KEY: ${{ vars.R2_DB_KEY || 'state/lol_stats.sqlite.gz' }}
+        run: uv run lol-stats r2-pull
+
+      - name: Fetch Data Dragon & collect Emerald+ matches
+        if: steps.check_secrets.outputs.ready == 'true'
+        working-directory: collector
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+          RIOT_PLATFORM_REGION: jp1
+          RIOT_REGIONAL_ROUTING: asia
+          RIOT_PLATFORMS: ${{ vars.RIOT_PLATFORMS || 'jp1,kr,euw1,na1' }}
+          RIOT_RATE_LIMITS: ${{ vars.RIOT_RATE_LIMITS || '18:1,95:120' }}
+          INPUT_MAX_MINUTES: ${{ inputs.max_minutes }}
+          VAR_COLLECT_MAX_MINUTES: ${{ vars.COLLECT_MAX_MINUTES }}
+          INPUT_KEEP_PATCHES: ${{ inputs.keep_patches }}
+          VAR_KEEP_PATCHES: ${{ vars.KEEP_PATCHES }}
+          INPUT_MAX_MATCHES: ${{ inputs.max_matches }}
+          VAR_COLLECT_MAX_MATCHES: ${{ vars.COLLECT_MAX_MATCHES }}
+        run: |
+          MAX_MINS="${INPUT_MAX_MINUTES:-${VAR_COLLECT_MAX_MINUTES:-50}}"
+          MAX_SECS=$(( MAX_MINS * 60 ))
+          KEEP_PATCHES="${INPUT_KEEP_PATCHES:-${VAR_KEEP_PATCHES:-2}}"
+          MAX_MATCHES="${INPUT_MAX_MATCHES:-${VAR_COLLECT_MAX_MATCHES:-20000}}"
+          uv run lol-stats ddragon
+          uv run lol-stats collect --platforms "$RIOT_PLATFORMS" --max-seconds "$MAX_SECS" --max-matches "$MAX_MATCHES" --lookback-days 14
+          uv run lol-stats cleanup --keep-patches "$KEEP_PATCHES"
+
+      - name: Push updated SQLite snapshot to Cloudflare R2
+        if: steps.check_secrets.outputs.ready == 'true' && steps.check_secrets.outputs.has_r2 == 'true'
+        working-directory: collector
+        env:
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || 'lol-stats-state' }}
+          R2_DB_KEY: ${{ vars.R2_DB_KEY || 'state/lol_stats.sqlite.gz' }}
+        run: uv run lol-stats r2-push
