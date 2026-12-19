@@ -187,6 +187,25 @@ Cloudflare Pages Functions（`web/functions/mcp.ts`・依存ゼロの純粋 Type
 
 ※ ローカル JSON のみを参照する場合は `"env": { "LOL_STATS_DATA_DIR": "<PATH_TO_REPO>/lol-stats/web/public/data" }` を追加してください。
 
+### バンピック画面のスクショ × MCP でピック相談（サイト側の API キー不要）
+Web サイトに画像認識や API キーを設定しなくても、**お手元の MCP 対応 AI クライアントにバンピック画面のスクショを貼って MCP をつなぐだけ**で、構成全体を見たピック・ビルド相談ができます。
+
+1. バンピック画面をスクショ（例: `Win+Shift+S`）して、MCP を接続した AI チャットに貼り付ける
+2. 自分のロール・持ちチャンプ（任意）と一緒に次のように依頼する
+
+```text
+このバンピック画面から味方・敵・BAN を読み取って、lol-stats-jp の MCP（recommend_draft_pick）で
+自分のロール（TOP）のおすすめピックを上位候補まで調べてください。
+- BAN 済みとピック済みは除外してください
+- 持ちチャンプ（ガレン / ダリウス / サイオン）を優先し、味方のダメージ偏り（AD/AP）と前衛バランスも見て提案してください
+- 第一候補について get_champion_build でルーン・コアビルド・相手構成別の対策アイテムも合わせて出してください
+```
+
+AI 側の流れ：
+- 画像から `role` / `enemies` / `allies` / `bans` を認識
+- `recommend_draft_pick` で **対面相性・対敵構成・味方シナジー込みの推定勝率** と **敵構成診断（`heavy_ad` / `heavy_ap` / `tanky` / `assassin`）** を取得（現行 MCP には `bans` / `championPool` 引数がまだないため、`limit` を広めに取って AI 側で BAN 除外・持ちチャンプ絞り込みを行うのがコツ）
+- 上位候補の `get_champion_build`（ボットレーンなら `get_bot_lane_synergies` も）を引いて、そのまま試合前の準備まで完結
+
 ### 質問例
 - 「今の JP1 でダリウスとヤスオがいる相手に出すべきトップのおすすめピックと対策アイテムは？」
 - 「ジンの対タンク2+構成向けアイテムと、相性の良いサポートを教えて」
