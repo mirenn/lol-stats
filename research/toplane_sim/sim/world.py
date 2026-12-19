@@ -393,10 +393,17 @@ class WorldStepMixin:
                     _move_toward_2d(opp.pos, opp.lat)
                 if c.r_rank > 0 and c.r_cd <= 0.0:
                     self._cast_r(c, opp)
-                if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
-                    self._cast_q(c, opp)
-                if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
-                    self._cast_e(c, opp)
+                if c.champion_key == "Aatrox":
+                    # Aatrox aligns sweet-spot with E dash before Q slash
+                    if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
+                        self._cast_e(c, opp)
+                    if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                        self._cast_q(c, opp)
+                else:
+                    if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                        self._cast_q(c, opp)
+                    if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
+                        self._cast_e(c, opp)
                 w_reach = KSANTE_W_RANGE if c.champion_key == "KSante" else (AATROX_W_RANGE if c.champion_key == "Aatrox" else e_range)
                 if c.w_cd <= 0.0 and (c.champion_key == "Teemo" or dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= w_reach):
                     self._cast_w(c)

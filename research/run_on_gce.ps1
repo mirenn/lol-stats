@@ -21,6 +21,8 @@ param(
     [int]$StepsPerStage = 0,
     [int]$SelfPlaySteps = -1,
     [int]$EvalEpisodes = 0,
+    [double]$DecisionDt = 0.0,
+    [int]$FrameStack = 0,
     [switch]$StandardVm,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$ExtraArgs = @()
@@ -178,6 +180,8 @@ try {
     if ($StepsPerStage -gt 0) { $TrainArgs += @("--steps-per-stage", "$StepsPerStage") }
     if ($SelfPlaySteps -ge 0) { $TrainArgs += @("--self-play-steps", "$SelfPlaySteps") }
     if ($EvalEpisodes -gt 0)  { $TrainArgs += @("--eval-episodes", "$EvalEpisodes") }
+    if ($DecisionDt -gt 0.0)  { $TrainArgs += @("--decision-dt", "$DecisionDt") }
+    if ($FrameStack -gt 0)    { $TrainArgs += @("--frame-stack", "$FrameStack") }
 
     if ($ResumeBlueModel -or $ResumeRedDir) {
         Write-Host "[2b/6] Packaging resume checkpoints..." -ForegroundColor Cyan
