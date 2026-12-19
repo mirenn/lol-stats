@@ -103,7 +103,7 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS_JSON }}
-          GEMINI_GUIDE_MODEL: ${{ vars.GEMINI_GUIDE_MODEL || 'gemini-4-neon' }}
+          GEMINI_GUIDE_MODEL: ${{ vars.GEMINI_GUIDE_MODEL || 'gemini-helium' }}
           GEMINI_VERTEX_PROJECT: ${{ vars.GEMINI_VERTEX_PROJECT || '' }}
           GEMINI_VERTEX_LOCATION: ${{ vars.GEMINI_VERTEX_LOCATION || 'global' }}
         run: |

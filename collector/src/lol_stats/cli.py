@@ -86,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ai.add_argument(
         "--model",
         default=None,
-        help="Gemini model name (default: GEMINI_GUIDE_MODEL or gemini-4-neon)",
+        help="Gemini model name (default: GEMINI_GUIDE_MODEL or gemini-helium)",
     )
     p_ai.add_argument(
         "--vertex-project",

@@ -81,7 +81,7 @@ class Settings:
     r2_bucket_name: str
     r2_db_key: str
     gemini_api_key: str = ""
-    gemini_guide_model: str = "gemini-4-neon"
+    gemini_guide_model: str = "gemini-helium"
     gemini_vertex_project: str = ""
     gemini_vertex_location: str = "global"
     google_credentials_path: str = ""
@@ -139,8 +139,8 @@ def load_settings(
         r2_db_key=os.getenv("R2_DB_KEY", "state/lol_stats.sqlite.gz").strip(),
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         gemini_guide_model=(
-            os.getenv("GEMINI_GUIDE_MODEL", "gemini-4-neon").strip()
-            or "gemini-4-neon"
+            os.getenv("GEMINI_GUIDE_MODEL", "gemini-helium").strip()
+            or "gemini-helium"
         ),
         gemini_vertex_project=os.getenv("GEMINI_VERTEX_PROJECT", "").strip(),
         gemini_vertex_location=(

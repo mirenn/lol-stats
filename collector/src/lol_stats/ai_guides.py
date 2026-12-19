@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 CLOUD_PLATFORM_SCOPES: tuple[str, ...] = ("https://www.googleapis.com/auth/cloud-platform",)
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_GUIDE_MODEL = "gemini-4-neon"
+DEFAULT_GUIDE_MODEL = "gemini-helium"
 USD_TO_JPY_REF = 155.0
 
 # Conservative USD per 1M token pricing (input, output incl. thinking) for budget guardrails.
@@ -457,6 +457,8 @@ def call_gemini_generate_guide(
         generation_config["thinkingConfig"] = {"thinkingBudget": 512}
     elif "2.5-pro" in lower_model:
         generation_config["thinkingConfig"] = {"thinkingBudget": 1024}
+    elif "helium" in lower_model or "gemini-4-" in lower_model:
+        generation_config["thinkingConfig"] = {"thinkingLevel": "LOW"}
 
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
