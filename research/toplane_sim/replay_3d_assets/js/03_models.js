@@ -1,3 +1,30 @@
+// AA Range ring helpers (exact 1:1 scale with mechanics.py aa_range() via CURVE_LEN)
+const DEFAULT_MELEE_AA_NORM = 0.022;
+const DEFAULT_RANGED_AA_NORM = 0.045;
+const AA_RING_THICKNESS = 0.16;
+
+function getChampAaRangeNorm(c) {
+  if (c && typeof c.aa_range === "number" && c.aa_range > 0) return c.aa_range;
+  return (c && (c.ranged || c.key === "Teemo")) ? DEFAULT_RANGED_AA_NORM : DEFAULT_MELEE_AA_NORM;
+}
+
+function updateChampAaRangeRing(ch, rangeNorm, side, isHidden, isBoosted) {
+  if (!ch || !ch.aaRangeRing) return;
+  if (Math.abs(rangeNorm - ch.aaRangeNorm) > 1e-4) {
+    const outerR = Math.max(1.3, rangeNorm * CURVE_LEN);
+    const innerR = Math.max(1.12, outerR - AA_RING_THICKNESS);
+    if (ch.aaRangeRing.geometry) ch.aaRangeRing.geometry.dispose();
+    ch.aaRangeRing.geometry = new THREE.RingGeometry(innerR, outerR, 64);
+    ch.aaRangeNorm = rangeNorm;
+  }
+  const ringCol = side === 0
+    ? (isBoosted ? 0x93c5fd : 0x60a5fa)
+    : (isBoosted ? 0xfca5a5 : 0xf87171);
+  ch.aaRangeMat.color.setHex(ringCol);
+  const baseOpacity = isBoosted ? 0.56 : 0.34;
+  ch.aaRangeMat.opacity = isHidden ? baseOpacity * 0.55 : baseOpacity;
+}
+
 // Built-in Stylized 3D Champions (proportional to curve scale)
 function buildStylizedChampion(champKey, side) {
   const root = new THREE.Group();
@@ -29,6 +56,23 @@ function buildStylizedChampion(champKey, side) {
   footRing.rotation.x = -Math.PI / 2;
   footRing.position.y = 0.05;
   root.add(footRing);
+
+  const initAaNorm = isTeemo ? DEFAULT_RANGED_AA_NORM : DEFAULT_MELEE_AA_NORM;
+  const initAaOuter = Math.max(1.3, initAaNorm * CURVE_LEN);
+  const aaRangeMat = new THREE.MeshBasicMaterial({
+    color: side === 0 ? 0x60a5fa : 0xf87171,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+  });
+  const aaRangeRing = new THREE.Mesh(
+    new THREE.RingGeometry(Math.max(1.12, initAaOuter - AA_RING_THICKNESS), initAaOuter, 64),
+    aaRangeMat
+  );
+  aaRangeRing.rotation.x = -Math.PI / 2;
+  aaRangeRing.position.y = 0.042;
+  root.add(aaRangeRing);
 
   const leftLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.15, 0.72, 8), darkMat);
   leftLeg.position.set(0, 0.36, -0.22);
@@ -214,6 +258,9 @@ function buildStylizedChampion(champKey, side) {
     shieldMesh,
     spinGroup,
     footRing,
+    aaRangeRing,
+    aaRangeMat,
+    aaRangeNorm: initAaNorm,
     scale: 1.0,
     yaw: 0.0,
     yOff: 0.0,

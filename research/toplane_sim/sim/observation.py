@@ -84,6 +84,7 @@ class ObservationMixin:
                         "blind": round(c.blind_rem, 1),
                         "poison": round(c.poison_dot_rem, 1),
                         "ranged": c.is_ranged(),
+                        "aa_range": round(c.aa_range(), 4),
                         "aa_cd": round(c.aa_cd, 2),
                         "q_cd": round(c.q_cd, 1),
                         "w_cd": round(c.w_cd, 1),

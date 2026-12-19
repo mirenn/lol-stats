@@ -165,7 +165,7 @@
       white-space: nowrap;
     }
     .btn-row { display: flex; flex-wrap: wrap; gap: 4px; }
-    .cam-btn { padding: 3px 7px; font-size: 11px; }
+    .cam-btn, .toggle-btn { padding: 3px 7px; font-size: 11px; }
     button {
       background: #172338;
       color: var(--text);

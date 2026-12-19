@@ -199,6 +199,7 @@ let frameFloat = 0;
 let playing = true;
 let speed = 2;
 let camMode = "auto";
+let showAaRange = true;
 let lastAppliedEventFrame = -1;
 let lastTs = performance.now();
 
@@ -209,6 +210,17 @@ document.querySelectorAll(".cam-btn").forEach((btn) => {
     btn.classList.add("active");
   };
 });
+const aaRangeBtn = document.getElementById("btn-aa-range");
+if (aaRangeBtn) {
+  aaRangeBtn.onclick = () => {
+    showAaRange = !showAaRange;
+    aaRangeBtn.classList.toggle("active", showAaRange);
+    aaRangeBtn.textContent = showAaRange ? "AA Range: ON" : "AA Range: OFF";
+    champObjs.forEach((ch) => {
+      if (ch.aaRangeRing) ch.aaRangeRing.visible = showAaRange;
+    });
+  };
+}
 document.getElementById("btn-play").onclick = () => {
   if (frameFloat >= frames.length - 1) frameFloat = 0;
   playing = !playing;
@@ -565,6 +577,13 @@ function animate(now) {
       };
       applyOpacity(ch.builtinRig);
       applyOpacity(ch.glbRoot);
+    }
+    if (ch.aaRangeRing) {
+      const aaNorm = getChampAaRangeNorm(c0);
+      const baseNorm = (c0.ranged || c0.key === "Teemo") ? DEFAULT_RANGED_AA_NORM : DEFAULT_MELEE_AA_NORM;
+      const isBoosted = aaNorm > baseNorm + 0.004;
+      updateChampAaRangeRing(ch, aaNorm, side, isHidden, isBoosted);
+      ch.aaRangeRing.visible = showAaRange && !c0.dead;
     }
     ch.shieldMesh.visible = !c0.dead && (c0.w_shield > 0 || c0.shield > 1);
     ch.spinGroup.visible = !c0.dead && c0.e_spin > 0;

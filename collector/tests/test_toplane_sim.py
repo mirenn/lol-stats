@@ -1693,6 +1693,35 @@ def test_v3_dt_04_replay_rounding_and_red_rl_shop(tmp_path: Path) -> None:
     assert "固定ビルドパス（自動購入）" not in report
 
 
+def test_replay_3d_aa_range_rings(tmp_path: Path) -> None:
+    # Melee vs Ranged (Garen vs Teemo) exports exact aa_range per frame
+    eng = TopLaneSimEngine(blue_champ="Garen", red_champ="Teemo", seed=501, record_replay=True)
+    eng.step(Action.HOLD_SPACE, Action.HOLD_SPACE)
+    assert len(eng.replay_frames) > 0
+    fr = eng.replay_frames[-1]
+    assert math.isclose(fr["champs"][0]["aa_range"], 0.022, abs_tol=1e-4)
+    assert math.isclose(fr["champs"][1]["aa_range"], 0.045, abs_tol=1e-4)
+
+    # Ambessa empowered AA dynamically expands aa_range in replay frames
+    eng_amb = TopLaneSimEngine(blue_champ="Garen", red_champ="Ambessa", seed=502, record_replay=True)
+    eng_amb.champs[1].ambessa_passive_charges = 1
+    eng_amb._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.HOLD_SPACE))
+    assert math.isclose(eng_amb.replay_frames[-1]["champs"][1]["aa_range"], 0.040, abs_tol=1e-4)
+
+    out_3d = tmp_path / "aa_range_3d.html"
+    replay_payload = {
+        "meta": {"blue_champ": "Garen", "red_champ": "Teemo", "sim_version": SIM_VERSION},
+        "action_names": [],
+        "items": {},
+        "frames": eng.replay_frames,
+    }
+    render_replay_3d_html(replay_payload, out_3d)
+    html_txt = out_3d.read_text(encoding="utf-8")
+    for marker in ("aaRangeRing", "updateChampAaRangeRing", "btn-aa-range", "AA Range: ON"):
+        assert marker in html_txt
+
+
+
 
 
 
