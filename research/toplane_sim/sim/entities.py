@@ -156,6 +156,7 @@ class ChampionState:
     aatrox_q_window: float = 0.0
     aatrox_w_tether_rem: float = 0.0
     aatrox_w_anchor_pos: float = 0.5
+    aatrox_w_anchor_lat: float = 0.0
     aatrox_r_rem: float = 0.0
     iceborn_cd: float = 0.0
     sundered_cd: float = 0.0

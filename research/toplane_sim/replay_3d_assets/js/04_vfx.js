@@ -51,6 +51,413 @@ function spawnQ2SlamVfx(x, z, worldDir, duration = 0.6) {
   });
 }
 
+// Aatrox Q1/Q2/Q3 & W authentic VFX (1:1 scale with sim/constants.py & champ_kits.py via CURVE_LEN)
+const AATROX_Q_DEFAULTS = {
+  Q1: { range: 0.056, sweetMin: 0.036, sweetMax: 0.056 },
+  Q2: { range: 0.048, sweetMin: 0.028, sweetMax: 0.048 },
+  Q3: { range: 0.034, sweetMin: 0.0, sweetMax: 0.026 },
+};
+const AATROX_W_RANGE_NORM = 0.058;
+const AATROX_W_BREAK_NORM = 0.036;
+const _VFX_UP = new THREE.Vector3(0, 1, 0);
+const _vfxTmpA = new THREE.Vector3();
+const _vfxTmpB = new THREE.Vector3();
+const _vfxTmpDir = new THREE.Vector3();
+
+function disposeObjTree(root) {
+  root.traverse((node) => {
+    if (node.geometry) node.geometry.dispose();
+    if (node.material) {
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      mats.forEach((m) => m.dispose());
+    }
+  });
+}
+
+function addGroundRectBorder(parent, x0, x1, halfW, thick, mat, y) {
+  const len = Math.max(0.05, x1 - x0);
+  const cx = (x0 + x1) * 0.5;
+  const sideGeo = new THREE.PlaneGeometry(len + thick, thick);
+  const endGeo = new THREE.PlaneGeometry(thick, halfW * 2 + thick);
+  const addBar = (geo, bx, bz) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(bx, y, bz);
+    parent.add(m);
+  };
+  addBar(sideGeo, cx, -halfW);
+  addBar(sideGeo, cx, halfW);
+  addBar(endGeo, x0, 0);
+  addBar(endGeo, x1, 0);
+}
+
+function spawnAatroxQVfx(x, z, worldYaw, stageKey, ev = {}) {
+  const def = AATROX_Q_DEFAULTS[stageKey] || AATROX_Q_DEFAULTS.Q1;
+  const rangeW = (ev.q_range || def.range) * CURVE_LEN;
+  const swMinW = (ev.sweet_min !== undefined ? ev.sweet_min : def.sweetMin) * CURVE_LEN;
+  const swMaxW = (ev.sweet_max !== undefined ? ev.sweet_max : def.sweetMax) * CURVE_LEN;
+  const isSweet = Boolean(ev.sweet_spot);
+
+  const grp = new THREE.Group();
+  grp.position.set(x, 0, z);
+  grp.rotation.y = worldYaw;
+
+  const baseFillOp = 0.36;
+  const sweetFillOp = isSweet ? 0.80 : 0.58;
+  const borderOp = 0.94;
+  const baseMat = new THREE.MeshBasicMaterial({
+    color: 0x7f1d1d, side: THREE.DoubleSide, transparent: true, opacity: baseFillOp, depthWrite: false,
+  });
+  const baseEdgeMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.78, depthWrite: false,
+  });
+  const sweetMat = new THREE.MeshBasicMaterial({
+    color: isSweet ? 0xfbbf24 : 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: sweetFillOp, depthWrite: false,
+  });
+  const sweetEdgeMat = new THREE.MeshBasicMaterial({
+    color: isSweet ? 0xfef08a : 0xfde047, side: THREE.DoubleSide, transparent: true, opacity: borderOp, depthWrite: false,
+  });
+  const flashMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a, side: THREE.DoubleSide, transparent: true, opacity: isSweet ? 0.95 : 0.72, depthWrite: false,
+  });
+
+  const fadeItems = [
+    { mat: baseMat, op: baseFillOp },
+    { mat: baseEdgeMat, op: 0.78 },
+    { mat: sweetMat, op: sweetFillOp },
+    { mat: sweetEdgeMat, op: borderOp },
+  ];
+  let animExtra = null;
+
+  if (stageKey === "Q1") {
+    // Long narrow Darkin Blade rectangle with tip sweet spot
+    const xStart = 0.28;
+    const halfW = Math.max(1.0, rangeW * 0.145);
+    const bodyLen = Math.max(0.1, swMinW - xStart);
+    const body = new THREE.Mesh(new THREE.PlaneGeometry(bodyLen, halfW * 2), baseMat);
+    body.rotation.x = -Math.PI / 2;
+    body.position.set(xStart + bodyLen * 0.5, 0.12, 0);
+    grp.add(body);
+
+    const tipLen = Math.max(0.15, swMaxW - swMinW);
+    const tip = new THREE.Mesh(new THREE.PlaneGeometry(tipLen, halfW * 2), sweetMat);
+    tip.rotation.x = -Math.PI / 2;
+    tip.position.set(swMinW + tipLen * 0.5, 0.14, 0);
+    grp.add(tip);
+
+    addGroundRectBorder(grp, xStart, rangeW, halfW, 0.11, baseEdgeMat, 0.15);
+    addGroundRectBorder(grp, swMinW, swMaxW, halfW, 0.18, sweetEdgeMat, 0.165);
+
+    const slam = new THREE.Mesh(new THREE.BoxGeometry(tipLen, 1.8, halfW * 2), flashMat);
+    slam.position.set(swMinW + tipLen * 0.5, 1.2, 0);
+    grp.add(slam);
+    animExtra = (p) => {
+      const f = Math.min(1.0, p / 0.24);
+      slam.scale.y = Math.max(0.05, 1.0 - f * 0.9);
+      slam.position.y = lerp(1.3, 0.16, f);
+      flashMat.opacity = (isSweet ? 0.95 : 0.72) * Math.max(0.0, 1.0 - p / 0.34);
+    };
+  } else if (stageKey === "Q2") {
+    // Wide fan / arc sector with outer curved edge sweet spot
+    const halfAng = 0.90;
+    const innerR = 0.45;
+    const midR = Math.max(innerR + 0.15, swMinW);
+    const baseArc = new THREE.Mesh(new THREE.RingGeometry(innerR, midR, 28, 1, -halfAng, halfAng * 2), baseMat);
+    baseArc.rotation.x = -Math.PI / 2;
+    baseArc.position.y = 0.12;
+    grp.add(baseArc);
+
+    const sweetArc = new THREE.Mesh(new THREE.RingGeometry(midR, swMaxW, 32, 1, -halfAng, halfAng * 2), sweetMat);
+    sweetArc.rotation.x = -Math.PI / 2;
+    sweetArc.position.y = 0.14;
+    grp.add(sweetArc);
+
+    const outerEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, swMaxW - 0.18), swMaxW, 32, 1, -halfAng, halfAng * 2), sweetEdgeMat);
+    outerEdge.rotation.x = -Math.PI / 2;
+    outerEdge.position.y = 0.165;
+    grp.add(outerEdge);
+
+    const midEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, midR - 0.10), midR + 0.06, 32, 1, -halfAng, halfAng * 2), sweetEdgeMat);
+    midEdge.rotation.x = -Math.PI / 2;
+    midEdge.position.y = 0.165;
+    grp.add(midEdge);
+
+    [-halfAng, halfAng].forEach((ang) => {
+      const edgeLen = swMaxW - innerR;
+      const midDist = (swMaxW + innerR) * 0.5;
+      const sideBar = new THREE.Mesh(new THREE.PlaneGeometry(edgeLen, 0.14), baseEdgeMat);
+      sideBar.rotation.order = "YXZ";
+      sideBar.rotation.y = ang;
+      sideBar.rotation.x = -Math.PI / 2;
+      sideBar.position.set(Math.cos(ang) * midDist, 0.155, -Math.sin(ang) * midDist);
+      grp.add(sideBar);
+    });
+
+    const sweepArc = new THREE.Mesh(new THREE.RingGeometry(midR * 0.92, swMaxW * 1.03, 18, 1, -0.32, 0.64), flashMat);
+    sweepArc.rotation.x = -Math.PI / 2;
+    sweepArc.position.y = 0.21;
+    grp.add(sweepArc);
+    animExtra = (p) => {
+      const f = Math.min(1.0, p / 0.28);
+      sweepArc.rotation.z = lerp(-halfAng + 0.32, halfAng - 0.32, f);
+      flashMat.opacity = (isSweet ? 0.92 : 0.68) * Math.max(0.0, 1.0 - p / 0.36);
+    };
+  } else {
+    // Circular slam centered on caster with inner circle sweet spot (matches sim dist <= 0.034 / 0.026)
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(swMaxW, rangeW, 40), baseMat);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.y = 0.12;
+    grp.add(outerRing);
+
+    const sweetDisk = new THREE.Mesh(new THREE.CircleGeometry(swMaxW, 40), sweetMat);
+    sweetDisk.rotation.x = -Math.PI / 2;
+    sweetDisk.position.y = 0.14;
+    grp.add(sweetDisk);
+
+    const outerEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, rangeW - 0.14), rangeW, 44), baseEdgeMat);
+    outerEdge.rotation.x = -Math.PI / 2;
+    outerEdge.position.y = 0.155;
+    grp.add(outerEdge);
+
+    const sweetEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, swMaxW - 0.18), swMaxW, 44), sweetEdgeMat);
+    sweetEdge.rotation.x = -Math.PI / 2;
+    sweetEdge.position.y = 0.165;
+    grp.add(sweetEdge);
+
+    const shock = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.2, rangeW * 0.72), rangeW, 36), flashMat);
+    shock.rotation.x = -Math.PI / 2;
+    shock.position.y = 0.22;
+    grp.add(shock);
+
+    let pillar = null;
+    if (isSweet) {
+      pillar = new THREE.Mesh(new THREE.CylinderGeometry(swMaxW * 0.18, swMaxW * 0.45, 3.2, 16, 1, true), flashMat);
+      pillar.position.y = 1.6;
+      grp.add(pillar);
+    }
+    animExtra = (p) => {
+      const f = Math.min(1.0, p / 0.42);
+      shock.scale.setScalar(0.32 + f * 0.80);
+      if (pillar) pillar.scale.set(1.0 + f * 0.35, Math.max(0.1, 1.0 - f * 0.85), 1.0 + f * 0.35);
+      flashMat.opacity = (isSweet ? 0.90 : 0.65) * Math.max(0.0, 1.0 - p / 0.44);
+    };
+  }
+
+  scene.add(grp);
+  vfxList.push({
+    mesh: grp,
+    age: 0,
+    maxAge: 0.95,
+    dispose: () => disposeObjTree(grp),
+    update: (dt, age, p) => {
+      // Hold shapes clearly readable for the first 55%, then fade smoothly
+      const fade = p < 0.55 ? 1.0 : Math.max(0.0, 1.0 - (p - 0.55) / 0.45);
+      fadeItems.forEach((it) => { it.mat.opacity = it.op * fade; });
+      if (animExtra) animExtra(p);
+    },
+  });
+}
+
+function spawnAatroxWCastVfx(x, z, tx, tz, wDir, ev = {}, legacyFallback = false) {
+  const rangeW = (ev.w_range || AATROX_W_RANGE_NORM) * CURVE_LEN;
+  const hit = Boolean(ev.hit);
+  const ex = hit ? tx : x + wDir.x * rangeW;
+  const ez = hit ? tz : z + wDir.z * rangeW;
+  const dx = ex - x;
+  const dz = ez - z;
+  const dist = Math.max(0.6, Math.hypot(dx, dz));
+  const yaw = Math.atan2(-dz, dx);
+
+  const grp = new THREE.Group();
+  const laneMat = new THREE.MeshBasicMaterial({
+    color: hit ? 0xb91c1c : 0x7f1d1d, side: THREE.DoubleSide, transparent: true, opacity: hit ? 0.38 : 0.24, depthWrite: false,
+  });
+  const railMat = new THREE.MeshBasicMaterial({
+    color: hit ? 0xf43f5e : 0x94a3b8, side: THREE.DoubleSide, transparent: true, opacity: hit ? 0.85 : 0.55, depthWrite: false,
+  });
+  const laneGrp = new THREE.Group();
+  laneGrp.position.set(x, 0, z);
+  laneGrp.rotation.y = yaw;
+  const corridor = new THREE.Mesh(new THREE.PlaneGeometry(dist, 1.45), laneMat);
+  corridor.rotation.x = -Math.PI / 2;
+  corridor.position.set(dist * 0.5, 0.13, 0);
+  laneGrp.add(corridor);
+  [-0.72, 0.72].forEach((lz) => {
+    const rail = new THREE.Mesh(new THREE.PlaneGeometry(dist, 0.12), railMat);
+    rail.rotation.x = -Math.PI / 2;
+    rail.position.set(dist * 0.5, 0.15, lz);
+    laneGrp.add(rail);
+  });
+  grp.add(laneGrp);
+
+  const boltMat = new THREE.MeshBasicMaterial({ color: hit ? 0xfb7185 : 0xcbd5e1, transparent: true, opacity: 0.96 });
+  const boltGrp = new THREE.Group();
+  const head = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.15, 6), boltMat);
+  head.rotation.z = -Math.PI / 2;
+  boltGrp.add(head);
+  for (let i = 1; i <= 4; i++) {
+    const link = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), boltMat);
+    link.position.x = -i * 0.45;
+    boltGrp.add(link);
+  }
+  boltGrp.position.set(x, 1.05, z);
+  boltGrp.rotation.y = yaw;
+  grp.add(boltGrp);
+
+  scene.add(grp);
+  vfxList.push({
+    mesh: grp,
+    age: 0,
+    maxAge: 0.72,
+    dispose: () => disposeObjTree(grp),
+    update: (dt, age, p) => {
+      const fly = Math.min(1.0, p / 0.30);
+      boltGrp.position.set(lerp(x, ex, fly), lerp(1.05, 0.95, fly), lerp(z, ez, fly));
+      const fade = p < 0.4 ? 1.0 : Math.max(0.0, 1.0 - (p - 0.4) / 0.6);
+      laneMat.opacity = (hit ? 0.38 : 0.24) * fade;
+      railMat.opacity = (hit ? 0.85 : 0.55) * fade;
+      boltMat.opacity = p < 0.36 ? 0.96 : 0.96 * Math.max(0.0, 1.0 - (p - 0.36) / 0.28);
+    },
+  });
+
+  if (hit) {
+    spawnRingVfx(ex, ez, 0xf43f5e, 2.7, 0.62);
+    spawnFloatText(ex, 3.6, ez, "W CHAIN!", "#fb7185", 13, 1.15);
+    if (legacyFallback) {
+      // Fallback anchor zone for older replay payloads without per-frame w_tether fields
+      const breakR = AATROX_W_BREAK_NORM * CURVE_LEN;
+      const fbGrp = new THREE.Group();
+      fbGrp.position.set(ex, 0, ez);
+      const zoneMat = new THREE.MeshBasicMaterial({ color: 0x991b1b, side: THREE.DoubleSide, transparent: true, opacity: 0.20, depthWrite: false });
+      const ringMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.78, depthWrite: false });
+      const pullMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, side: THREE.DoubleSide, transparent: true, opacity: 0.75, depthWrite: false });
+      const zone = new THREE.Mesh(new THREE.CircleGeometry(breakR, 40), zoneMat);
+      zone.rotation.x = -Math.PI / 2;
+      zone.position.y = 0.08;
+      const outer = new THREE.Mesh(new THREE.RingGeometry(breakR - 0.18, breakR, 44), ringMat);
+      outer.rotation.x = -Math.PI / 2;
+      outer.position.y = 0.11;
+      const shrink = new THREE.Mesh(new THREE.RingGeometry(breakR - 0.22, breakR, 44), pullMat);
+      shrink.rotation.x = -Math.PI / 2;
+      shrink.position.y = 0.12;
+      fbGrp.add(zone, outer, shrink);
+      scene.add(fbGrp);
+      vfxList.push({
+        mesh: fbGrp,
+        age: 0,
+        maxAge: 1.5,
+        dispose: () => disposeObjTree(fbGrp),
+        update: (dt, age, p) => {
+          shrink.scale.setScalar(Math.max(0.12, 1.0 - p * 0.88));
+          const fade = p < 0.85 ? 1.0 : (1.0 - (p - 0.85) / 0.15);
+          zoneMat.opacity = 0.20 * fade;
+          ringMat.opacity = 0.78 * fade;
+          pullMat.opacity = 0.75 * fade;
+        },
+      });
+    }
+  } else {
+    spawnRingVfx(ex, ez, 0x94a3b8, 1.5, 0.45);
+    spawnFloatText(x + wDir.x * Math.min(dist, 4.8), 3.3, z + wDir.z * Math.min(dist, 4.8), "W MISS", "#94a3b8", 11, 0.85);
+  }
+}
+
+function spawnAatroxWPullVfx(fx, fz, tx, tz) {
+  spawnDashAfterimage(fx, fz, tx, tz, 0xf43f5e);
+  spawnRingVfx(tx, tz, 0xfb7185, 3.0, 0.58);
+  spawnFloatText(tx, 3.7, tz, "W PULL!", "#fb7185", 14, 1.15);
+}
+
+function spawnAatroxWBreakVfx(x, z) {
+  spawnRingVfx(x, z, 0x94a3b8, 2.2, 0.45);
+  spawnFloatText(x, 3.5, z, "CHAIN BREAK", "#cbd5e1", 11, 0.95);
+}
+
+// Persistent Frame-Synced Aatrox W Infernal Chains Tether Visuals
+const aatroxWTetherObjs = [null, null];
+function getOrCreateWTetherObj(side) {
+  if (aatroxWTetherObjs[side]) return aatroxWTetherObjs[side];
+  const breakR = AATROX_W_BREAK_NORM * CURVE_LEN;
+  const root = new THREE.Group();
+  root.visible = false;
+
+  const anchorGrp = new THREE.Group();
+  const zoneMat = new THREE.MeshBasicMaterial({ color: 0x991b1b, side: THREE.DoubleSide, transparent: true, opacity: 0.22, depthWrite: false });
+  const zone = new THREE.Mesh(new THREE.CircleGeometry(breakR, 40), zoneMat);
+  zone.rotation.x = -Math.PI / 2;
+  zone.position.y = 0.085;
+  const outerMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.80, depthWrite: false });
+  const outer = new THREE.Mesh(new THREE.RingGeometry(breakR - 0.18, breakR, 48), outerMat);
+  outer.rotation.x = -Math.PI / 2;
+  outer.position.y = 0.11;
+  const pullMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, side: THREE.DoubleSide, transparent: true, opacity: 0.82, depthWrite: false });
+  const pullRing = new THREE.Mesh(new THREE.RingGeometry(breakR - 0.22, breakR, 48), pullMat);
+  pullRing.rotation.x = -Math.PI / 2;
+  pullRing.position.y = 0.125;
+  const stakeMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.92 });
+  const stake = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 0), stakeMat);
+  stake.position.y = 0.45;
+  anchorGrp.add(zone, outer, pullRing, stake);
+  root.add(anchorGrp);
+
+  const chainMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.92 });
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 1.0, 6), chainMat);
+  root.add(beam);
+  const links = [];
+  for (let i = 0; i < 6; i++) {
+    const lk = new THREE.Mesh(new THREE.OctahedronGeometry(0.17, 0), chainMat);
+    root.add(lk);
+    links.push(lk);
+  }
+  scene.add(root);
+  const obj = { root, anchorGrp, zoneMat, outerMat, pullRing, pullMat, stake, stakeMat, beam, chainMat, links };
+  aatroxWTetherObjs[side] = obj;
+  return obj;
+}
+
+function updateAatroxWTether(side, c0, opp0, oppObj, now) {
+  const rem = c0 ? (c0.w_tether || 0) : 0;
+  const active = Boolean(c0 && !c0.dead && rem > 0 && opp0 && !opp0.dead && oppObj);
+  if (!active) {
+    if (aatroxWTetherObjs[side]) aatroxWTetherObjs[side].root.visible = false;
+    return;
+  }
+  const obj = getOrCreateWTetherObj(side);
+  const anchorPos = c0.w_anchor !== undefined ? c0.w_anchor : opp0.pos;
+  const anchorLat = c0.w_anchor_lat !== undefined ? c0.w_anchor_lat : (opp0.lat || 0);
+  const aw = laneToWorld(anchorPos, anchorLat);
+  const inside = Math.abs(opp0.pos - anchorPos) <= AATROX_W_BREAK_NORM;
+  const urgent = inside && rem < 0.5;
+  const pulse = 0.5 + 0.5 * Math.sin(now * 0.014);
+
+  obj.root.visible = true;
+  obj.anchorGrp.position.set(aw.x, 0, aw.z);
+  obj.stake.rotation.y = now * 0.004;
+  obj.pullRing.scale.setScalar(Math.max(0.12, Math.min(1.0, rem / 1.5)));
+
+  obj.zoneMat.opacity = inside ? 0.22 + (urgent ? pulse * 0.14 : 0.0) : 0.07;
+  obj.outerMat.color.setHex(inside ? 0xef4444 : 0x94a3b8);
+  obj.outerMat.opacity = inside ? 0.82 : 0.36;
+  obj.pullMat.color.setHex(urgent ? 0xfef08a : (inside ? 0xfb7185 : 0x94a3b8));
+  obj.pullMat.opacity = inside ? 0.85 : 0.30;
+  obj.stakeMat.color.setHex(urgent ? 0xfef08a : (inside ? 0xf43f5e : 0x94a3b8));
+  obj.chainMat.color.setHex(urgent ? 0xfef08a : (inside ? 0xf43f5e : 0x94a3b8));
+  obj.chainMat.opacity = inside ? 0.92 : 0.42;
+
+  _vfxTmpA.set(aw.x, 0.38, aw.z);
+  _vfxTmpB.set(oppObj.worldX, 1.15, oppObj.worldZ);
+  _vfxTmpDir.subVectors(_vfxTmpB, _vfxTmpA);
+  const len = Math.max(0.05, _vfxTmpDir.length());
+  obj.beam.position.copy(_vfxTmpA).add(_vfxTmpB).multiplyScalar(0.5);
+  obj.beam.scale.set(1, len, 1);
+  obj.beam.quaternion.setFromUnitVectors(_VFX_UP, _vfxTmpDir.normalize());
+  obj.links.forEach((lk, i) => {
+    const f = (i + 1) / (obj.links.length + 1);
+    lk.position.set(lerp(_vfxTmpA.x, _vfxTmpB.x, f), lerp(_vfxTmpA.y, _vfxTmpB.y, f), lerp(_vfxTmpA.z, _vfxTmpB.z, f));
+    lk.rotation.y = now * 0.006 + i * 0.7;
+  });
+}
+
 function spawnDemacianJusticeSword(tx, tz) {
   const grp = new THREE.Group();
   const bladeMat = new THREE.MeshBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.92 });

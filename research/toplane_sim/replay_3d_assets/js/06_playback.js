@@ -275,7 +275,27 @@ function triggerFrameEvents(fIdx) {
       const wDir = localFacingToWorldDir(pPos, ev.facing !== undefined ? ev.facing : (ev.side === 0 ? 0 : Math.PI));
       const wYaw = worldDirToYaw(wDir);
       const castChamp = f.champs && ev.side !== undefined && f.champs[ev.side] ? f.champs[ev.side].key : "";
-      if (ev.skill === "Q" || ev.skill === "Q1") {
+      let aatroxDir = wDir;
+      if (ev.facing === undefined && ev.tx !== undefined) {
+        const dx = tw.x - wp.x;
+        const dz = tw.z - wp.z;
+        if (Math.hypot(dx, dz) > 1e-3) {
+          aatroxDir = new THREE.Vector3(dx, 0, dz).normalize();
+        }
+      }
+      const aatroxYaw = worldDirToYaw(aatroxDir);
+      if (castChamp === "Aatrox" && (ev.skill === "Q1" || ev.skill === "Q2" || ev.skill === "Q3")) {
+        spawnAatroxQVfx(wp.x, wp.z, aatroxYaw, ev.skill, ev);
+        if (ev.sweet_spot) {
+          spawnFloatText(tw.x, 3.8, tw.z, `${ev.skill} SWEET!`, "#fde047", 14, 1.1);
+        } else {
+          spawnFloatText(wp.x, 3.5, wp.z, ev.skill, "#fca5a5", 11, 0.75);
+        }
+      } else if (castChamp === "Aatrox" && ev.skill === "W") {
+        const cFrame = f.champs && f.champs[ev.side];
+        const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : tw;
+        spawnAatroxWCastVfx(wp.x, wp.z, anchorW.x, anchorW.z, aatroxDir, ev, !cFrame || cFrame.w_tether === undefined);
+      } else if (ev.skill === "Q" || ev.skill === "Q1") {
         if (castChamp === "Teemo") {
           spawnAaDartVfx(wp.x, wp.z, tw.x, tw.z, 0xc084fc, 0.24, 0.28);
           spawnRingVfx(tw.x, tw.z, 0xa855f7, 2.2, 0.45);
@@ -367,6 +387,13 @@ function triggerFrameEvents(fIdx) {
         lvDur = 1.4;
       }
       spawnFloatText(wp.x, 5.4, wp.z, lvTxt, lvCol, lvSize, lvDur);
+    } else if (ev.type === "w_pull") {
+      const pFrom = laneToWorld(ev.from, ev.from_lat || 0.0);
+      const pTo = laneToWorld(ev.to, ev.to_lat || 0.0);
+      spawnAatroxWPullVfx(pFrom.x, pFrom.z, pTo.x, pTo.z);
+    } else if (ev.type === "w_break") {
+      const pEnd = ev.tx !== undefined ? laneToWorld(ev.tx, ev.tlat || 0.0) : wp;
+      spawnAatroxWBreakVfx(pEnd.x, pEnd.z);
     } else if (ev.type === "dash") {
       const pFrom = laneToWorld(ev.from, ev.from_lat || 0.0);
       const pTo = laneToWorld(ev.to, ev.to_lat || 0.0);
@@ -696,6 +723,9 @@ function animate(now) {
       if (c0.blind > 0) st.push(`<span style="color:#d8b4fe;">BLIND ${c0.blind.toFixed(1)}s</span>`);
       if (c0.poison > 0) st.push(`<span style="color:#86efac;">POISON</span>`);
       if (c0.silence > 0) st.push("<span>SILENCED</span>");
+      if (c0.key === "Aatrox" && c0.q_stage > 0) st.push(`<span style="color:#fca5a5;">Q${c0.q_stage + 1} RDY</span>`);
+      const opp0 = f0.champs[1 - side];
+      if (opp0 && opp0.w_tether > 0) st.push(`<span style="color:#fb7185;">CHAINED ${opp0.w_tether.toFixed(1)}s</span>`);
       if (c0.recall > 0) st.push(`<span>RECALL ${c0.recall.toFixed(1)}s</span>`);
       if (c0.tp > 0) st.push(`<span>TP ${c0.tp.toFixed(1)}s</span>`);
       oh.querySelector(".oh-status").innerHTML = st.join("");
@@ -715,6 +745,11 @@ function animate(now) {
         execEl.style.display = "none";
       }
     }
+  });
+
+  // Update frame-synced Aatrox W Infernal Chains tether visuals
+  [0, 1].forEach((side) => {
+    updateAatroxWTether(side, f0.champs[side], f0.champs[1 - side], champObjs[1 - side], now);
   });
 
   // Update Minions along curved L-lane
@@ -850,6 +885,7 @@ function animate(now) {
     v.update(dt, v.age, p);
     if (v.age >= v.maxAge) {
       scene.remove(v.mesh);
+      if (v.dispose) v.dispose();
       vfxList.splice(i, 1);
     }
   }

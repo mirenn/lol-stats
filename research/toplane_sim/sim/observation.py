@@ -83,6 +83,22 @@ class ObservationMixin:
                         "silence": round(c.silence_rem, 1),
                         "blind": round(c.blind_rem, 1),
                         "poison": round(c.poison_dot_rem, 1),
+                        **(
+                            {
+                                "q_stage": c.aatrox_q_stage,
+                                "w_tether": round(c.aatrox_w_tether_rem, 2),
+                                **(
+                                    {
+                                        "w_anchor": round(c.aatrox_w_anchor_pos, 4),
+                                        "w_anchor_lat": round(c.aatrox_w_anchor_lat, 3),
+                                    }
+                                    if c.aatrox_w_tether_rem > 0.0
+                                    else {}
+                                ),
+                            }
+                            if c.champion_key == "Aatrox"
+                            else {}
+                        ),
                         "ranged": c.is_ranged(),
                         "aa_range": round(c.aa_range(), 4),
                         "aa_cd": round(c.aa_cd, 2),

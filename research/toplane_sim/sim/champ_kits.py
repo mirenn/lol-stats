@@ -315,6 +315,10 @@ class ChampionKitsMixin:
             "lat": round(c.lat, 3),
             "tx": round(opp.pos, 4),
             "tlat": round(opp.lat, 3),
+            "facing": round(c.facing, 3),
+            "q_range": q_range,
+            "sweet_min": sweet_mins[stage],
+            "sweet_max": sweet_maxs[stage],
             "hit": hit,
             "sweet_spot": sweet_spot,
             "qe_combo": qe_used,
@@ -353,11 +357,12 @@ class ChampionKitsMixin:
             opp.slow_rem = max(opp.slow_rem, 1.5 * ten)
             c.aatrox_w_tether_rem = 1.5
             c.aatrox_w_anchor_pos = opp.pos
+            c.aatrox_w_anchor_lat = opp.lat
         if (c.hp / max(1.0, c.max_hp)) < 0.45 and not opp.is_dead:
             dx = opp.pos - c.pos
             c.pos = max(0.04, min(0.96, c.pos - math.copysign(0.008, dx if abs(dx) > 1e-4 else self._dir_forward(c.side))))
             c.in_bush = bush_index(c.pos, c.lat) >= 0
-        self._log_replay_event({
+        w_ev = {
             "type": "cast",
             "side": c.side,
             "skill": "W",
@@ -365,8 +370,14 @@ class ChampionKitsMixin:
             "lat": round(c.lat, 3),
             "tx": round(opp.pos, 4),
             "tlat": round(opp.lat, 3),
+            "facing": round(c.facing, 3),
+            "w_range": AATROX_W_RANGE,
             "hit": hit,
-        })
+        }
+        if hit:
+            w_ev["anchor_pos"] = round(c.aatrox_w_anchor_pos, 4)
+            w_ev["anchor_lat"] = round(c.aatrox_w_anchor_lat, 3)
+        self._log_replay_event(w_ev)
 
     def _cast_e_aatrox(self, c: ChampionState, opp: ChampionState) -> None:
         aa_reset = c.aa_cd > 0.05

@@ -1804,6 +1804,110 @@ def test_ambessa_rebalance_eclipse_cd_and_w_range() -> None:
     assert aw.w_counter_ready is False
 
 
+def test_aatrox_replay_q123_sweetspot_and_w_tether_vfx(tmp_path: Path) -> None:
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="Aatrox",
+        blue_runes=RUNE_PRESETS["none"],
+        red_runes=RUNE_PRESETS["none"],
+        seed=704,
+        record_replay=True,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    eng._grant_xp(garen, 2500)
+    eng._grant_xp(aatrox, 2500)
+
+    # Q1 -> Q2 -> Q3 cast events include facing, exact range, and sweet-spot bounds
+    aatrox.lat = 0.0
+    garen.lat = 0.25
+    q_cases = [
+        ("Q1", 0.545, 0.500, 0.056, 0.036, 0.056),
+        ("Q2", 0.535, 0.500, 0.048, 0.028, 0.048),
+        ("Q3", 0.520, 0.500, 0.034, 0.0, 0.026),
+    ]
+    for skill, a_pos, g_pos, exp_r, exp_min, exp_max in q_cases:
+        aatrox.q_cd = 0.0
+        aatrox.pos, garen.pos = a_pos, g_pos
+        aatrox.lat = garen.lat = 0.0
+        eng._cast_q(aatrox, garen)
+        ev = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast")
+        assert ev["skill"] == skill
+        assert "facing" in ev
+        assert math.isclose(ev["q_range"], exp_r, abs_tol=1e-6)
+        assert math.isclose(ev["sweet_min"], exp_min, abs_tol=1e-6)
+        assert math.isclose(ev["sweet_max"], exp_max, abs_tol=1e-6)
+        assert ev["sweet_spot"] is True
+        eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.TRADE_Q))
+        if skill == "Q1":
+            assert eng.replay_frames[-1]["champs"][1]["q_stage"] == 1
+        elif skill == "Q2":
+            assert eng.replay_frames[-1]["champs"][1]["q_stage"] == 2
+        else:
+            assert eng.replay_frames[-1]["champs"][1]["q_stage"] == 0
+
+    # W cast (hit) -> frame snapshot exposes live tether -> w_pull event
+    aatrox.w_cd = 0.0
+    aatrox.pos, garen.pos = 0.540, 0.500
+    aatrox.lat, garen.lat = 0.0, 0.25
+    eng._cast_w(aatrox)
+    w_ev = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast" and e.get("skill") == "W")
+    assert w_ev["hit"] is True and "facing" in w_ev
+    assert math.isclose(w_ev["w_range"], 0.058, abs_tol=1e-6)
+    assert math.isclose(w_ev["anchor_pos"], 0.500, abs_tol=1e-4)
+    assert math.isclose(w_ev["anchor_lat"], 0.25, abs_tol=1e-3)
+    eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.DEFENSIVE_W))
+    aatrox_fr = eng.replay_frames[-1]["champs"][1]
+    assert aatrox_fr["w_tether"] > 1.0
+    assert math.isclose(aatrox_fr["w_anchor"], 0.500, abs_tol=1e-4)
+    assert math.isclose(aatrox_fr["w_anchor_lat"], 0.25, abs_tol=1e-3)
+    assert "w_tether" not in eng.replay_frames[-1]["champs"][0]
+
+    garen.pos = 0.515
+    eng._step_champ_timers_and_dots(aatrox, garen, 1.6)
+    assert any(e.get("type") == "w_pull" for e in eng._pending_events)
+    eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.HOLD_SPACE))
+
+    # W cast (hit) -> escape past 0.036 -> w_break event
+    aatrox.w_cd = 0.0
+    aatrox.pos, garen.pos = 0.540, 0.500
+    aatrox.lat, garen.lat = 0.0, -0.10
+    eng._cast_w(aatrox)
+    eng._pending_events.clear()
+    garen.pos = 0.450  # > 0.036 from anchor 0.500
+    eng._step_champ_timers_and_dots(aatrox, garen, 1.6)
+    assert any(e.get("type") == "w_break" for e in eng._pending_events)
+    eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.HOLD_SPACE))
+
+    # W cast (whiff out of range) logs hit=False and w_range
+    aatrox.w_cd = 0.0
+    aatrox.pos, garen.pos = 0.600, 0.500
+    eng._cast_w(aatrox)
+    w_miss = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast" and e.get("skill") == "W")
+    assert w_miss["hit"] is False and "anchor_pos" not in w_miss
+    eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.DEFENSIVE_W))
+
+    out_3d = tmp_path / "aatrox_vfx_3d.html"
+    replay_payload = {
+        "meta": {"blue_champ": "Garen", "red_champ": "Aatrox", "sim_version": SIM_VERSION},
+        "action_names": [],
+        "items": {},
+        "frames": eng.replay_frames,
+    }
+    render_replay_3d_html(replay_payload, out_3d)
+    html_txt = out_3d.read_text(encoding="utf-8")
+    for marker in (
+        "spawnAatroxQVfx",
+        "spawnAatroxWCastVfx",
+        "updateAatroxWTether",
+        "spawnAatroxWPullVfx",
+        "spawnAatroxWBreakVfx",
+        "AATROX_Q_DEFAULTS",
+        "CHAINED",
+    ):
+        assert marker in html_txt
+
+
+
 
 
 

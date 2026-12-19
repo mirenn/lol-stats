@@ -784,6 +784,7 @@ class WorldStepMixin:
             c.aatrox_w_tether_rem = max(0.0, c.aatrox_w_tether_rem - dt)
             if c.aatrox_w_tether_rem <= 0.0 and not opp.is_dead:
                 if abs(opp.pos - c.aatrox_w_anchor_pos) <= 0.036:
+                    prev_pos, prev_lat = opp.pos, opp.lat
                     pull_target = 0.5 * (opp.pos + c.aatrox_w_anchor_pos)
                     dx_pull = c.pos - pull_target
                     pull_target += math.copysign(min(0.010, abs(dx_pull)), dx_pull) if abs(dx_pull) > 1e-4 else 0.0
@@ -795,6 +796,29 @@ class WorldStepMixin:
                     w_raw = 30.0 + 10.0 * max(0, c.w_rank - 1) + 0.40 * c.total_ad()
                     w_dealt = self._deal_damage_to_champ(c.side, opp, w_raw, damage_type="physical")
                     self._aatrox_vamp_heal(c, w_dealt)
+                    self._log_replay_event({
+                        "type": "w_pull",
+                        "side": c.side,
+                        "pos": round(c.pos, 4),
+                        "lat": round(c.lat, 3),
+                        "anchor_pos": round(c.aatrox_w_anchor_pos, 4),
+                        "anchor_lat": round(c.aatrox_w_anchor_lat, 3),
+                        "from": round(prev_pos, 4),
+                        "from_lat": round(prev_lat, 3),
+                        "to": round(opp.pos, 4),
+                        "to_lat": round(opp.lat, 3),
+                    })
+                else:
+                    self._log_replay_event({
+                        "type": "w_break",
+                        "side": c.side,
+                        "pos": round(c.pos, 4),
+                        "lat": round(c.lat, 3),
+                        "anchor_pos": round(c.aatrox_w_anchor_pos, 4),
+                        "anchor_lat": round(c.aatrox_w_anchor_lat, 3),
+                        "tx": round(opp.pos, 4),
+                        "tlat": round(opp.lat, 3),
+                    })
 
         if c.w_shield_rem > 0.0:
             c.w_shield_rem = max(0.0, c.w_shield_rem - dt)
