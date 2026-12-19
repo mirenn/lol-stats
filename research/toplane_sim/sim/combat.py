@@ -9,6 +9,7 @@ from ..champions import (
     lol_stat_at_level,
 )
 from .constants import (
+    AMBESSA_W_RANGE,
     BLUE_FOUNTAIN_POS,
     BUSH_REVEAL_DURATION,
     MINION_AGGRO_RANGE,
@@ -275,7 +276,7 @@ class CombatMixin:
         ):
             target.liandry_dot_rem = max(target.liandry_dot_rem, 3.0)
 
-        # Ambessa W counter-slam if hit by enemy champion while W shield active
+        # Ambessa W counter-slam if hit by enemy champion while W shield active (within W blast radius)
         if (
             target.w_counter_ready
             and target.w_shield_rem > 0.0
@@ -283,16 +284,17 @@ class CombatMixin:
             and not from_minion
             and not from_turret
         ):
-            target.w_counter_ready = False
             attacker = self.champs[attacker_side]
-            counter_raw = 65.0 + 35.0 * max(0, target.w_rank - 1) + 0.70 * target.bonus_ad()
-            self._deal_damage_to_champ(
-                target.side,
-                attacker,
-                counter_raw,
-                damage_type="physical",
-                armor_pen_pct=0.12 * target.ambessa_r_passive,
-            )
+            if dist_2d(target.pos, target.lat, attacker.pos, attacker.lat) <= AMBESSA_W_RANGE:
+                target.w_counter_ready = False
+                counter_raw = 65.0 + 35.0 * max(0, target.w_rank - 1) + 0.70 * target.bonus_ad()
+                self._deal_damage_to_champ(
+                    target.side,
+                    attacker,
+                    counter_raw,
+                    damage_type="physical",
+                    armor_pen_pct=0.12 * target.ambessa_r_passive,
+                )
 
         # Bramble Vest / Thornmail thorns
         if is_aa and attacker_side is not None and (target.has_item(3076) or target.has_item(3075)):
@@ -619,9 +621,10 @@ class CombatMixin:
                 if c.champion_key == "Ambessa":
                     armor_pen = 0.12 * c.ambessa_r_passive
                     if emp:
-                        raw += 18.0 + 4.5 * c.level + 0.35 * c.bonus_ad()
+                        raw += 8.0 + 3.0 * c.level + 0.30 * c.bonus_ad()
                         c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
-                        c.resource = min(c.max_resource, c.resource + 55.0)
+                        energy_restore = 40.0 + (10.0 if c.level >= 6 else 0.0) + (10.0 if c.level >= 11 else 0.0)
+                        c.resource = min(c.max_resource, c.resource + energy_restore)
                 elif c.champion_key == "KSante":
                     if c.ksante_all_out_rem > 0.0:
                         armor_pen = 0.20

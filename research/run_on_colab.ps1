@@ -9,6 +9,9 @@ param(
     [string]$FocusChamp = "",
     [string]$ResumeBlueModel = "",
     [string]$ResumeRedDir = "",
+    [switch]$ResumeSelfPlayOnly,
+    [string]$ExcludeResumeReds = "",
+    [double]$UniversalBlueStepMult = 0.0,
     [int]$NEnvs = 8,
     [string]$OutDir = "",
     [string]$BlueRunePreset = "",
@@ -64,6 +67,9 @@ if ($BlueRunePreset) { $Forwarded += @("--blue-rune-preset", $BlueRunePreset) }
 if ($RedRunePreset) { $Forwarded += @("--red-rune-preset", $RedRunePreset) }
 if ($BlueSpell) { $Forwarded += @("--blue-spell", $BlueSpell) }
 if ($RedSpell) { $Forwarded += @("--red-spell", $RedSpell) }
+if ($UniversalBlueStepMult -gt 0.0) { $Forwarded += @("--universal-blue-step-mult", "$UniversalBlueStepMult") }
+if ($ResumeSelfPlayOnly) { $Forwarded += "--resume-selfplay-only" }
+if ($ExcludeResumeReds) { $Forwarded += @("--exclude-resume-reds", $ExcludeResumeReds) }
 if ($ExtraArgs.Count -gt 0) {
     $Forwarded += $ExtraArgs
 }

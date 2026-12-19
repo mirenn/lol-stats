@@ -12,6 +12,9 @@ param(
     [string]$FocusChamp = "",
     [string]$ResumeBlueModel = "",
     [string]$ResumeRedDir = "",
+    [switch]$ResumeSelfPlayOnly,
+    [string]$ExcludeResumeReds = "",
+    [double]$UniversalBlueStepMult = 0.0,
     [int]$NEnvs = 0,
     [string]$OutDir = "",
     [string]$BlueRunePreset = "",
@@ -182,6 +185,9 @@ try {
     if ($EvalEpisodes -gt 0)  { $TrainArgs += @("--eval-episodes", "$EvalEpisodes") }
     if ($DecisionDt -gt 0.0)  { $TrainArgs += @("--decision-dt", "$DecisionDt") }
     if ($FrameStack -gt 0)    { $TrainArgs += @("--frame-stack", "$FrameStack") }
+    if ($UniversalBlueStepMult -gt 0.0) { $TrainArgs += @("--universal-blue-step-mult", "$UniversalBlueStepMult") }
+    if ($ResumeSelfPlayOnly)  { $TrainArgs += "--resume-selfplay-only" }
+    if ($ExcludeResumeReds)   { $TrainArgs += @("--exclude-resume-reds", $ExcludeResumeReds) }
 
     if ($ResumeBlueModel -or $ResumeRedDir) {
         Write-Host "[2b/6] Packaging resume checkpoints..." -ForegroundColor Cyan
@@ -196,8 +202,17 @@ try {
             $RedResolved = (Resolve-Path $ResumeRedDir).Path
             $RedDst = Join-Path $CkptStage "red"
             New-Item -ItemType Directory -Force -Path $RedDst | Out-Null
+            $ExcludedSet = @()
+            if ($ExcludeResumeReds) {
+                $ExcludedSet = $ExcludeResumeReds.Split(",") | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ }
+            }
             Get-ChildItem -Path $RedResolved -Filter "*_model.zip" | ForEach-Object {
-                Copy-Item $_.FullName $RedDst
+                $baseChamp = ($_.Name -replace "_model\.zip$", "").ToLowerInvariant()
+                if ($ExcludedSet -contains $baseChamp) {
+                    Write-Host "  Skipping excluded Red checkpoint: $($_.Name)" -ForegroundColor Yellow
+                } else {
+                    Copy-Item $_.FullName $RedDst
+                }
             }
             $TrainArgs += @("--resume-red-dir", "`$HOME/lol_rl_work/resume_ckpts/red")
         }

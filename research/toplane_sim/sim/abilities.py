@@ -61,13 +61,15 @@ class AbilitiesMixin:
             })
 
     def _apply_eclipse_proc(self, c: ChampionState, opp: ChampionState) -> None:
-        if c.has_item(6692) and not opp.is_dead:
+        if c.has_item(6692) and not opp.is_dead and c.eclipse_cd <= 0.0:
+            c.eclipse_cd = 6.0
+            armor_pen = 0.12 * c.ambessa_r_passive if c.champion_key == "Ambessa" else 0.0
             self._deal_damage_to_champ(
                 c.side,
                 opp,
                 0.06 * opp.max_hp,
                 damage_type="physical",
-                armor_pen_pct=0.12 * c.ambessa_r_passive,
+                armor_pen_pct=armor_pen,
             )
             c.w_shield_rem = max(c.w_shield_rem, 1.5)
             c.shield = max(c.shield, 120.0)
@@ -160,19 +162,19 @@ class AbilitiesMixin:
             hit = True
             if is_q2:
                 raw = (
-                    70.0
-                    + 35.0 * (c.q_rank - 1)
-                    + 0.90 * c.bonus_ad()
-                    + (0.045 + 0.01 * c.q_rank) * opp.max_hp
+                    45.0
+                    + 22.0 * (c.q_rank - 1)
+                    + 0.55 * c.bonus_ad()
+                    + (0.035 + 0.005 * c.q_rank) * opp.max_hp
                 )
             else:
                 sweet_spot = dist >= 0.028
                 raw = (
-                    48.0
-                    + 24.0 * (c.q_rank - 1)
-                    + 0.65 * c.bonus_ad()
-                    + 0.035 * opp.max_hp
-                ) * (1.20 if sweet_spot else 1.0)
+                    30.0
+                    + 15.0 * (c.q_rank - 1)
+                    + 0.35 * c.bonus_ad()
+                    + 0.025 * opp.max_hp
+                ) * (1.50 if sweet_spot else 1.0)
             dealt = self._deal_damage_to_champ(
                 c.side,
                 opp,

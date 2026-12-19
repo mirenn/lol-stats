@@ -1721,6 +1721,90 @@ def test_replay_3d_aa_range_rings(tmp_path: Path) -> None:
         assert marker in html_txt
 
 
+def test_ambessa_rebalance_eclipse_cd_and_w_range() -> None:
+    from toplane_sim.mechanics import AMBESSA_W_RANGE
+
+    # 1. Ambessa authentic LoL energy regen (10/s) and level-scaled passive AA energy restore
+    assert DEFAULT_CHAMPION_STATS["Ambessa"].resource_regen_per_sec == 10.0
+    parsed_energy = parse_ddragon_champion_stats(
+        "Ambessa",
+        {
+            "key": "799",
+            "partype": "Energy",
+            "stats": {
+                "hp": 630, "hpperlevel": 110, "hpregen": 7.5, "hpregenperlevel": 0.75,
+                "mp": 200, "mpregen": 50, "attackdamage": 63, "attackdamageperlevel": 3.0,
+                "attackspeed": 0.625, "attackspeedperlevel": 2.5,
+                "armor": 35, "armorperlevel": 4.9, "spellblock": 32, "spellblockperlevel": 2.05,
+                "movespeed": 335, "attackrange": 125,
+            },
+        },
+    )
+    assert parsed_energy.resource_regen_per_sec == 10.0
+
+    eng = TopLaneSimEngine(blue_champ="Garen", red_champ="Ambessa", seed=701)
+    garen, ambessa = eng.champs[0], eng.champs[1]
+    garen.pos, ambessa.pos = 0.500, 0.515
+    for lvl, expected_restore in ((1, 40.0), (6, 50.0), (11, 60.0)):
+        ambessa.level = lvl
+        ambessa.resource = 50.0
+        ambessa.ambessa_passive_charges = 1
+        ambessa.aa_cd = 0.0
+        garen.hp = garen.max_hp
+        eng._perform_aa(ambessa, garen, None, 0.4)
+        assert math.isclose(ambessa.resource, 50.0 + expected_restore, abs_tol=1e-6)
+
+    # 2. Eclipse (6692) enforces 6.0s cooldown on both Ambessa and Aatrox (no 3x combo proc)
+    ambessa.items.append(6692)
+    ambessa.eclipse_cd = 0.0
+    ambessa.shield = 0.0
+    garen.hp = garen.max_hp
+    eng._apply_eclipse_proc(ambessa, garen)
+    assert math.isclose(ambessa.eclipse_cd, 6.0, abs_tol=1e-6)
+    hp_after_first = garen.hp
+    assert hp_after_first < garen.max_hp
+    # Immediate second proc in the same combo must be blocked by cooldown
+    ambessa.shield = 0.0
+    eng._apply_eclipse_proc(ambessa, garen)
+    assert math.isclose(garen.hp, hp_after_first, abs_tol=1e-6)
+    assert ambessa.shield == 0.0
+    # After 6.0s decay, Eclipse can proc again
+    eng._step_champ_timers_and_dots(ambessa, garen, 6.0)
+    assert ambessa.eclipse_cd == 0.0
+    eng._apply_eclipse_proc(ambessa, garen)
+    assert math.isclose(ambessa.eclipse_cd, 6.0, abs_tol=1e-6)
+    assert garen.hp < hp_after_first
+
+    eng_aa = TopLaneSimEngine(blue_champ="Garen", red_champ="Aatrox", seed=702)
+    g_aa, aatrox = eng_aa.champs[0], eng_aa.champs[1]
+    aatrox.items.append(6692)
+    aatrox.q_rank = 1
+    aatrox.q_cd = 0.0
+    g_aa.pos, aatrox.pos = 0.500, 0.545
+    eng_aa._cast_q(aatrox, g_aa)
+    assert math.isclose(aatrox.eclipse_cd, 6.0, abs_tol=1e-6)
+
+    # 3. Ambessa W counter-slam respects AMBESSA_W_RANGE (no global counter vs distant attacks)
+    eng_w = TopLaneSimEngine(blue_champ="Garen", red_champ="Ambessa", seed=703)
+    gw, aw = eng_w.champs[0], eng_w.champs[1]
+    aw.w_rank = 1
+    aw.resource = 200.0
+    gw.pos, aw.pos = 0.400, 0.500  # distance 0.100 > AMBESSA_W_RANGE
+    assert abs(gw.pos - aw.pos) > AMBESSA_W_RANGE
+    eng_w._cast_w(aw)
+    assert aw.w_counter_ready is True
+    gw_hp_before = gw.hp
+    eng_w._deal_damage_to_champ(0, aw, 50.0, damage_type="physical")
+    assert gw.hp == gw_hp_before
+    assert aw.w_counter_ready is True
+    # Moving into AMBESSA_W_RANGE triggers the counter-slam
+    gw.pos = aw.pos - (AMBESSA_W_RANGE * 0.5)
+    eng_w._deal_damage_to_champ(0, aw, 50.0, damage_type="physical")
+    assert gw.hp < gw_hp_before
+    assert aw.w_counter_ready is False
+
+
+
 
 
 

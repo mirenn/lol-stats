@@ -159,6 +159,7 @@ class ChampionState:
     aatrox_r_rem: float = 0.0
     iceborn_cd: float = 0.0
     sundered_cd: float = 0.0
+    eclipse_cd: float = 0.0
     cleaver_shred_rem: float = 0.0
     fon_stacks: int = 0
     fon_rem: float = 0.0

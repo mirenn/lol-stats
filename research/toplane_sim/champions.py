@@ -185,7 +185,7 @@ DEFAULT_CHAMPION_STATS: dict[str, ChampionBaseStats] = {
         attack_range=125.0,
         resource_type="Energy",
         max_resource=200.0,
-        resource_regen_per_sec=18.0,
+        resource_regen_per_sec=10.0,
     ),
     "KSante": ChampionBaseStats(
         champion_id=897,
@@ -588,7 +588,7 @@ def parse_ddragon_champion_stats(
     partype = str(payload.get("partype", "None"))
     if partype == "Energy":
         base_resource = float(stats.get("mp", 200.0))
-        res_regen = 18.0
+        res_regen = 10.0
     elif partype == "Mana":
         base_resource = float(stats.get("mp", 0.0))
         res_regen = float(stats.get("mpregen", 7.0)) / 5.0

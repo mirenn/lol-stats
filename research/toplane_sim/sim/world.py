@@ -719,6 +719,7 @@ class WorldStepMixin:
         c.armor_shred_rem = max(0.0, c.armor_shred_rem - dt)
         c.cleaver_shred_rem = max(0.0, c.cleaver_shred_rem - dt)
         c.sundered_cd = max(0.0, c.sundered_cd - dt)
+        c.eclipse_cd = max(0.0, c.eclipse_cd - dt)
         if c.fon_rem > 0.0:
             c.fon_rem = max(0.0, c.fon_rem - dt)
             if c.fon_rem <= 0.0:

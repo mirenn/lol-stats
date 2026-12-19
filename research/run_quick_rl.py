@@ -103,6 +103,22 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional directory containing <red>_model.zip checkpoints to resume Red models from",
     )
+    parser.add_argument(
+        "--resume-selfplay-only",
+        action="store_true",
+        help="When resuming Blue (--resume-blue-model), skip Stage 1-3 vs Scripted and enter Self-Play directly",
+    )
+    parser.add_argument(
+        "--exclude-resume-reds",
+        default=None,
+        help="Optional comma-separated Red champions to train fresh even when present in --resume-red-dir, e.g. Ambessa",
+    )
+    parser.add_argument(
+        "--universal-blue-step-mult",
+        type=float,
+        default=2.0,
+        help="Step multiplier applied to Blue stages & Self-Play rounds in universal multi-matchup mode (default: 2.0)",
+    )
     parser.add_argument("--blue-rune-preset", default="garen_phase_rush", choices=sorted(RUNE_PRESETS))
     parser.add_argument("--red-rune-preset", default=None, choices=sorted(RUNE_PRESETS))
     parser.add_argument("--blue-spell", default="tp", choices=["tp", "ignite"])
@@ -304,11 +320,54 @@ def main() -> int:
         },
     }
     cfg = preset_cfgs[args.preset]
+    if args.universal_blue_step_mult <= 0.0:
+        raise ValueError(f"--universal-blue-step-mult must be > 0, got {args.universal_blue_step_mult}")
+    blue_champ = args.blue_champ
+    if args.red_champs:
+        raw_reds = [x.strip() for x in args.red_champs.split(",") if x.strip()]
+        red_champs: list[str] = []
+        for x in raw_reds:
+            if x not in VALID_RED_CHAMPS:
+                raise ValueError(f"Unsupported red champ {x!r}; expected one of {VALID_RED_CHAMPS}")
+            if x not in red_champs:
+                red_champs.append(x)
+        if not red_champs:
+            raise ValueError("--red-champs must contain at least one champion.")
+    else:
+        red_champs = [args.red_champ]
+
+    is_universal = len(red_champs) > 1
+    blue_step_mult = float(args.universal_blue_step_mult) if is_universal else 1.0
+
+    valid_red_by_lower = {rc.lower(): rc for rc in VALID_RED_CHAMPS}
+    excluded_resume_reds: set[str] = set()
+    if args.exclude_resume_reds:
+        for raw_ex in args.exclude_resume_reds.split(","):
+            key = raw_ex.strip().lower()
+            if not key:
+                continue
+            if key not in valid_red_by_lower:
+                raise ValueError(
+                    f"Unsupported champion in --exclude-resume-reds: {raw_ex!r}; expected one of {VALID_RED_CHAMPS}"
+                )
+            excluded_resume_reds.add(valid_red_by_lower[key])
+
     dt_scale = max(1.0, 1.0 / max(0.25, args.decision_dt))
-    stage_steps = cfg["stage_steps"]
+    stage_steps = tuple(max(1, int(round(s * blue_step_mult))) for s in cfg["stage_steps"])
     red_stage_steps = cfg["red_stage_steps"]
-    sp_round_steps = cfg["sp_round_steps"]
-    self_play_steps = sum(sp_round_steps)
+    red_sp_round_steps = cfg["sp_round_steps"]
+    blue_sp_round_steps = tuple(
+        (max(1, int(round(s * blue_step_mult))) if s > 0 else 0)
+        for s in red_sp_round_steps
+    )
+    sp_round_steps = red_sp_round_steps
+    self_play_steps = sum(red_sp_round_steps)
+    blue_self_play_steps = sum(blue_sp_round_steps)
+    if args.resume_selfplay_only:
+        if args.resume_blue_model is None:
+            raise ValueError("--resume-selfplay-only requires --resume-blue-model")
+        if self_play_steps <= 0:
+            raise ValueError("--resume-selfplay-only requires self-play steps > 0")
     eval_episodes = args.eval_episodes if args.eval_episodes is not None else cfg["default_eval"]
     net_arch = list(args.net_arch) if args.net_arch else list(cfg["default_arch"])
     if args.preset == "custom":
@@ -326,25 +385,12 @@ def main() -> int:
     print(
         f"Sim={SIM_VERSION} (dt={args.decision_dt}s, stack={args.frame_stack}, obs={expected_obs_dim}, act={NUM_ACTIONS}, gamma={gamma_eff}) | "
         f"Device: {device_label} (cpus={os.cpu_count() or 1}) | Preset: {args.preset} | "
-        f"BlueSteps={stage_steps} | RedSteps={red_stage_steps} | SelfPlayRounds={sp_round_steps} (total={self_play_steps:,}/side) | "
+        f"BlueMult={blue_step_mult:g}x | BlueSteps={stage_steps} | RedSteps={red_stage_steps} | "
+        f"SelfPlayBlue={blue_sp_round_steps} (total={blue_self_play_steps:,}) | "
+        f"SelfPlayRed={red_sp_round_steps} (total={self_play_steps:,}/champ) | "
         f"NetArch={net_arch} | n_steps={ppo_n_steps} | Envs={args.n_envs} (subproc={bool(args.subproc and args.n_envs >= 2)})"
     )
 
-    blue_champ = args.blue_champ
-    if args.red_champs:
-        raw_reds = [x.strip() for x in args.red_champs.split(",") if x.strip()]
-        red_champs: list[str] = []
-        for x in raw_reds:
-            if x not in VALID_RED_CHAMPS:
-                raise ValueError(f"Unsupported red champ {x!r}; expected one of {VALID_RED_CHAMPS}")
-            if x not in red_champs:
-                red_champs.append(x)
-        if not red_champs:
-            raise ValueError("--red-champs must contain at least one champion.")
-    else:
-        red_champs = [args.red_champ]
-
-    is_universal = len(red_champs) > 1
     if args.focus_champ and is_universal:
         if args.focus_champ not in red_champs:
             raise ValueError(f"--focus-champ {args.focus_champ!r} must be in {red_champs}")
@@ -550,7 +596,26 @@ def main() -> int:
     resumed_blue = args.resume_blue_model is not None
     model: MaskablePPO | None = None
     active_stages = list(enumerate(garen_stages, start=1))
-    if resumed_blue:
+    if resumed_blue and args.resume_selfplay_only:
+        assert args.resume_blue_model is not None
+        active_stages = []
+        init_opp_map = _make_blue_pool_by_champ([("standard", 1.0)], seed_base=args.seed + 5)
+        init_vec_env = build_vec_env(
+            agent_side=0,
+            opponent_policy_by_champ=init_opp_map,
+            blue_build_mode="rl",
+            red_build_mode="rl",
+            use_subproc=False,
+        )
+        model = _load_and_validate_ppo(args.resume_blue_model, init_vec_env, "Blue")
+        model.lr_schedule = lambda _: 1.0e-4
+        model.ent_coef = 0.015
+        init_vec_env.close()
+        print(
+            f"[Resume Blue] Loaded checkpoint -> {args.resume_blue_model}; "
+            "skipping Stage 1-3 (--resume-selfplay-only), entering Self-Play directly."
+        )
+    elif resumed_blue:
         # Continual learning: skip warm-start and Stage 1 rookie farmers; fine-tune Stage 2-3 directly.
         active_stages = active_stages[1:]
 
@@ -613,13 +678,14 @@ def main() -> int:
     resumed_red: list[str] = []
 
     if self_play_steps > 0:
-        sp_r1_steps, sp_r2_steps, sp_r3_steps = sp_round_steps
+        red_sp_r1_steps, red_sp_r2_steps, red_sp_r3_steps = red_sp_round_steps
+        blue_sp_r1_steps, blue_sp_r2_steps, blue_sp_r3_steps = blue_sp_round_steps
         sp_n_steps = (
             ppo_n_steps
             if args.preset != "custom"
-            else min(512, max(128, sp_r1_steps // max(1, args.n_envs)))
+            else min(512, max(128, red_sp_r1_steps // max(1, args.n_envs)))
         )
-        red_resumed_r1_steps = max(min(30_000, sp_r1_steps), sp_r1_steps // 2)
+        red_resumed_r1_steps = max(min(30_000, red_sp_r1_steps), red_sp_r1_steps // 2)
 
         # Immutable Round-0 snapshot of Blue before any self-play updates
         blue_snap_r0 = _clone_frozen_policy(model)
@@ -666,7 +732,11 @@ def main() -> int:
         # Stage 4a + Stage 4b-Red (Round 1): train fresh or resume each Red champion with RL item branching
         red_snaps_r1: dict[str, Any] = {}
         for rc_idx, rc in enumerate(red_champs):
-            ckpt_rc = (args.resume_red_dir / f"{rc.lower()}_model.zip") if args.resume_red_dir else None
+            if args.resume_red_dir and rc in excluded_resume_reds:
+                print(f"[Resume Red:{rc}] Excluded via --exclude-resume-reds; training fresh from Stage 4a...")
+                ckpt_rc = None
+            else:
+                ckpt_rc = (args.resume_red_dir / f"{rc.lower()}_model.zip") if args.resume_red_dir else None
             rc_pool_4b = OpponentPoolPolicy(
                 [
                     ScriptedPolicy(blue_champ, profile="standard", seed=args.seed + 15 + rc_idx * 10),
@@ -780,18 +850,18 @@ def main() -> int:
                     red_build_mode="rl",
                 )
                 rc_model.set_env(red_env_4b)
-                print(f"[Stage 4b][{rc}] Round 1 co-evolving {rc} vs {blue_champ} Pool ({sp_r1_steps:,} steps)...")
+                print(f"[Stage 4b][{rc}] Round 1 co-evolving {rc} vs {blue_champ} Pool ({red_sp_r1_steps:,} steps)...")
                 rc_model.learn(
-                    total_timesteps=sp_r1_steps,
+                    total_timesteps=red_sp_r1_steps,
                     reset_num_timesteps=False,
-                    callback=_StepProgressCallback(f"Stage 4b-{rc}", sp_r1_steps),
+                    callback=_StepProgressCallback(f"Stage 4b-{rc}", red_sp_r1_steps),
                 )
                 red_env_4b.close()
 
             red_models[rc] = rc_model
             red_snaps_r1[rc] = _clone_frozen_policy(rc_model)
 
-        # Stage 4b-Blue (Round 1): Universal Blue vs Multi-Matchup Red Pool (symmetric weights & steps)
+        # Stage 4b-Blue (Round 1): Universal Blue vs Multi-Matchup Red Pool (scaled steps for multi-matchup)
         model.lr_schedule = lambda _: 1.5e-4
         model.ent_coef = 0.015
         blue_pools_4b = {
@@ -813,11 +883,11 @@ def main() -> int:
             red_build_mode="rl",
         )
         model.set_env(garen_env_4b)
-        print(f"[Stage 4b] Round 1 Self-Play {blue_champ} vs {red_champs} ({sp_r1_steps:,} steps)...")
+        print(f"[Stage 4b] Round 1 Self-Play {blue_champ} vs {red_champs} ({blue_sp_r1_steps:,} steps)...")
         model.learn(
-            total_timesteps=sp_r1_steps,
+            total_timesteps=blue_sp_r1_steps,
             reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4b-Blue", sp_r1_steps),
+            callback=_StepProgressCallback("Stage 4b-Blue", blue_sp_r1_steps),
         )
         garen_env_4b.close()
         blue_snap_r1 = _clone_frozen_policy(model)
@@ -846,11 +916,11 @@ def main() -> int:
                 red_build_mode="rl",
             )
             rc_model.set_env(rc_env_4c)
-            print(f"[Stage 4c][{rc}] Round 2 FSP counter-tuning {rc} vs {blue_champ} Pool ({sp_r2_steps:,} steps)...")
+            print(f"[Stage 4c][{rc}] Round 2 FSP counter-tuning {rc} vs {blue_champ} Pool ({red_sp_r2_steps:,} steps)...")
             rc_model.learn(
-                total_timesteps=sp_r2_steps,
+                total_timesteps=red_sp_r2_steps,
                 reset_num_timesteps=False,
-                callback=_StepProgressCallback(f"Stage 4c-{rc}", sp_r2_steps),
+                callback=_StepProgressCallback(f"Stage 4c-{rc}", red_sp_r2_steps),
             )
             rc_env_4c.close()
             red_snaps_r2[rc] = _clone_frozen_policy(rc_model)
@@ -877,18 +947,18 @@ def main() -> int:
             red_build_mode="rl",
         )
         model.set_env(garen_env_4c)
-        print(f"[Stage 4c] Round 2 FSP counter-tuning {blue_champ} vs {red_champs} ({sp_r2_steps:,} steps)...")
+        print(f"[Stage 4c] Round 2 FSP counter-tuning {blue_champ} vs {red_champs} ({blue_sp_r2_steps:,} steps)...")
         model.learn(
-            total_timesteps=sp_r2_steps,
+            total_timesteps=blue_sp_r2_steps,
             reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4c-Blue", sp_r2_steps),
+            callback=_StepProgressCallback("Stage 4c-Blue", blue_sp_r2_steps),
         )
         garen_env_4c.close()
         blue_snap_r2 = _clone_frozen_policy(model)
 
         # Stage 4d (Round 3): Simultaneous-freeze symmetric polish — both sides update against
-        # frozen pre-4d snapshots (blue_snap_r2 & red_snaps_r2) with equal steps & low LR so
-        # neither side gets a last-mover / post-hoc advantage.
+        # frozen pre-4d snapshots (blue_snap_r2 & red_snaps_r2) with low LR so neither side gets
+        # a last-mover / post-hoc advantage.
         for rc_idx, rc in enumerate(red_champs):
             rc_model = red_models[rc]
             rc_model.lr_schedule = lambda _: 6.0e-5
@@ -911,11 +981,11 @@ def main() -> int:
                 red_build_mode="rl",
             )
             rc_model.set_env(rc_env_4d)
-            print(f"[Stage 4d][{rc}] Simultaneous-freeze polish {rc} vs frozen {blue_champ} ({sp_r3_steps:,} steps)...")
+            print(f"[Stage 4d][{rc}] Simultaneous-freeze polish {rc} vs frozen {blue_champ} ({red_sp_r3_steps:,} steps)...")
             rc_model.learn(
-                total_timesteps=sp_r3_steps,
+                total_timesteps=red_sp_r3_steps,
                 reset_num_timesteps=False,
-                callback=_StepProgressCallback(f"Stage 4d-{rc}", sp_r3_steps),
+                callback=_StepProgressCallback(f"Stage 4d-{rc}", red_sp_r3_steps),
             )
             rc_env_4d.close()
 
@@ -941,11 +1011,11 @@ def main() -> int:
             red_build_mode="rl",
         )
         model.set_env(garen_env_4d)
-        print(f"[Stage 4d] Simultaneous-freeze polish {blue_champ} vs frozen {red_champs} ({sp_r3_steps:,} steps)...")
+        print(f"[Stage 4d] Simultaneous-freeze polish {blue_champ} vs frozen {red_champs} ({blue_sp_r3_steps:,} steps)...")
         model.learn(
-            total_timesteps=sp_r3_steps,
+            total_timesteps=blue_sp_r3_steps,
             reset_num_timesteps=False,
-            callback=_StepProgressCallback("Stage 4d-Blue", sp_r3_steps),
+            callback=_StepProgressCallback("Stage 4d-Blue", blue_sp_r3_steps),
         )
         garen_env_4d.close()
 
@@ -1240,10 +1310,16 @@ def main() -> int:
                 "focus_champ": args.focus_champ,
                 "resumed_blue": resumed_blue,
                 "resumed_red": resumed_red,
+                "resume_selfplay_only": bool(args.resume_selfplay_only),
+                "excluded_resume_reds": sorted(excluded_resume_reds),
+                "universal_blue_step_mult": blue_step_mult,
                 "stage_steps": list(stage_steps),
                 "red_stage_steps": list(red_stage_steps),
                 "sp_round_steps": list(sp_round_steps),
+                "blue_sp_round_steps": list(blue_sp_round_steps),
+                "red_sp_round_steps": list(red_sp_round_steps),
                 "self_play_steps": self_play_steps,
+                "blue_self_play_steps": blue_self_play_steps,
                 "self_play_mode": "symmetric_alternating_fsp",
                 "blue_build_mode": "rl",
                 "red_ppo_build_mode": "rl",

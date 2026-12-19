@@ -292,6 +292,7 @@ class ChampionKitsMixin:
             raw = base_dmg * stage_mult * (1.50 if sweet_spot else 1.0)
             dealt = self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
             self._aatrox_vamp_heal(c, dealt)
+            self._apply_eclipse_proc(c, opp)
             c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - (4.0 if sweet_spot else 2.0))
             if sweet_spot:
                 ten = opp.tenacity_mult()
@@ -346,6 +347,7 @@ class ChampionKitsMixin:
             raw = 30.0 + 10.0 * (c.w_rank - 1) + 0.40 * c.total_ad()
             dealt = self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
             self._aatrox_vamp_heal(c, dealt)
+            self._apply_eclipse_proc(c, opp)
             c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - 2.0)
             ten = opp.tenacity_mult()
             opp.slow_rem = max(opp.slow_rem, 1.5 * ten)
