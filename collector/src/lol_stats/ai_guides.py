@@ -25,6 +25,8 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-4-carbon": (4.00, 20.00),
     "gemini-4-argon": (4.00, 20.00),
     "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-helium": (1.50, 7.50),
+    "gemini-helium": (1.50, 7.50),
     "gemini-4-hydrogen": (0.75, 3.75),
     "gemini-3.8-flash": (0.75, 3.75),
     "gemini-3.7-flash": (0.75, 3.75),

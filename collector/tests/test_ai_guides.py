@@ -352,6 +352,8 @@ def _mock_gemini_client(
 def test_estimate_cost_usd_rates() -> None:
     flash_cost = estimate_cost_usd("gemini-3.8-flash", 1_000_000, 1_000_000)
     assert flash_cost == pytest.approx(4.50)
+    helium_cost = estimate_cost_usd("gemini-helium", 1_000_000, 1_000_000)
+    assert helium_cost == pytest.approx(9.00)
     neon_cost = estimate_cost_usd("gemini-4-neon", 1_000_000, 1_000_000)
     assert neon_cost == pytest.approx(18.00)
     legacy_cost = estimate_cost_usd("gemini-2.5-flash", 1_000_000, 1_000_000)
