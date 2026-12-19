@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>__TITLE__</title>
+  <style>
+__STYLE_CSS__
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+<div id="app">
+  <canvas id="viewport"></canvas>
+  <div id="overlay-layer"></div>
+
+  <div id="cdn-error">
+    <h3 style="margin:0 0 8px 0;color:#fca5a5;">3D ビューア (Three.js) の読み込みに失敗しました</h3>
+    <p style="margin:0 0 8px 0;font-size:13px;line-height:1.5;">
+      インターネット接続または CDN (<code>cdn.jsdelivr.net</code>) へのアクセスを確認してください。
+    </p>
+    <p id="cdn-error-detail" style="margin:0;font-size:11px;color:#94a3b8;word-break:break-all;"></p>
+  </div>
+
+  <!-- Top-left Camera Panel, Target Inspect Panel & Summoner's Rift Top-Lane Minimap -->
+  <div class="left-rail">
+    <div class="panel-box cam-panel">
+      <div class="cam-title" id="match-title">__TITLE__</div>
+      <div class="btn-row">
+        <button class="cam-btn active" data-cam="auto">Auto Duel</button>
+        <button class="cam-btn" data-cam="blue">Follow Blue</button>
+        <button class="cam-btn" data-cam="red">Follow Red</button>
+        <button class="cam-btn" data-cam="overview">Overview</button>
+      </div>
+      <div style="font-size:10px;color:#94a3b8;margin-top:4px;">
+        Click: Inspect | Drag Left: Pan | Right: Tilt | Wheel: Zoom
+      </div>
+    </div>
+
+    <div class="panel-box target-panel" id="target-panel" style="display:none;"></div>
+
+    <div class="panel-box minimap-wrap">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;font-weight:700;color:#cbd5e1;">
+        <span>Summoner's Rift Top</span>
+        <span style="color:#64748b;">1v1</span>
+      </div>
+      <canvas id="minimapCanvas" width="160" height="160"></canvas>
+    </div>
+  </div>
+
+  <!-- Top Center Scoreboard -->
+  <div class="scoreboard-bar">
+    <div class="sb-team sb-blue">
+      <img id="sb-blue-img" alt="Blue" />
+      <span id="sb-blue-txt">Garen 0/0 | 0 CS | 500g</span>
+    </div>
+    <div class="sb-clock" id="sb-clock">01:00</div>
+    <div class="sb-team sb-red">
+      <span id="sb-red-txt">Ambessa 0/0 | 0 CS | 500g</span>
+      <img id="sb-red-img" alt="Red" />
+    </div>
+    <div class="sb-diff" id="sb-diff">Diff +0g</div>
+    <div class="sb-diff sb-xp" id="sb-xp-diff">XP +0</div>
+  </div>
+
+  <!-- Top-right Models & Key Events -->
+  <div class="right-rail">
+    <div class="panel-box">
+      <div class="drawer-header" id="models-toggle">
+        <span>3D Models (.glb Hot-Swap)</span>
+        <span id="models-arrow">▼</span>
+      </div>
+      <div class="model-body collapsed" id="models-body">
+        <div style="color:#94a3b8;font-size:10.5px;line-height:1.35;">
+          ローカル専用: 手持ちの <code>.glb</code> をドロップまたは選択すると即座に差し替えできます（未選択時は内蔵3Dモデルを使用）。
+        </div>
+        <div class="drop-zone" id="drop-blue">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="color:#93c5fd;" id="lbl-model-blue">Blue (Garen)</strong>
+            <button id="reset-blue" style="padding:2px 6px;font-size:10px;">Built-in</button>
+          </div>
+          <input type="file" id="file-blue" accept=".glb,.gltf" style="font-size:10px;" />
+          <div id="status-blue" style="color:#cbd5e1;font-size:10px;">Built-in Stylized Model</div>
+          <div class="slider-grid">
+            <span>Scale</span><input type="range" id="scale-blue" min="0.1" max="5.0" step="0.05" value="1.0" /><span id="val-scale-blue">1.00</span>
+            <span>Yaw°</span><input type="range" id="yaw-blue" min="-180" max="180" step="5" value="0" /><span id="val-yaw-blue">0°</span>
+            <span>Y-Off</span><input type="range" id="yoff-blue" min="-1.0" max="2.0" step="0.05" value="0" /><span id="val-yoff-blue">0.00</span>
+          </div>
+        </div>
+        <div class="drop-zone" id="drop-red">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="color:#fca5a5;" id="lbl-model-red">Red (Ambessa)</strong>
+            <button id="reset-red" style="padding:2px 6px;font-size:10px;">Built-in</button>
+          </div>
+          <input type="file" id="file-red" accept=".glb,.gltf" style="font-size:10px;" />
+          <div id="status-red" style="color:#cbd5e1;font-size:10px;">Built-in Stylized Model</div>
+          <div class="slider-grid">
+            <span>Scale</span><input type="range" id="scale-red" min="0.1" max="5.0" step="0.05" value="1.0" /><span id="val-scale-red">1.00</span>
+            <span>Yaw°</span><input type="range" id="yaw-red" min="-180" max="180" step="5" value="0" /><span id="val-yaw-red">0°</span>
+            <span>Y-Off</span><input type="range" id="yoff-red" min="-1.0" max="2.0" step="0.05" value="0" /><span id="val-yoff-red">0.00</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-box">
+      <div class="drawer-header" id="events-toggle">
+        <span>Key Events (<span id="ev-count">0</span>)</span>
+        <span id="events-arrow">▲</span>
+      </div>
+      <div class="events-list" id="events-list"></div>
+    </div>
+  </div>
+
+  <!-- Bottom HUD + Playback Controls -->
+  <div class="bottom-dock">
+    <div class="hud-pair">
+      <div class="champ-hud blue" id="hud-blue"></div>
+      <div class="champ-hud red" id="hud-red"></div>
+    </div>
+    <div class="playback-bar">
+      <button id="btn-play">Pause</button>
+      <button id="btn-prev">-1s</button>
+      <button id="btn-next">+1s</button>
+      <div class="seek-wrap">
+        <input id="seek" type="range" min="0" max="1" value="0" step="1" />
+        <div class="markers" id="markers"></div>
+      </div>
+      <button class="speed-btn" data-speed="0.5">0.5x</button>
+      <button class="speed-btn" data-speed="1">1x</button>
+      <button class="speed-btn active" data-speed="2">2x</button>
+      <button class="speed-btn" data-speed="4">4x</button>
+      <button class="speed-btn" data-speed="8">8x</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+__APP_JS__
+</script>
+</body>
+</html>

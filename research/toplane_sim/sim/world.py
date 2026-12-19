@@ -1,0 +1,764 @@
+from __future__ import annotations
+
+import math
+
+from ..champions import lol_stat_at_level
+from .constants import (
+    AATROX_E_DASH,
+    AATROX_Q1_RANGE,
+    AATROX_Q2_RANGE,
+    AATROX_Q3_RANGE,
+    AATROX_W_RANGE,
+    AMBESSA_E_RANGE,
+    AMBESSA_Q1_RANGE,
+    AMBESSA_Q2_RANGE,
+    Action,
+    BLUE_TURRET_POS,
+    GAREN_E_RANGE,
+    GAREN_Q_RANGE,
+    KSANTE_E_RANGE,
+    KSANTE_Q_RANGE,
+    KSANTE_W_RANGE,
+    LANE_WIDTH_NORM,
+    MELEE_RANGE,
+    RED_TURRET_POS,
+    TEEMO_AA_RANGE,
+    TEEMO_Q_RANGE,
+    TEEMO_TRAP_TRIGGER_RANGE,
+    TOP_BUSHES,
+    TURRET_RANGE,
+)
+from .entities import (
+    ChampionState,
+    MinionEntity,
+    TrapEntity,
+    TurretState,
+    bush_index,
+    dist_2d,
+)
+
+
+class WorldStepMixin:
+    """Champion intent execution, turret/minion stepping, and timers/DoTs."""
+
+    def _execute_champ_intent(self, c: ChampionState, opp: ChampionState, action: int, dt: float) -> None:
+        if c.is_dead:
+            return
+
+        c.action_counts[action] = c.action_counts.get(action, 0) + 1
+        fwd = self._dir_forward(c.side)
+        enemy_turret = self.turrets[1 - c.side]
+        own_turret = self.turrets[c.side]
+
+        if c.tp_channel > 0.0:
+            return
+
+        if action == Action.RECALL:
+            if c.at_fountain():
+                self._complete_recall_and_shop(c, from_channel=False)
+                return
+            if c.recall_channel <= 0.0:
+                c.recall_channel = 8.0
+            return
+        elif c.recall_channel > 0.0:
+            c.recall_channel = 0.0
+
+        if action == Action.TELEPORT_LANE:
+            if c.summoner_spell == "tp" and c.at_fountain() and c.tp_cd <= 0.0:
+                c.tp_cd = 300.0
+                c.tp_channel = 4.0
+                return
+
+        if c.suppress_rem > 0.0:
+            return
+
+        move_step = c.move_speed_norm() * dt
+        safe_anchor = own_turret.pos + fwd * 0.06
+        wave_enemy = self._target_enemy_minion(c, low_hp_first=True)
+        nearest_ally_minion = min(
+            (m for m in self.minions if m.side == c.side and m.hp > 0.0),
+            key=lambda m: self._s_self(m.pos, c.side),
+            default=None,
+        )
+        front_ally_minion = max(
+            (m for m in self.minions if m.side == c.side and m.hp > 0.0),
+            key=lambda m: self._s_self(m.pos, c.side),
+            default=None,
+        )
+        max_safe_under_turret = enemy_turret.pos - fwd * (TURRET_RANGE + 0.015)
+        lane_wait_pos = 0.45 if c.side == 0 else 0.55
+
+        def _clamp_lane_safe(pos_val: float) -> float:
+            if enemy_turret.hp <= 0.0:
+                return pos_val
+            if c.side == 0:
+                cap = max_safe_under_turret
+                if not opp.is_dead:
+                    wave_cap = max(lane_wait_pos, (front_ally_minion.pos + 0.03) if front_ally_minion is not None else lane_wait_pos)
+                    cap = min(cap, wave_cap)
+                return min(pos_val, cap)
+            else:
+                cap = max_safe_under_turret
+                if not opp.is_dead:
+                    wave_cap = min(lane_wait_pos, (front_ally_minion.pos - 0.03) if front_ally_minion is not None else lane_wait_pos)
+                    cap = max(cap, wave_cap)
+                return max(pos_val, cap)
+
+        def _move_toward_2d(target_pos: float, target_lat: float = 0.0) -> None:
+            old_pos, old_lat = c.pos, c.lat
+            dx = target_pos - c.pos
+            dy = (target_lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
+            dist = math.hypot(dx, dy)
+            if dist > 1e-6:
+                c.facing = math.atan2(dy, dx)
+                if dist <= move_step:
+                    next_pos = target_pos
+                    next_lat = target_lat
+                else:
+                    scale = move_step / dist
+                    next_pos = c.pos + dx * scale
+                    next_lat = c.lat + (dy * scale) / (LANE_WIDTH_NORM * 0.5)
+                c.pos, c.lat = self._resolve_minion_block(c, old_pos, old_lat, next_pos, next_lat)
+            c.pos = max(0.03, min(0.97, c.pos))
+            c.lat = max(-0.95, min(0.95, c.lat))
+            act_dx = c.pos - old_pos
+            act_dy = (c.lat - old_lat) * (LANE_WIDTH_NORM * 0.5)
+            if math.hypot(act_dx, act_dy) > 1e-6:
+                c.facing = math.atan2(act_dy, act_dx)
+            c.in_bush = bush_index(c.pos, c.lat) >= 0
+
+        if action == Action.BUSH_STEP:
+            nearest_bush = min(
+                TOP_BUSHES,
+                key=lambda b: dist_2d(c.pos, c.lat, (b[0] + b[1]) * 0.5, -0.78),
+            )
+            bush_pos = (nearest_bush[0] + nearest_bush[1]) * 0.5
+            _move_toward_2d(bush_pos, -0.78)
+            return
+
+        if action == Action.RETREAT:
+            _move_toward_2d(own_turret.pos - fwd * 0.03, 0.0)
+            return
+
+        if action == Action.HOLD_SPACE:
+            if wave_enemy:
+                anchor = wave_enemy.pos - fwd * 0.08
+            elif nearest_ally_minion is not None:
+                anchor = max(lane_wait_pos, nearest_ally_minion.pos - fwd * 0.03) if c.side == 0 else min(lane_wait_pos, nearest_ally_minion.pos - fwd * 0.03)
+            else:
+                anchor = lane_wait_pos
+            if c.hp >= c.max_hp * 0.35:
+                anchor = max(anchor, own_turret.pos + fwd * 0.01) if c.side == 0 else min(anchor, own_turret.pos + fwd * 0.01)
+            _move_toward_2d(_clamp_lane_safe(anchor), 0.0)
+            return
+
+        aa_est = c.total_ad() + (
+            18.0 + 4.5 * c.level
+            if (c.champion_key == "Ambessa" and c.ambessa_empowered_aa)
+            else (14.0 + 13.0 * (c.e_rank - 1) + 0.30 * c.total_ap() if (c.champion_key == "Teemo" and c.e_rank > 0) else 0.0)
+        )
+        lh_win = aa_est * 1.45 + 15.0
+        ranged_standoff = (c.aa_range() * 0.80) if c.is_ranged() else 0.010
+
+        if action == Action.FREEZE_THIN:
+            anchor = wave_enemy.pos - fwd * (max(0.025, ranged_standoff)) if wave_enemy else lane_wait_pos
+            target_lat = wave_enemy.lat * 0.45 if wave_enemy else 0.0
+            _move_toward_2d(_clamp_lane_safe(anchor), target_lat)
+            if wave_enemy and wave_enemy.hp <= aa_est * 1.35 + 12.0:
+                self._perform_aa(c, None, wave_enemy, dt, last_hit_execute=True)
+            return
+
+        if action == Action.LAST_HIT:
+            if wave_enemy:
+                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * ranged_standoff), wave_enemy.lat)
+                if wave_enemy.hp <= lh_win:
+                    self._perform_aa(c, None, wave_enemy, dt, last_hit_execute=True)
+            else:
+                _move_toward_2d(lane_wait_pos, 0.0)
+            return
+
+        if action == Action.PUSH_WAVE:
+            if wave_enemy:
+                _move_toward_2d(_clamp_lane_safe(wave_enemy.pos - fwd * ranged_standoff), wave_enemy.lat)
+                self._perform_aa(c, None, wave_enemy, dt, last_hit_execute=(wave_enemy.hp <= aa_est * 1.35 + 12.0))
+                if c.champion_key == "Garen" and c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= GAREN_E_RANGE:
+                    self._cast_e(c, opp)
+                elif c.champion_key == "Ambessa" and c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= AMBESSA_E_RANGE:
+                    self._cast_e(c, opp)
+                elif c.champion_key == "KSante" and c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= KSANTE_Q_RANGE:
+                    self._cast_q(c, opp)
+                elif c.champion_key == "Aatrox" and c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= AATROX_Q1_RANGE:
+                    self._cast_q(c, opp)
+            else:
+                # Hit enemy turret only if allied minions are tanking inside turret range
+                ally_tanking = any(
+                    m.side == c.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, enemy_turret.pos, enemy_turret.lat) <= TURRET_RANGE
+                    for m in self.minions
+                )
+                if ally_tanking:
+                    turret_stand = max(0.03, c.aa_range() * 0.90)
+                    _move_toward_2d(enemy_turret.pos - fwd * turret_stand, 0.0)
+                    if dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= c.aa_range() + 0.02 and c.aa_cd <= 0.0:
+                        self._damage_turret(enemy_turret, c.total_ad() * 0.75, c)
+                        c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                        c.last_aa_target = "turret"
+                        self._log_replay_event({
+                            "type": "aa",
+                            "side": c.side,
+                            "pos": round(c.pos, 4),
+                            "lat": round(c.lat, 3),
+                            "tx": round(enemy_turret.pos, 4),
+                            "tlat": round(enemy_turret.lat, 3),
+                            "empowered": False,
+                            "ranged": c.is_ranged(),
+                            "target": "turret",
+                        })
+                else:
+                    _move_toward_2d(lane_wait_pos if nearest_ally_minion is None else _clamp_lane_safe(safe_anchor if nearest_ally_minion is None else max_safe_under_turret), 0.0)
+            return
+
+        def _skill_ranges(ch: ChampionState) -> tuple[float, float, float]:
+            if ch.champion_key == "Ambessa":
+                qr = AMBESSA_Q2_RANGE if ch.ambessa_q2_window > 0.0 else AMBESSA_Q1_RANGE
+                return qr, AMBESSA_E_RANGE, AMBESSA_Q1_RANGE - 0.008
+            if ch.champion_key == "KSante":
+                return KSANTE_Q_RANGE, KSANTE_E_RANGE, KSANTE_Q_RANGE - 0.008
+            if ch.champion_key == "Aatrox":
+                q_r = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_RANGE)[max(0, min(2, ch.aatrox_q_stage))]
+                stand = (0.045, 0.038, 0.022)[max(0, min(2, ch.aatrox_q_stage))]
+                return q_r, q_r + AATROX_E_DASH, stand
+            if ch.champion_key == "Teemo":
+                return TEEMO_Q_RANGE, TEEMO_AA_RANGE, TEEMO_AA_RANGE * 0.88
+            return GAREN_Q_RANGE, GAREN_E_RANGE, MELEE_RANGE * 0.9
+
+        if action == Action.POKE_AA:
+            if not opp.is_dead:
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                opt_range = c.aa_range() * 0.88 if c.is_ranged() else MELEE_RANGE * 0.85
+                if c.aa_cd <= 0.0:
+                    if c.is_ranged() and cur_d < c.aa_range() * 0.72:
+                        # Ranged champion kites backward while firing AA
+                        kite_pos = max(0.04, min(0.96, opp.pos - fwd * opt_range))
+                        _move_toward_2d(kite_pos, c.lat)
+                    elif cur_d > opt_range:
+                        target_p = opp.pos - fwd * (opt_range * 0.75 if c.is_ranged() else 0.0)
+                        if enemy_turret.hp > 0.0 and (opp.hp / max(1.0, opp.max_hp)) > 0.25:
+                            target_p = min(target_p, max_safe_under_turret) if c.side == 0 else max(target_p, max_safe_under_turret)
+                        _move_toward_2d(target_p, opp.lat)
+                    self._perform_aa(c, opp, None, dt)
+                else:
+                    # Hit-and-run spacing during AA cooldown
+                    kite_gap = c.aa_range() * 1.08 if c.is_ranged() else 0.042
+                    kite_pos = max(0.04, min(0.96, opp.pos - fwd * kite_gap))
+                    kite_lat = max(-0.85, min(0.85, c.lat + (0.28 if c.lat <= opp.lat else -0.28)))
+                    _move_toward_2d(kite_pos, kite_lat)
+            return
+
+        if action == Action.SIDESTEP:
+            if not opp.is_dead:
+                # Sharp perpendicular juke to dodge linear skillshots (Aatrox Q1 / Ambessa Q2) while holding spacing
+                if abs(c.lat) > 0.65:
+                    target_lat = -math.copysign(0.45, c.lat)
+                else:
+                    lat_dir = -1.0 if opp.lat >= c.lat else 1.0
+                    target_lat = max(-0.88, min(0.88, c.lat + 0.70 * lat_dir))
+                desired_gap = 0.046 if (opp.e_spin_rem > 0.0 or opp.aatrox_q_stage >= 1 or opp.ambessa_q2_window > 0.0) else 0.036
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                if cur_d < desired_gap:
+                    target_pos = max(0.04, min(0.96, opp.pos - fwd * desired_gap))
+                else:
+                    target_pos = _clamp_lane_safe(c.pos)
+                _move_toward_2d(target_pos, target_lat)
+            else:
+                _move_toward_2d(lane_wait_pos, 0.0)
+            return
+
+        if action == Action.TRADE_Q:
+            if not opp.is_dead:
+                q_range, _, standoff = _skill_ranges(c)
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                if c.is_ranged() and cur_d < c.aa_range() * 0.72:
+                    _move_toward_2d(max(0.04, min(0.96, opp.pos - fwd * standoff)), c.lat)
+                elif cur_d > standoff:
+                    _move_toward_2d(opp.pos, opp.lat)
+                if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                    self._cast_q(c, opp)
+                self._perform_aa(c, opp, None, dt)
+                self._try_cast_ignite(c, opp)
+            return
+
+        if action == Action.DEFENSIVE_W:
+            self._cast_w(c)
+            _move_toward_2d(own_turret.pos + fwd * 0.05, 0.0)
+            return
+
+        if action == Action.EXTENDED_E:
+            if not opp.is_dead:
+                q_range, e_range, standoff = _skill_ranges(c)
+                if c.champion_key == "Ambessa":
+                    standoff = AMBESSA_E_RANGE - 0.006
+                elif c.champion_key == "KSante":
+                    standoff = KSANTE_E_RANGE - 0.006
+                elif c.champion_key == "Aatrox":
+                    standoff = (0.045, 0.038, 0.022)[max(0, min(2, c.aatrox_q_stage))]
+                elif c.champion_key == "Teemo":
+                    standoff = TEEMO_AA_RANGE * 0.86
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                if c.is_ranged() and cur_d < c.aa_range() * 0.72:
+                    _move_toward_2d(max(0.04, min(0.96, opp.pos - fwd * standoff)), c.lat)
+                elif cur_d > standoff:
+                    _move_toward_2d(opp.pos, opp.lat)
+                if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
+                    self._cast_e(c, opp)
+                if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                    self._cast_q(c, opp)
+                self._perform_aa(c, opp, wave_enemy, dt)
+                self._try_cast_ignite(c, opp)
+            elif wave_enemy:
+                _move_toward_2d(wave_enemy.pos, wave_enemy.lat)
+                self._perform_aa(c, None, wave_enemy, dt)
+            return
+
+        if action == Action.ALL_IN_R:
+            if not opp.is_dead:
+                q_range, e_range, standoff = _skill_ranges(c)
+                cur_d = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
+                if c.is_ranged():
+                    if cur_d < c.aa_range() * 0.68:
+                        _move_toward_2d(max(0.04, min(0.96, opp.pos - fwd * standoff)), c.lat)
+                    elif cur_d > standoff:
+                        _move_toward_2d(opp.pos, opp.lat)
+                elif cur_d > MELEE_RANGE * 0.85:
+                    _move_toward_2d(opp.pos, opp.lat)
+                if c.r_rank > 0 and c.r_cd <= 0.0:
+                    self._cast_r(c, opp)
+                if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                    self._cast_q(c, opp)
+                if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
+                    self._cast_e(c, opp)
+                w_reach = KSANTE_W_RANGE if c.champion_key == "KSante" else (AATROX_W_RANGE if c.champion_key == "Aatrox" else e_range)
+                if c.w_cd <= 0.0 and (c.champion_key == "Teemo" or dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= w_reach):
+                    self._cast_w(c)
+                self._perform_aa(c, opp, None, dt)
+                self._try_cast_ignite(c, opp)
+            return
+
+    def _damage_turret(self, turret: TurretState, dmg: float, attacker: ChampionState | None) -> None:
+        if turret.hp <= 0.0 or dmg <= 0.0:
+            return
+        fortification_mult = 0.50 if self.t < 300.0 else 1.0
+        bulwark_armor = 40.0 + 40.0 * max(0, 5 - turret.plates_remaining)
+        mitigated_dmg = dmg * fortification_mult * (100.0 / (100.0 + bulwark_armor))
+
+        prev_plates = int(math.ceil(max(0.0, turret.hp) / 1000.0))
+        turret.hp = max(0.0, turret.hp - mitigated_dmg)
+        new_plates = int(math.ceil(max(0.0, turret.hp) / 1000.0))
+        if self.t < 840.0 and new_plates < prev_plates and turret.plates_remaining > 0:
+            broken = min(turret.plates_remaining, prev_plates - new_plates)
+            turret.plates_remaining -= broken
+            plate_recipient = attacker
+            if plate_recipient is None:
+                opp = self.champs[1 - turret.side]
+                if not opp.is_dead and dist_2d(opp.pos, opp.lat, turret.pos, turret.lat) <= 0.12:
+                    plate_recipient = opp
+            if plate_recipient is not None:
+                gold = 125.0 * broken
+                plate_recipient.plates_taken += broken
+                plate_recipient.current_gold += gold
+                plate_recipient.total_gold += gold
+                self._log_replay_event({
+                    "type": "plate",
+                    "side": plate_recipient.side,
+                    "turret_side": turret.side,
+                    "plates": broken,
+                    "pos": round(turret.pos, 4),
+                    "lat": round(turret.lat, 3),
+                })
+
+    def _step_minions_and_turrets(self, dt: float) -> None:
+        # Bush aggro drop check before stepping minions
+        for c in self.champs:
+            c.in_bush = bush_index(c.pos, c.lat) >= 0
+        for c in self.champs:
+            if c.is_dead or not c.in_bush:
+                continue
+            opp = self.champs[1 - c.side]
+            opp_b = -1 if opp.is_dead else bush_index(opp.pos, opp.lat)
+            c_b = bush_index(c.pos, c.lat)
+            if c.attacked_enemy_champ_timer <= 1.2 and c_b >= 0 and opp_b != c_b:
+                dropped = False
+                for m in self.minions:
+                    if m.side != c.side and m.aggro_target == "champ":
+                        m.aggro_target = "minion"
+                        m.aggro_timer = 0.0
+                        dropped = True
+                if dropped:
+                    self._log_replay_event({
+                        "type": "bush_aggro_drop",
+                        "side": c.side,
+                        "pos": round(c.pos, 4),
+                        "lat": round(c.lat, 3),
+                    })
+
+        # Step minions
+        for m in self.minions:
+            if m.hp <= 0.0:
+                continue
+            m.attack_cd = max(0.0, m.attack_cd - dt)
+            m.atk = ""
+            if m.aggro_timer > 0.0:
+                m.aggro_timer = max(0.0, m.aggro_timer - dt)
+                if m.aggro_timer <= 0.0:
+                    m.aggro_target = "minion"
+
+            enemy_champ = self.champs[1 - m.side]
+            enemy_turret = self.turrets[1 - m.side]
+            fwd = self._dir_forward(m.side)
+            m_cd = 0.85 if m.kind == "melee" else (1.0 if m.kind == "cannon" else 1.45)
+
+            if (
+                m.aggro_target == "champ"
+                and not enemy_champ.is_dead
+                and dist_2d(m.pos, m.lat, enemy_champ.pos, enemy_champ.lat) <= m.attack_range + 0.025
+            ):
+                if m.attack_cd <= 0.0:
+                    dealt = self._deal_damage_to_champ(
+                        None,
+                        enemy_champ,
+                        m.ad,
+                        damage_type="physical",
+                        from_minion=True,
+                    )
+                    m.attack_cd = m_cd
+                    m.atk = "c"
+                    self._log_replay_event({
+                        "type": "minion_hit",
+                        "uid": m.uid,
+                        "side": enemy_champ.side,
+                        "dmg": round(dealt or 0.0, 1),
+                    })
+                continue
+
+            # Nearest enemy minion (2D)
+            target_m = min(
+                (em for em in self.minions if em.side != m.side and em.hp > 0.0),
+                key=lambda em: dist_2d(em.pos, em.lat, m.pos, m.lat),
+                default=None,
+            )
+            if target_m is not None and dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) <= m.attack_range:
+                if m.attack_cd <= 0.0:
+                    target_m.hp -= m.ad
+                    m.attack_cd = m_cd
+                    m.atk = f"m{target_m.uid}"
+                    if target_m.hp <= 0.0:
+                        self._award_minion_death(target_m, killer_side=None)
+            elif enemy_turret.hp > 0.0 and dist_2d(enemy_turret.pos, enemy_turret.lat, m.pos, m.lat) <= m.attack_range + 0.015:
+                if m.attack_cd <= 0.0:
+                    self._damage_turret(enemy_turret, m.ad * 0.55, None)
+                    m.attack_cd = m_cd
+                    m.atk = "t"
+            else:
+                m.pos = max(0.05, min(0.95, m.pos + fwd * 0.017 * dt))
+                if target_m is not None and dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) <= 0.14:
+                    lat_diff = target_m.lat - m.lat
+                    m.lat = max(-0.55, min(0.55, m.lat + max(-0.25, min(0.25, lat_diff)) * dt * 1.4))
+
+        # Prune dead minions
+        self.minions = [m for m in self.minions if m.hp > 0.0]
+
+        # Step turrets (LeagueSandbox target priority)
+        for turret in self.turrets:
+            if turret.hp <= 0.0:
+                continue
+            turret.attack_cd = max(0.0, turret.attack_cd - dt)
+            enemy_champ = self.champs[1 - turret.side]
+            in_range_champ = (
+                not enemy_champ.is_dead and dist_2d(enemy_champ.pos, enemy_champ.lat, turret.pos, turret.lat) <= TURRET_RANGE
+            )
+            in_range_minions = [
+                m
+                for m in self.minions
+                if m.side != turret.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, turret.pos, turret.lat) <= TURRET_RANGE
+            ]
+
+            target_is_champ = False
+            target_minion: MinionEntity | None = None
+
+            if in_range_champ and enemy_champ.attacked_enemy_champ_timer > 0.0:
+                target_is_champ = True
+            elif in_range_minions:
+                # Cannon -> Melee -> Caster
+                prio_order = {"cannon": 0, "melee": 1, "caster": 2}
+                target_minion = min(
+                    in_range_minions,
+                    key=lambda m: (prio_order.get(m.kind, 3), dist_2d(m.pos, m.lat, turret.pos, turret.lat)),
+                )
+            elif in_range_champ:
+                target_is_champ = True
+
+            if not target_is_champ:
+                turret.heat_stacks = 0
+
+            if turret.attack_cd <= 0.0 and (target_is_champ or target_minion is not None):
+                if target_is_champ:
+                    heat_mult = 1.0 + 0.40 * min(3, turret.heat_stacks)
+                    dmg = turret.base_ad * heat_mult
+                    self._deal_damage_to_champ(
+                        None,
+                        enemy_champ,
+                        dmg,
+                        damage_type="physical",
+                        from_turret=True,
+                    )
+                    turret.heat_stacks = min(3, turret.heat_stacks + 1)
+                    turret.attack_cd = 1.2
+                    self._log_replay_event({
+                        "type": "turret_shot",
+                        "turret_side": turret.side,
+                        "from": turret.pos,
+                        "from_lat": turret.lat,
+                        "to": round(enemy_champ.pos, 4),
+                        "to_lat": round(enemy_champ.lat, 3),
+                        "target_champ": True,
+                    })
+                elif target_minion is not None:
+                    # Turret kills cannon in ~8 hits, melee in ~2-3, caster in ~1-2
+                    m_dmg = target_minion.max_hp * (
+                        0.45 if target_minion.kind == "melee" else (0.70 if target_minion.kind == "caster" else 0.14)
+                    )
+                    target_minion.hp -= m_dmg
+                    if target_minion.hp <= 0.0:
+                        self._award_minion_death(target_minion, killer_side=None)
+                    turret.attack_cd = 1.2
+                    self._log_replay_event({
+                        "type": "turret_shot",
+                        "turret_side": turret.side,
+                        "from": turret.pos,
+                        "from_lat": turret.lat,
+                        "to": round(target_minion.pos, 4),
+                        "to_lat": round(target_minion.lat, 3),
+                        "target_champ": False,
+                    })
+
+        # Step Teemo Noxious Traps (shrooms)
+        if self.traps:
+            surviving_traps: list[TrapEntity] = []
+            for tr in self.traps:
+                tr.rem -= dt
+                if tr.rem <= 0.0:
+                    continue
+                if tr.arm_timer > 0.0:
+                    tr.arm_timer = max(0.0, tr.arm_timer - dt)
+                    surviving_traps.append(tr)
+                    continue
+                enemy_c = self.champs[1 - tr.side]
+                champ_hit = (
+                    not enemy_c.is_dead
+                    and dist_2d(enemy_c.pos, enemy_c.lat, tr.pos, tr.lat) <= TEEMO_TRAP_TRIGGER_RANGE
+                )
+                minion_trigger = any(
+                    m.side != tr.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, tr.pos, tr.lat) <= TEEMO_TRAP_TRIGGER_RANGE
+                    for m in self.minions
+                )
+                if champ_hit or minion_trigger:
+                    total_shroom_dmg = 200.0 + 125.0 * (tr.rank - 1) + 0.50 * tr.ap
+                    if not enemy_c.is_dead and dist_2d(enemy_c.pos, enemy_c.lat, tr.pos, tr.lat) <= 0.030:
+                        ten = 0.90 if enemy_c.runes.shard_defense == "tenacity" else 1.0
+                        enemy_c.slow_rem = max(enemy_c.slow_rem, 4.0 * ten)
+                        shroom_dps = total_shroom_dmg / 4.0
+                        enemy_c.poison_dot_rem = max(enemy_c.poison_dot_rem, 4.0)
+                        enemy_c.poison_dps = max(enemy_c.poison_dps, shroom_dps)
+                        # Initial detonation tick
+                        self._deal_damage_to_champ(tr.side, enemy_c, shroom_dps * 0.5, damage_type="magic", trigger_runes=False)
+                    for m in self.minions:
+                        if m.side != tr.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, tr.pos, tr.lat) <= 0.030:
+                            m.hp -= total_shroom_dmg * 0.70
+                            if m.hp <= 0.0:
+                                self._award_minion_death(m, killer_side=tr.side)
+                    self._log_replay_event({
+                        "type": "trap_detonate",
+                        "side": tr.side,
+                        "pos": round(tr.pos, 4),
+                        "lat": round(tr.lat, 3),
+                        "hit_champ": champ_hit,
+                    })
+                else:
+                    surviving_traps.append(tr)
+            self.traps = surviving_traps
+
+        self.minions = [m for m in self.minions if m.hp > 0.0]
+
+    def _step_champ_timers_and_dots(self, c: ChampionState, opp: ChampionState, dt: float) -> None:
+        # Passive gold trickles at 2.04g/sec after 1:50
+        if self.t >= 110.0:
+            c.current_gold += 2.04 * dt
+            c.total_gold += 2.04 * dt
+
+        if c.respawn_timer > 0.0:
+            c.respawn_timer = max(0.0, c.respawn_timer - dt)
+            if c.respawn_timer <= 0.0:
+                self._complete_recall_and_shop(c, from_channel=False, record_recall=False)
+            return
+
+        c.aa_cd = max(0.0, c.aa_cd - dt)
+        if c.aa_cd <= 0.0:
+            c.last_aa_target = ""
+        c.q_cd = max(0.0, c.q_cd - dt)
+        c.w_cd = max(0.0, c.w_cd - dt)
+        c.e_cd = max(0.0, c.e_cd - dt)
+        c.r_cd = max(0.0, c.r_cd - dt)
+        c.flash_cd = max(0.0, c.flash_cd - dt)
+        c.ignite_cd = max(0.0, c.ignite_cd - dt)
+        c.tp_cd = max(0.0, c.tp_cd - dt)
+
+        c.silence_rem = max(0.0, c.silence_rem - dt)
+        c.blind_rem = max(0.0, c.blind_rem - dt)
+        c.slow_rem = max(0.0, c.slow_rem - dt)
+        c.suppress_rem = max(0.0, c.suppress_rem - dt)
+        c.teemo_w_active_rem = max(0.0, c.teemo_w_active_rem - dt)
+        c.teemo_passive_as_rem = max(0.0, c.teemo_passive_as_rem - dt)
+        if c.champion_key == "Teemo":
+            if c.teemo_was_in_bush and not c.in_bush:
+                c.teemo_passive_as_rem = 3.0
+            c.teemo_was_in_bush = c.in_bush
+        c.w_dr_rem = max(0.0, c.w_dr_rem - dt)
+        c.armor_shred_rem = max(0.0, c.armor_shred_rem - dt)
+        c.attacked_enemy_champ_timer = max(0.0, c.attacked_enemy_champ_timer - dt)
+        c.dshield_regen_rem = max(0.0, c.dshield_regen_rem - dt)
+        c.grievous_rem = max(0.0, c.grievous_rem - dt)
+        c.passive_ooc_timer += dt
+
+        if c.conq_rem > 0.0:
+            c.conq_rem = max(0.0, c.conq_rem - dt)
+            if c.conq_rem <= 0.0:
+                c.conq_stacks = 0
+        if c.pr_window_rem > 0.0:
+            c.pr_window_rem = max(0.0, c.pr_window_rem - dt)
+            if c.pr_window_rem <= 0.0:
+                c.pr_hits = 0
+        c.pr_active_rem = max(0.0, c.pr_active_rem - dt)
+        c.pr_cd = max(0.0, c.pr_cd - dt)
+        if c.elec_window_rem > 0.0:
+            c.elec_window_rem = max(0.0, c.elec_window_rem - dt)
+            if c.elec_window_rem <= 0.0:
+                c.elec_hits = 0
+        c.elec_cd = max(0.0, c.elec_cd - dt)
+        c.sw_regen_rem = max(0.0, c.sw_regen_rem - dt)
+        c.bp_cd = max(0.0, c.bp_cd - dt)
+        if c.bp_active_rem > 0.0:
+            c.bp_active_rem = max(0.0, c.bp_active_rem - dt)
+            if c.bp_active_rem <= 0.0:
+                c.bp_procs_rem = 0
+        if c.passive_ooc_timer < 4.5:
+            c.grasp_combat_sec = min(4.0, c.grasp_combat_sec + dt)
+        else:
+            c.grasp_combat_sec = 0.0
+
+        if c.ambessa_q2_window > 0.0:
+            c.ambessa_q2_window = max(0.0, c.ambessa_q2_window - dt)
+            if c.ambessa_q2_window <= 0.0 and c.q_rank > 0:
+                full_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+                c.q_cd = max(c.q_cd, max(1.0, full_cd - 3.5))
+
+        if c.ksante_q_window > 0.0:
+            c.ksante_q_window = max(0.0, c.ksante_q_window - dt)
+            if c.ksante_q_window <= 0.0:
+                c.ksante_q_stacks = 0
+        c.ksante_mark_rem = max(0.0, c.ksante_mark_rem - dt)
+        c.iceborn_cd = max(0.0, c.iceborn_cd - dt)
+        if c.ksante_all_out_rem > 0.0:
+            c.ksante_all_out_rem = max(0.0, c.ksante_all_out_rem - dt)
+            if c.ksante_all_out_rem <= 0.0:
+                c.ksante_r_bonus_ad = 0.0
+                c.max_hp = c.computed_max_hp()
+
+        c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - dt)
+        c.aatrox_r_rem = max(0.0, c.aatrox_r_rem - dt)
+        if c.aatrox_q_window > 0.0:
+            c.aatrox_q_window = max(0.0, c.aatrox_q_window - dt)
+            if c.aatrox_q_window <= 0.0 and c.q_rank > 0:
+                c.aatrox_q_stage = 0
+                c.q_cd = max(c.q_cd, c.kit.q_cd[c.q_rank - 1] * c.cdr_mult())
+        if c.aatrox_w_tether_rem > 0.0:
+            c.aatrox_w_tether_rem = max(0.0, c.aatrox_w_tether_rem - dt)
+            if c.aatrox_w_tether_rem <= 0.0 and not opp.is_dead:
+                if abs(opp.pos - c.aatrox_w_anchor_pos) <= 0.036:
+                    pull_target = 0.5 * (opp.pos + c.aatrox_w_anchor_pos)
+                    dx_pull = c.pos - pull_target
+                    pull_target += math.copysign(min(0.010, abs(dx_pull)), dx_pull) if abs(dx_pull) > 1e-4 else 0.0
+                    opp.pos = max(0.04, min(0.96, pull_target))
+                    ten = 0.90 if opp.runes.shard_defense == "tenacity" else 1.0
+                    opp.suppress_rem = max(opp.suppress_rem, 0.25 * ten)
+                    opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
+                    w_raw = 30.0 + 10.0 * max(0, c.w_rank - 1) + 0.40 * c.total_ad()
+                    w_dealt = self._deal_damage_to_champ(c.side, opp, w_raw, damage_type="physical")
+                    self._aatrox_vamp_heal(c, w_dealt)
+
+        if c.w_shield_rem > 0.0:
+            c.w_shield_rem = max(0.0, c.w_shield_rem - dt)
+            if c.w_shield_rem <= 0.0:
+                c.shield = 0.0
+                c.w_counter_ready = False
+
+        # Recall / TP channels
+        if c.recall_channel > 0.0:
+            c.recall_channel = max(0.0, c.recall_channel - dt)
+            if c.recall_channel <= 0.0:
+                self._complete_recall_and_shop(c)
+        if c.tp_channel > 0.0:
+            c.tp_channel = max(0.0, c.tp_channel - dt)
+            if c.tp_channel <= 0.0:
+                c.pos = BLUE_TURRET_POS if c.side == 0 else RED_TURRET_POS
+                c.lat = 0.0
+                c.in_bush = False
+                c.facing = 0.0 if c.side == 0 else math.pi
+
+        # Garen E spin ticks every sub-tick
+        if c.e_spin_rem > 0.0:
+            c.e_spin_rem = max(0.0, c.e_spin_rem - dt)
+            tick_raw = (3.5 + 3.5 * max(0, c.e_rank - 1) + (0.32 + 0.02 * max(0, c.e_rank - 1)) * c.total_ad()) * (dt / 0.5)
+            if not opp.is_dead and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= GAREN_E_RANGE:
+                self._deal_damage_to_champ(c.side, opp, tick_raw, damage_type="physical")
+                if c.e_spin_rem <= 1.2:
+                    opp.armor_shred_rem = 4.0
+            for m in self.minions:
+                if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= GAREN_E_RANGE:
+                    m.hp -= tick_raw * 0.90
+                    if m.hp <= 0.0:
+                        self._award_minion_death(m, killer_side=c.side)
+
+        # Ignite DoT
+        if c.ignite_dot_rem > 0.0:
+            c.ignite_dot_rem = max(0.0, c.ignite_dot_rem - dt)
+            self._deal_damage_to_champ(opp.side, c, c.ignite_dps * dt, damage_type="true")
+
+        # Teemo Toxic Shot / Noxious Trap Magic Poison DoT
+        if c.poison_dot_rem > 0.0:
+            c.poison_dot_rem = max(0.0, c.poison_dot_rem - dt)
+            self._deal_damage_to_champ(opp.side, c, c.poison_dps * dt, damage_type="magic", trigger_runes=False)
+            if c.poison_dot_rem <= 0.0:
+                c.poison_dps = 0.0
+
+        # Resource regen (Energy or Mana)
+        if c.max_resource > 0.0:
+            regen = c.stats.resource_regen_per_sec
+            if c.stats.resource_type == "Mana":
+                regen += 0.12 * (c.level - 1)
+            c.resource = min(c.max_resource, c.resource + regen * dt)
+
+        # HP regen (base + fountain + DShield + Garen passive)
+        heal_mult = 0.6 if c.grievous_rem > 0.0 else 1.0
+        hp_regen_sec = lol_stat_at_level(c.stats.hp_regen_5, c.stats.hp_regen_per_level, c.level) / 5.0
+        if c.at_fountain():
+            hp_regen_sec += c.max_hp * 0.10
+        if c.dshield_regen_rem > 0.0:
+            missing_frac = (c.max_hp - c.hp) / max(1.0, c.max_hp)
+            hp_regen_sec += 2.5 + 3.0 * missing_frac
+        if c.sw_regen_rem > 0.0:
+            missing_hp = max(0.0, c.max_hp - c.hp)
+            hp_regen_sec += (3.0 + 0.04 * missing_hp) / 10.0
+        if c.champion_key == "Garen" and c.passive_ooc_timer >= 8.0:
+            # Authentic LoL Perseverance: ~1.5%-4% maxHP / 5s at Lv1-10, scaling up at Lv11
+            per_5s = 0.10 if c.level >= 11 else (0.015 + 0.0025 * max(0, c.level - 1))
+            hp_regen_sec += c.max_hp * (per_5s / 5.0)
+        c.hp = min(c.max_hp, c.hp + hp_regen_sec * heal_mult * dt)

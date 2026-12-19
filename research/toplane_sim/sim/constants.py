@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+from enum import IntEnum
+
+from ..champions import MAX_CHAMPION_SLOTS
+
+# Normalized 2D Summoner's Rift Top-Lane coordinates:
+# Longitudinal pos: 0.00 = Blue Fountain, 0.28 = Blue T1, 0.50 = Center, 0.72 = Red T1, 1.00 = Red Fountain
+# Lateral lat: -1.0 = outer wall / bushes, 0.0 = lane center, +1.0 = river / alcove edge
+BLUE_FOUNTAIN_POS = 0.04
+BLUE_TURRET_POS = 0.28
+LANE_CENTER_POS = 0.50
+RED_TURRET_POS = 0.72
+RED_FOUNTAIN_POS = 0.96
+
+LANE_UNITS_PER_NORM = 12000.0
+LANE_WIDTH_NORM = 0.095
+# Three classic top-lane wall bushes: (pos_min, pos_max, lat_min, lat_max)
+TOP_BUSHES: tuple[tuple[float, float, float, float], ...] = (
+    (0.405, 0.455, -1.0, -0.58),  # Blue-side top bush
+    (0.475, 0.525, -1.0, -0.58),  # Center top bush
+    (0.545, 0.595, -1.0, -0.58),  # Red-side top bush
+)
+TURRET_RANGE = 0.065
+XP_RANGE = 0.150
+MINION_AGGRO_RANGE = 0.070
+MELEE_RANGE = 0.022
+ABILITY_RANGE = 0.040
+GAREN_Q_RANGE = 0.028
+GAREN_E_RANGE = 0.034
+GAREN_R_RANGE = 0.036
+AMBESSA_Q1_RANGE = 0.056
+AMBESSA_Q2_RANGE = 0.062
+AMBESSA_E_RANGE = 0.048
+R_AMBESSA_RANGE = 0.075
+KSANTE_Q_RANGE = 0.044
+KSANTE_W_RANGE = 0.042
+KSANTE_E_RANGE = 0.040
+R_KSANTE_RANGE = 0.055
+AATROX_Q1_RANGE = 0.056
+AATROX_Q2_RANGE = 0.048
+AATROX_Q3_RANGE = 0.034
+AATROX_W_RANGE = 0.058
+AATROX_E_DASH = 0.022
+TEEMO_AA_RANGE = 0.045
+TEEMO_Q_RANGE = 0.056
+TEEMO_R_RANGE = 0.048
+TEEMO_TRAP_TRIGGER_RANGE = 0.018
+MINION_BODY_RADIUS = 0.010
+
+XP_THRESHOLDS: tuple[int, ...] = (
+    0,     # Lv 1
+    280,   # Lv 2
+    660,   # Lv 3
+    1140,  # Lv 4
+    1720,  # Lv 5
+    2400,  # Lv 6
+    3180,  # Lv 7
+    4060,  # Lv 8
+    5040,  # Lv 9
+    6120,  # Lv 10
+    7300,  # Lv 11
+)
+
+SIM_VERSION = "v2"
+DEFAULT_DECISION_DT = 0.5
+DEFAULT_FRAME_STACK = 2
+BASE_OBS_DIM = 76 + MAX_CHAMPION_SLOTS
+OBS_DIM = BASE_OBS_DIM * DEFAULT_FRAME_STACK
+NUM_ACTIONS = 14
+
+
+class Action(IntEnum):
+    HOLD_SPACE = 0
+    PUSH_WAVE = 1
+    FREEZE_THIN = 2
+    LAST_HIT = 3
+    TRADE_Q = 4
+    DEFENSIVE_W = 5
+    EXTENDED_E = 6
+    ALL_IN_R = 7
+    RETREAT = 8
+    RECALL = 9
+    TELEPORT_LANE = 10
+    BUSH_STEP = 11
+    POKE_AA = 12
+    SIDESTEP = 13
+
+
+ACTION_NAMES: tuple[str, ...] = (
+    "HOLD_SPACE",
+    "PUSH_WAVE",
+    "FREEZE_THIN",
+    "LAST_HIT",
+    "TRADE_Q",
+    "DEFENSIVE_W",
+    "EXTENDED_E",
+    "ALL_IN_R",
+    "RETREAT",
+    "RECALL",
+    "TELEPORT_LANE",
+    "BUSH_STEP",
+    "POKE_AA",
+    "SIDESTEP",
+)

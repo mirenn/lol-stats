@@ -1,0 +1,624 @@
+from __future__ import annotations
+
+import math
+
+from ..champions import (
+    ITEMS,
+    lol_stat_at_level,
+)
+from .constants import (
+    BLUE_FOUNTAIN_POS,
+    MINION_AGGRO_RANGE,
+    MINION_BODY_RADIUS,
+    RED_FOUNTAIN_POS,
+    XP_RANGE,
+    XP_THRESHOLDS,
+)
+from .entities import (
+    ChampionState,
+    MinionEntity,
+    dist_2d,
+    physical_damage_multiplier,
+)
+
+
+class CombatMixin:
+    """Combat, XP, rune procs, death handling, recall/shop, and auto-attack mechanics."""
+
+    def _grant_xp(self, c: ChampionState, amount: int) -> None:
+        if c.is_dead or amount <= 0:
+            return
+        c.xp += amount
+        while c.level < 11 and c.xp >= XP_THRESHOLDS[c.level]:
+            c.level += 1
+            old_max = c.max_hp
+            new_max = c.computed_max_hp()
+            c.max_hp = new_max
+            c.hp = min(new_max, c.hp + max(0.0, new_max - old_max))
+            if c.stats.resource_type == "Mana":
+                c.max_resource += 60.0
+                c.resource = min(c.max_resource, c.resource + 60.0)
+            if c.level - 1 < len(c.skill_order):
+                self._apply_skill_point(c, c.skill_order[c.level - 1])
+            elif c.level in (6, 11) and c.r_rank < 2:
+                self._apply_skill_point(c, "R")
+            opp = self.champs[1 - c.side] if len(self.champs) > 1 else None
+            self._log_replay_event({
+                "type": "level_up",
+                "side": c.side,
+                "level": c.level,
+                "first": bool(opp is not None and c.level > opp.level),
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+            })
+
+    def _award_minion_death(self, minion: MinionEntity, killer_side: int | None) -> None:
+        enemy_side = 1 - minion.side
+        opp_champ = self.champs[enemy_side]
+        if not opp_champ.is_dead and dist_2d(opp_champ.pos, opp_champ.lat, minion.pos, minion.lat) <= XP_RANGE:
+            self._grant_xp(opp_champ, minion.xp_value)
+        if killer_side == enemy_side and not opp_champ.is_dead:
+            opp_champ.cs += 1
+            opp_champ.current_gold += minion.gold_value
+            opp_champ.total_gold += minion.gold_value
+            self._log_replay_event({
+                "type": "cs",
+                "side": enemy_side,
+                "gold": minion.gold_value,
+                "kind": minion.kind,
+                "pos": round(minion.pos, 4),
+                "lat": round(minion.lat, 3),
+            })
+
+    def _on_champ_hit_runes(
+        self,
+        attacker: ChampionState,
+        target: ChampionState,
+        dealt: float,
+        *,
+        is_aa: bool,
+    ) -> None:
+        heal_mult = 0.6 if attacker.grievous_rem > 0.0 else 1.0
+        ks = attacker.runes.keystone
+        if ks == "conqueror":
+            attacker.conq_stacks = min(12, attacker.conq_stacks + 2)
+            attacker.conq_rem = 5.0
+            if attacker.conq_stacks >= 12 and dealt > 0.0:
+                attacker.hp = min(attacker.max_hp, attacker.hp + dealt * 0.08 * heal_mult)
+        elif ks == "phase_rush":
+            if attacker.pr_cd <= 0.0 and attacker.pr_active_rem <= 0.0:
+                attacker.pr_hits += 1
+                attacker.pr_window_rem = 4.0
+                if attacker.pr_hits >= 3:
+                    attacker.pr_active_rem = 3.0
+                    attacker.pr_cd = max(15.0, 30.0 - 1.2 * (attacker.level - 1))
+                    attacker.pr_hits = 0
+                    attacker.pr_window_rem = 0.0
+                    self._log_replay_event({
+                        "type": "rune_proc",
+                        "side": attacker.side,
+                        "rune": "phase_rush",
+                        "pos": round(attacker.pos, 4),
+                        "lat": round(attacker.lat, 3),
+                    })
+        elif ks == "electrocute":
+            if attacker.elec_cd <= 0.0:
+                attacker.elec_hits += 1
+                attacker.elec_window_rem = 3.0
+                if attacker.elec_hits >= 3:
+                    attacker.elec_cd = 20.0
+                    attacker.elec_hits = 0
+                    attacker.elec_window_rem = 0.0
+                    burst = 50.0 + 12.0 * (attacker.level - 1) + 0.10 * attacker.bonus_ad()
+                    self._log_replay_event({
+                        "type": "rune_proc",
+                        "side": attacker.side,
+                        "rune": "electrocute",
+                        "dmg": round(burst, 1),
+                        "pos": round(target.pos, 4),
+                        "lat": round(target.lat, 3),
+                    })
+                    self._deal_damage_to_champ(
+                        attacker.side,
+                        target,
+                        burst,
+                        damage_type="physical",
+                        trigger_runes=False,
+                    )
+        elif ks == "grasp" and is_aa and attacker.grasp_combat_sec >= 4.0:
+            attacker.grasp_combat_sec = 0.0
+            ranged_mult = 0.60 if attacker.is_ranged() else 1.0
+            self._deal_damage_to_champ(
+                attacker.side,
+                target,
+                0.035 * ranged_mult * attacker.max_hp,
+                damage_type="magic",
+                trigger_runes=False,
+            )
+            old_max = attacker.max_hp
+            hp_gain = round(7.0 * ranged_mult, 1)
+            attacker.grasp_bonus_hp += hp_gain
+            attacker.max_hp = attacker.computed_max_hp()
+            attacker.hp = min(
+                attacker.max_hp,
+                attacker.hp + attacker.max_hp * 0.013 * ranged_mult * heal_mult + max(0.0, attacker.max_hp - old_max),
+            )
+            self._log_replay_event({
+                "type": "rune_proc",
+                "side": attacker.side,
+                "rune": "grasp",
+                "hp": hp_gain,
+                "pos": round(attacker.pos, 4),
+                "lat": round(attacker.lat, 3),
+            })
+
+    def _deal_damage_to_champ(
+        self,
+        attacker_side: int | None,
+        target: ChampionState,
+        raw_amount: float,
+        *,
+        damage_type: str = "physical",
+        is_aa: bool = False,
+        armor_pen_pct: float = 0.0,
+        from_turret: bool = False,
+        from_minion: bool = False,
+        trigger_runes: bool = True,
+    ) -> float:
+        if target.is_dead or raw_amount <= 0.0:
+            return 0.0
+
+        dmg = raw_amount
+        if damage_type == "physical":
+            dmg *= physical_damage_multiplier(target.total_armor(), armor_pen_pct)
+        elif damage_type == "magic":
+            mpen = self.champs[attacker_side].magic_pen_flat() if attacker_side is not None else 0.0
+            eff_mr = max(0.0, target.total_mr() - mpen)
+            dmg *= 100.0 / (100.0 + eff_mr)
+
+        if is_aa:
+            dmg *= target.aa_mitigation_mult()
+        if target.w_dr_rem > 0.0:
+            dmg *= 0.60 if target.champion_key == "KSante" else 0.70
+
+        if attacker_side is not None and not from_minion and not from_turret and trigger_runes:
+            if target.bp_active_rem > 0.0 and target.bp_procs_rem > 0:
+                dmg = max(0.0, dmg - (30.0 + 2.0 * (target.level - 1)))
+                target.bp_procs_rem -= 1
+            elif target.runes.secondary_defense == "bone_plating" and target.bp_cd <= 0.0 and target.bp_active_rem <= 0.0:
+                target.bp_active_rem = 1.5
+                target.bp_procs_rem = 3
+                target.bp_cd = max(30.0, 55.0 - 1.5 * (target.level - 1))
+                self._log_replay_event({
+                    "type": "rune_proc",
+                    "side": target.side,
+                    "rune": "bone_plating",
+                    "pos": round(target.pos, 4),
+                    "lat": round(target.lat, 3),
+                })
+            if target.runes.secondary_defense == "second_wind":
+                target.sw_regen_rem = 10.0
+
+        if not from_minion:
+            target.passive_ooc_timer = 0.0
+            if target.recall_channel > 0.0:
+                target.recall_channel = 0.0
+        elif target.recall_channel > 0.0:
+            target.recall_channel = 0.0
+
+        if target.has_item(1054) and not from_turret and not from_minion:
+            target.dshield_regen_rem = 8.0
+
+        # Ambessa W counter-slam if hit by enemy champion while W shield active
+        if (
+            target.w_counter_ready
+            and target.w_shield_rem > 0.0
+            and attacker_side is not None
+            and not from_minion
+            and not from_turret
+        ):
+            target.w_counter_ready = False
+            attacker = self.champs[attacker_side]
+            counter_raw = 65.0 + 35.0 * max(0, target.w_rank - 1) + 0.70 * target.bonus_ad()
+            self._deal_damage_to_champ(
+                target.side,
+                attacker,
+                counter_raw,
+                damage_type="physical",
+                armor_pen_pct=0.12 * target.ambessa_r_passive,
+            )
+
+        # Bramble Vest / Thornmail thorns
+        if is_aa and attacker_side is not None and (target.has_item(3076) or target.has_item(3075)):
+            attacker = self.champs[attacker_side]
+            attacker.grievous_rem = 3.0
+            thorns_base = 18.0 if target.has_item(3075) else 12.0
+            thorns_scale = (
+                0.10 * target.bonus_armor()
+                if target.has_item(3075)
+                else 0.08 * target.total_armor()
+            )
+            self._deal_damage_to_champ(
+                target.side,
+                attacker,
+                thorns_base + thorns_scale,
+                damage_type="magic",
+            )
+
+        absorbed = min(target.shield, dmg)
+        target.shield -= absorbed
+        hp_dmg = dmg - absorbed
+        target.hp = max(0.0, target.hp - hp_dmg)
+        target.damage_taken += dmg
+        if attacker_side is not None:
+            self.champs[attacker_side].damage_dealt += dmg
+
+        if dmg >= 15.0 and not from_minion:
+            self._log_replay_event({
+                "type": "dmg",
+                "side": target.side,
+                "attacker_side": attacker_side,
+                "dmg": round(dmg, 1),
+                "dtype": damage_type,
+                "pos": round(target.pos, 4),
+                "lat": round(target.lat, 3),
+                "turret": from_turret,
+            })
+
+        if not from_minion and not from_turret and attacker_side is not None:
+            attacker = self.champs[attacker_side]
+            attacker.attacked_enemy_champ_timer = 2.0
+            # Trigger nearby enemy minion aggro (unless enemy is isolated in a bush)
+            for m in self.minions:
+                if m.side == target.side and dist_2d(m.pos, m.lat, attacker.pos, attacker.lat) <= MINION_AGGRO_RANGE:
+                    m.aggro_target = "champ"
+                    m.aggro_timer = 2.5
+            if trigger_runes:
+                self._on_champ_hit_runes(attacker, target, dmg, is_aa=is_aa)
+
+        if target.hp <= 0.0:
+            self._handle_champ_death(target, killer_side=attacker_side)
+        return dmg
+
+    def _handle_champ_death(
+        self,
+        victim: ChampionState,
+        *,
+        killer_side: int | None,
+    ) -> None:
+        if victim.is_dead:
+            return
+        death_pos = victim.pos
+        death_lat = victim.lat
+        victim.hp = 0.0
+        victim.shield = 0.0
+        victim.recall_channel = 0.0
+        victim.tp_channel = 0.0
+        victim.e_spin_rem = 0.0
+        victim.ambessa_passive_charges = 0
+        victim.ambessa_q2_window = 0.0
+        victim.ksante_q_stacks = 0
+        victim.ksante_q_window = 0.0
+        victim.ksante_mark_rem = 0.0
+        victim.ksante_all_out_rem = 0.0
+        victim.ksante_r_bonus_ad = 0.0
+        victim.aatrox_passive_cd = 0.0
+        victim.aatrox_q_stage = 0
+        victim.aatrox_q_window = 0.0
+        victim.aatrox_w_tether_rem = 0.0
+        victim.aatrox_r_rem = 0.0
+        victim.blind_rem = 0.0
+        victim.poison_dot_rem = 0.0
+        victim.poison_dps = 0.0
+        victim.teemo_w_active_rem = 0.0
+        victim.teemo_passive_as_rem = 0.0
+        victim.iceborn_cd = 0.0
+        victim.max_hp = victim.computed_max_hp()
+        victim.deaths += 1
+        victim.respawn_timer = 12.0 + 2.5 * victim.level
+        victim.pos = BLUE_FOUNTAIN_POS if victim.side == 0 else RED_FOUNTAIN_POS
+        victim.lat = 0.0
+        victim.in_bush = False
+        victim.facing = 0.0 if victim.side == 0 else math.pi
+
+        if killer_side is not None:
+            killer = self.champs[killer_side]
+            killer.kills += 1
+            killer.solo_kills += 1
+            killer.current_gold += 300.0
+            killer.total_gold += 300.0
+            self._grant_xp(killer, 140 + 40 * victim.level)
+        self._log_replay_event({
+            "type": "kill",
+            "side": killer_side,
+            "victim_side": victim.side,
+            "pos": round(death_pos, 4),
+            "lat": round(death_lat, 3),
+        })
+
+    def _is_item_owned_or_superseded(self, c: ChampionState, target_id: int) -> bool:
+        if target_id in c.purchased_items or c.has_item(target_id):
+            return True
+        return any(target_id in ITEMS[owned].replaces for owned in c.items if owned in ITEMS)
+
+    def _can_afford_any_item(self, c: ChampionState) -> bool:
+        for target_id in c.build_path:
+            if self._is_item_owned_or_superseded(c, target_id):
+                continue
+            spec = ITEMS[target_id]
+            replaced_count = sum(1 for rep_id in spec.replaces if rep_id in c.items)
+            if replaced_count == 0 and len(c.items) >= 6:
+                continue
+            refund = sum(ITEMS[rep_id].cost for rep_id in spec.replaces if rep_id in c.items)
+            effective_cost = max(0, spec.cost - refund)
+            if c.current_gold >= effective_cost:
+                return True
+        return False
+
+    def _complete_recall_and_shop(
+        self,
+        c: ChampionState,
+        *,
+        from_channel: bool = True,
+        record_recall: bool = True,
+    ) -> None:
+        was_at_fountain = c.at_fountain()
+        c.pos = BLUE_FOUNTAIN_POS if c.side == 0 else RED_FOUNTAIN_POS
+        c.lat = 0.0
+        c.in_bush = False
+        c.facing = 0.0 if c.side == 0 else math.pi
+        c.hp = c.max_hp
+        c.resource = c.max_resource
+        c.recall_channel = 0.0
+
+        bought: list[int] = []
+        for target_id in c.build_path:
+            if self._is_item_owned_or_superseded(c, target_id):
+                continue
+            spec = ITEMS[target_id]
+            refund = 0
+            replaced_ids: list[int] = []
+            for rep_id in spec.replaces:
+                if rep_id in c.items:
+                    refund += ITEMS[rep_id].cost
+                    replaced_ids.append(rep_id)
+            if not replaced_ids and len(c.items) >= 6:
+                continue
+            effective_cost = max(0, spec.cost - refund)
+            if c.current_gold >= effective_cost:
+                c.current_gold -= effective_cost
+                for rep_id in replaced_ids:
+                    c.items.remove(rep_id)
+                c.items.append(target_id)
+                c.purchased_items.add(target_id)
+                c.purchased_items.update(spec.replaces)
+                c.item_gold_spent += effective_cost
+                bought.append(target_id)
+                old_max = c.max_hp
+                c.max_hp = c.computed_max_hp()
+                c.hp = min(c.max_hp, c.hp + max(0.0, c.max_hp - old_max))
+
+        if record_recall and ((from_channel and not was_at_fountain) or bought):
+            c.recalls.append({"t": round(self.t, 1), "items": bought})
+            self._log_replay_event({
+                "type": "recall_done",
+                "side": c.side,
+                "items": list(bought),
+            })
+
+    def _target_enemy_minion(self, c: ChampionState, *, low_hp_first: bool = True) -> MinionEntity | None:
+        enemy_turret = self.turrets[1 - c.side]
+        ally_minions = [am for am in self.minions if am.side == c.side and am.hp > 0.0]
+        enemies = [
+            m
+            for m in self.minions
+            if m.side != c.side
+            and m.hp > 0.0
+            and (
+                enemy_turret.hp <= 0.0
+                or (0.36 <= m.pos <= 0.64)
+                or dist_2d(m.pos, m.lat, c.pos, c.lat) <= 0.14
+                or any(dist_2d(m.pos, m.lat, am.pos, am.lat) <= 0.14 for am in ally_minions)
+            )
+        ]
+        if not enemies:
+            return None
+        if low_hp_first:
+            in_zone = [m for m in enemies if dist_2d(m.pos, m.lat, c.pos, c.lat) <= 0.12]
+            pool = in_zone if in_zone else enemies
+            return min(pool, key=lambda m: (m.hp, dist_2d(m.pos, m.lat, c.pos, c.lat)))
+        return min(enemies, key=lambda m: dist_2d(m.pos, m.lat, c.pos, c.lat))
+
+    def _perform_aa(
+        self,
+        c: ChampionState,
+        target_champ: ChampionState | None,
+        target_minion: MinionEntity | None,
+        dt: float,
+        *,
+        last_hit_execute: bool = False,
+    ) -> None:
+        if c.aa_cd > 0.0 or c.suppress_rem > 0.0 or c.e_spin_rem > 0.0:
+            return
+        base_range = c.aa_range()
+        if target_champ is not None and not target_champ.is_dead:
+            if dist_2d(c.pos, c.lat, target_champ.pos, target_champ.lat) <= base_range:
+                self._face_target(c, target_champ.pos, target_champ.lat)
+                tx, tlat = target_champ.pos, target_champ.lat
+                if c.blind_rem > 0.0:
+                    c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                    c.last_aa_target = "champ"
+                    self._log_replay_event({
+                        "type": "aa",
+                        "side": c.side,
+                        "pos": round(c.pos, 4),
+                        "lat": round(c.lat, 3),
+                        "tx": round(tx, 4),
+                        "tlat": round(tlat, 3),
+                        "empowered": False,
+                        "ranged": c.is_ranged(),
+                        "target": "champ",
+                        "missed": True,
+                        "dmg": 0.0,
+                    })
+                    return
+                emp = (
+                    (c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0)
+                    or (c.champion_key == "KSante" and c.ksante_mark_rem > 0.0)
+                    or (c.champion_key == "Aatrox" and c.aatrox_passive_cd <= 0.0)
+                    or (c.champion_key == "Teemo" and c.e_rank > 0)
+                )
+                raw = c.total_ad()
+                armor_pen = 0.0
+                aatrox_passive_bonus = 0.0
+                if c.champion_key == "Ambessa":
+                    armor_pen = 0.12 * c.ambessa_r_passive
+                    if emp:
+                        raw += 18.0 + 4.5 * c.level + 0.35 * c.bonus_ad()
+                        c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
+                        c.resource = min(c.max_resource, c.resource + 55.0)
+                elif c.champion_key == "KSante":
+                    if c.ksante_all_out_rem > 0.0:
+                        armor_pen = 0.20
+                    if c.ksante_mark_rem > 0.0:
+                        mark_pct = 0.02 if c.ksante_all_out_rem > 0.0 else 0.015
+                        raw += 15.0 + 3.0 * c.level + mark_pct * target_champ.max_hp
+                        c.ksante_mark_rem = 0.0
+                elif c.champion_key == "Aatrox":
+                    if emp:
+                        aatrox_passive_bonus = (0.04 + 0.004 * (c.level - 1)) * target_champ.max_hp
+                        raw += aatrox_passive_bonus
+                        c.aatrox_passive_cd = max(12.0, 22.0 - 0.6 * (c.level - 1))
+                    else:
+                        c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - 2.0)
+                if c.has_item(6662) and c.iceborn_cd <= 0.0:
+                    raw += lol_stat_at_level(c.stats.ad, c.stats.ad_per_level, c.level)
+                    c.iceborn_cd = 2.0
+                    target_champ.slow_rem = max(target_champ.slow_rem, 1.2)
+                dealt = self._deal_damage_to_champ(
+                    c.side,
+                    target_champ,
+                    raw,
+                    damage_type="physical",
+                    is_aa=True,
+                    armor_pen_pct=armor_pen,
+                )
+                if c.champion_key == "Teemo" and not target_champ.is_dead:
+                    ap = c.total_ap()
+                    onhit_magic = (14.0 + 13.0 * (c.e_rank - 1) + 0.30 * ap) if c.e_rank > 0 else 0.0
+                    if c.has_item(3115):
+                        onhit_magic += 15.0 + 0.15 * ap
+                    if onhit_magic > 0.0:
+                        dealt += self._deal_damage_to_champ(
+                            c.side,
+                            target_champ,
+                            onhit_magic,
+                            damage_type="magic",
+                            trigger_runes=False,
+                        )
+                    if c.e_rank > 0 and not target_champ.is_dead:
+                        e_dps = 6.0 + 6.0 * (c.e_rank - 1) + 0.10 * ap
+                        target_champ.poison_dot_rem = max(target_champ.poison_dot_rem, 4.0)
+                        target_champ.poison_dps = max(target_champ.poison_dps, e_dps)
+                if c.champion_key == "KSante" and c.ksante_all_out_rem > 0.0 and dealt > 0.0:
+                    c.hp = min(c.max_hp, c.hp + dealt * 0.10)
+                if c.champion_key == "Aatrox" and dealt > 0.0:
+                    self._aatrox_vamp_heal(c, dealt)
+                    if aatrox_passive_bonus > 0.0:
+                        r_mult = (1.25 + 0.10 * max(0, c.r_rank - 1)) if c.aatrox_r_rem > 0.0 else 1.0
+                        gw_mult = 0.60 if c.grievous_rem > 0.0 else 1.0
+                        p_dealt = dealt * (aatrox_passive_bonus / max(1.0, raw))
+                        c.hp = min(c.max_hp, c.hp + 0.80 * p_dealt * r_mult * gw_mult)
+                lifesteal = sum(ITEMS[iid].lifesteal for iid in c.items if iid in ITEMS)
+                if lifesteal > 0.0:
+                    heal = dealt * lifesteal * (0.6 if c.grievous_rem > 0.0 else 1.0)
+                    c.hp = min(c.max_hp, c.hp + heal)
+                c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                c.last_aa_target = "champ"
+                self._log_replay_event({
+                    "type": "aa",
+                    "side": c.side,
+                    "pos": round(c.pos, 4),
+                    "lat": round(c.lat, 3),
+                    "tx": round(tx, 4),
+                    "tlat": round(tlat, 3),
+                    "empowered": emp,
+                    "ranged": c.is_ranged(),
+                    "target": "champ",
+                    "dmg": round(dealt, 1),
+                })
+                return
+
+        if target_minion is not None and target_minion.hp > 0.0:
+            reach = base_range + (0.014 if last_hit_execute else 0.008)
+            if dist_2d(c.pos, c.lat, target_minion.pos, target_minion.lat) <= reach:
+                self._face_target(c, target_minion.pos, target_minion.lat)
+                if c.blind_rem > 0.0:
+                    c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                    c.last_aa_target = "minion"
+                    self._log_replay_event({
+                        "type": "aa",
+                        "side": c.side,
+                        "pos": round(c.pos, 4),
+                        "lat": round(c.lat, 3),
+                        "tx": round(target_minion.pos, 4),
+                        "tlat": round(target_minion.lat, 3),
+                        "empowered": False,
+                        "ranged": c.is_ranged(),
+                        "target": "minion",
+                        "missed": True,
+                        "dmg": 0.0,
+                    })
+                    return
+                emp = (c.ambessa_passive_charges > 0) or (c.champion_key == "Teemo" and c.e_rank > 0)
+                dmg = c.total_ad()
+                if c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0:
+                    dmg += 18.0 + 4.5 * c.level
+                    c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
+                    c.resource = min(c.max_resource, c.resource + 55.0)
+                elif c.champion_key == "Teemo" and c.e_rank > 0:
+                    dmg += 14.0 + 13.0 * (c.e_rank - 1) + 0.30 * c.total_ap()
+                if last_hit_execute and target_minion.hp <= dmg * 1.45 + 15.0:
+                    dmg = max(dmg, target_minion.hp)
+                target_minion.hp -= dmg
+                c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                c.last_aa_target = "minion"
+                self._log_replay_event({
+                    "type": "aa",
+                    "side": c.side,
+                    "pos": round(c.pos, 4),
+                    "lat": round(c.lat, 3),
+                    "tx": round(target_minion.pos, 4),
+                    "tlat": round(target_minion.lat, 3),
+                    "empowered": emp,
+                    "ranged": c.is_ranged(),
+                    "target": "minion",
+                    "dmg": round(dmg, 1),
+                })
+                if target_minion.hp <= 0.0:
+                    self._award_minion_death(target_minion, killer_side=c.side)
+
+    def _resolve_minion_block(
+        self,
+        c: ChampionState,
+        old_pos: float,
+        old_lat: float,
+        new_pos: float,
+        new_lat: float,
+    ) -> tuple[float, float]:
+        # Garen E (Judgment) grants Ghosting, ignoring minion unit collision
+        if c.e_spin_rem > 0.0 or not (0.20 <= new_pos <= 0.80):
+            return new_pos, new_lat
+        hits = [
+            m
+            for m in self.minions
+            if m.hp > 0.0 and dist_2d(m.pos, m.lat, new_pos, new_lat) <= MINION_BODY_RADIUS
+        ]
+        if not hits:
+            return new_pos, new_lat
+        drag = max(0.62, 1.0 - 0.16 * len(hits))
+        adj_pos = old_pos + (new_pos - old_pos) * drag
+        nearest_m = min(hits, key=lambda m: dist_2d(m.pos, m.lat, new_pos, new_lat))
+        lat_sign = 1.0 if new_lat >= nearest_m.lat else -1.0
+        adj_lat = max(-0.95, min(0.95, new_lat + 0.14 * lat_sign * len(hits)))
+        return max(0.03, min(0.97, adj_pos)), adj_lat
