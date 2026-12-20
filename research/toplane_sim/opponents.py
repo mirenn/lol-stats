@@ -203,7 +203,7 @@ class ScriptedPolicy:
                 else sum(
                     1
                     for m in engine.minions
-                    if m.side != side and m.hp > 0.0 and m.aggro_target == "champ"
+                    if m.side != side and m.hp > 0.0 and m.aggro_target == "champ" and m.aggro_timer > 0.0
                 )
             )
             if aggro_count >= 2:

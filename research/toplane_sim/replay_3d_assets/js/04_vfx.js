@@ -724,6 +724,91 @@ function spawnAaSlashVfx(x0, z0, x1, z1, side, targetKind, empowered) {
   });
 }
 
+function spawnKnockupVfx(x, z, duration = 0.62) {
+  const grp = new THREE.Group();
+  grp.position.set(x, 0, z);
+
+  const shockGeo = new THREE.RingGeometry(0.45, 1.15, 28);
+  const shockMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+  });
+  const shock = new THREE.Mesh(shockGeo, shockMat);
+  shock.rotation.x = -Math.PI / 2;
+  shock.position.y = 0.16;
+  grp.add(shock);
+
+  const gustGeo = new THREE.TorusGeometry(0.95, 0.06, 8, 24);
+  const gustMats = [];
+  const gusts = [];
+  for (let i = 0; i < 3; i++) {
+    const gm = new THREE.MeshBasicMaterial({
+      color: i === 0 ? 0xfef08a : 0xe0f2fe,
+      transparent: true,
+      opacity: 0.85 - i * 0.14,
+      depthWrite: false,
+    });
+    const gMesh = new THREE.Mesh(gustGeo, gm);
+    gMesh.rotation.x = Math.PI / 2;
+    gMesh.position.y = 0.25 + i * 0.40;
+    grp.add(gMesh);
+    gustMats.push(gm);
+    gusts.push(gMesh);
+  }
+
+  const streakGeo = new THREE.PlaneGeometry(0.18, 1.65);
+  const streakMat = new THREE.MeshBasicMaterial({
+    color: 0xf8fafc,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+  });
+  const streaks = [];
+  for (let i = 0; i < 4; i++) {
+    const ang = (i * Math.PI) * 0.5 + 0.35;
+    const s = new THREE.Mesh(streakGeo, streakMat);
+    s.position.set(Math.cos(ang) * 0.95, 0.9, Math.sin(ang) * 0.95);
+    s.rotation.y = -ang + Math.PI * 0.5;
+    grp.add(s);
+    streaks.push(s);
+  }
+
+  scene.add(grp);
+  vfxList.push({
+    mesh: grp,
+    age: 0,
+    maxAge: duration,
+    update: (dt, age, p) => {
+      const f = Math.min(1.0, p);
+      shock.scale.setScalar(0.55 + f * 1.95);
+      shockMat.opacity = 0.92 * (1.0 - f);
+      gusts.forEach((g, idx) => {
+        g.position.y = 0.22 + idx * 0.45 + f * (2.6 + idx * 0.35);
+        g.scale.setScalar(0.75 + f * 0.72);
+        g.rotation.z += dt * (7.5 + idx * 2.0);
+        gustMats[idx].opacity = (0.85 - idx * 0.14) * Math.max(0.0, 1.0 - f);
+      });
+      streaks.forEach((s, idx) => {
+        s.position.y = 0.75 + f * 2.55 + (idx % 2) * 0.25;
+        s.scale.y = 0.8 + Math.sin(Math.PI * f) * 0.75;
+      });
+      streakMat.opacity = 0.78 * Math.max(0.0, 1.0 - f * 1.15);
+    },
+    dispose: () => {
+      shockGeo.dispose();
+      shockMat.dispose();
+      gustGeo.dispose();
+      gustMats.forEach((m) => m.dispose());
+      streakGeo.dispose();
+      streakMat.dispose();
+    },
+  });
+}
+
 function spawnLevelUpVfx(x, z, level, isFirst) {
   const isMajor = level === 2 || level === 6 || level === 11;
   const col = isFirst || isMajor ? 0xfde047 : 0xc084fc;

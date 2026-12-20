@@ -119,7 +119,7 @@ function updateTargetPanel(f) {
       <div class="tp-stats">
         <div><span class="tp-stat-k">AD</span><span class="tp-stat-v">${m.ad !== undefined ? Math.round(m.ad) : "-"}</span></div>
         <div><span class="tp-stat-k">TGT</span><span class="tp-stat-v">${m.aggro ? "CHAMP" : (m.atk === "t" ? "TURRET" : "MINION")}</span></div>
-        <div><span class="tp-stat-k">AGGRO</span><span class="tp-stat-v">${m.aggro ? `${(m.aggro_t || 0).toFixed(1)}s` : "-"}</span></div>
+        <div><span class="tp-stat-k">AGGRO</span><span class="tp-stat-v">${m.aggro ? ((m.aggro_t || 0) > 0.05 ? `${m.aggro_t.toFixed(1)}s` : "TANK") : "-"}</span></div>
       </div>
     `;
     targetPanelEl.style.display = "block";
@@ -233,6 +233,7 @@ document.getElementById("btn-prev").onclick = () => {
   frameFloat = Math.max(0, Math.floor(frameFloat) - Math.max(1, Math.round(framesPerSec)));
   seek.value = frameFloat;
   lastAppliedEventFrame = Math.floor(frameFloat);
+  champObjs.forEach((c) => { c.knockupTimer = 0; });
   document.getElementById("btn-play").textContent = "Play";
 };
 document.getElementById("btn-next").onclick = () => {
@@ -240,11 +241,13 @@ document.getElementById("btn-next").onclick = () => {
   frameFloat = Math.min(frames.length - 1, Math.floor(frameFloat) + Math.max(1, Math.round(framesPerSec)));
   seek.value = frameFloat;
   lastAppliedEventFrame = Math.floor(frameFloat);
+  champObjs.forEach((c) => { c.knockupTimer = 0; });
   document.getElementById("btn-play").textContent = "Play";
 };
 seek.oninput = () => {
   frameFloat = Number(seek.value);
   lastAppliedEventFrame = Math.floor(frameFloat);
+  champObjs.forEach((c) => { c.knockupTimer = 0; });
 };
 document.querySelectorAll(".speed-btn").forEach((btn) => {
   btn.onclick = () => {
@@ -262,6 +265,16 @@ window.addEventListener("resize", () => {
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
+
+function triggerKnockup(victimSide, knockupSec, wx, wz) {
+  const victim = champObjs[victimSide];
+  if (!victim) return;
+  const visDur = Math.max(0.55, (knockupSec || 0.25) * 1.8);
+  victim.knockupDuration = visDur;
+  victim.knockupTimer = visDur;
+  victim.knockupHeight = (knockupSec || 0.25) >= 0.4 ? 2.6 : 2.2;
+  spawnKnockupVfx(wx, wz, visDur);
+}
 
 function triggerFrameEvents(fIdx) {
   const f = frames[fIdx];
@@ -289,7 +302,8 @@ function triggerFrameEvents(fIdx) {
       if (castChamp === "Aatrox" && (ev.skill === "Q1" || ev.skill === "Q2" || ev.skill === "Q3")) {
         spawnAatroxQVfx(wp.x, wp.z, aatroxYaw, ev.skill, ev);
         if (ev.sweet_spot) {
-          spawnFloatText(tw.x, 3.8, tw.z, `${ev.skill} SWEET!`, "#fde047", 14, 1.1);
+          triggerKnockup(1 - ev.side, ev.knockup || 0.25, tw.x, tw.z);
+          spawnFloatText(tw.x, 4.3, tw.z, `${ev.skill} SWEET · AIRBORNE!`, "#fde047", 14, 1.15);
         } else {
           spawnFloatText(wp.x, 3.5, wp.z, ev.skill, "#fca5a5", 11, 0.75);
         }
@@ -320,6 +334,10 @@ function triggerFrameEvents(fIdx) {
           spawnDashAfterimage(wp.x, wp.z, tw.x, tw.z, 0xdc2626);
           spawnRingVfx(tw.x, tw.z, 0xef4444, 5.2, 0.7);
         }
+      }
+      if (ev.knockup && ev.knockup > 0 && !(castChamp === "Aatrox" && ev.sweet_spot) && ev.side !== undefined) {
+        triggerKnockup(1 - ev.side, ev.knockup, tw.x, tw.z);
+        spawnFloatText(tw.x, 4.1, tw.z, "AIRBORNE!", "#f8fafc", 13, 1.0);
       }
       if (ev.missed) {
         spawnFloatText(tw.x, 3.5, tw.z, "MISS (BLIND)", "#c084fc", 12, 0.95);
@@ -654,6 +672,28 @@ function animate(now) {
     }
     if (ch.aaTimer > 0) ch.aaTimer = Math.max(0, ch.aaTimer - dt);
     if (ch.skillTimer > 0) ch.skillTimer = Math.max(0, ch.skillTimer - dt);
+    if (c0.dead || jumpReset) {
+      ch.knockupTimer = 0;
+    } else if (ch.knockupTimer > 0) {
+      ch.knockupTimer = Math.max(0, ch.knockupTimer - dt);
+    }
+
+    let liftY = 0;
+    let knockTilt = 0;
+    if (!c0.dead && ch.knockupTimer > 0 && ch.knockupDuration > 0) {
+      const kp = 1.0 - ch.knockupTimer / ch.knockupDuration;
+      const arc = Math.pow(Math.max(0, Math.sin(Math.PI * kp)), 0.72);
+      liftY = (ch.knockupHeight || 2.2) * arc;
+      knockTilt = -0.34 * arc;
+    }
+    ch.builtinRig.position.y = liftY;
+    ch.builtinRig.rotation.x = knockTilt;
+    if (ch.customGroup) {
+      ch.customGroup.position.y = ch.yOff + liftY;
+      ch.customGroup.rotation.x = knockTilt;
+    }
+    ch.shieldMesh.position.y = 1.25 + liftY;
+    ch.spinGroup.position.y = liftY;
 
     if (ch.mixer) {
       ch.mixer.update(dt * Math.min(2.5, speed * 0.65));
@@ -723,7 +763,7 @@ function animate(now) {
     if (c0.dead) {
       oh.style.display = "none";
     } else {
-      const scr = projectToScreen(wp.x, 3.35, wp.z);
+      const scr = projectToScreen(wp.x, 3.35 + liftY * 0.85, wp.z);
       oh.style.display = scr.visible ? "block" : "none";
       oh.style.left = `${scr.x}px`;
       oh.style.top = `${scr.y}px`;
@@ -754,7 +794,13 @@ function animate(now) {
       if (nearLvl && (c0.lvl === 1 || c0.lvl === 2 || c0.lvl === 5)) {
         st.push(`<span class="oh-lvl-pill">→Lv${c0.lvl + 1} (-${xpInfo.rem}xp)</span>`);
       }
-      if (aggroCount[side] > 0) st.push(`<span class="oh-aggro-pill">AGGRO ×${aggroCount[side]} (${aggroMaxT[side].toFixed(1)}s)</span>`);
+      if (aggroCount[side] > 0) {
+        const tTag = aggroMaxT[side] > 0.05 ? ` (${aggroMaxT[side].toFixed(1)}s)` : "";
+        st.push(`<span class="oh-aggro-pill">AGGRO ×${aggroCount[side]}${tTag}</span>`);
+      }
+      if (ch.knockupTimer > 0 || (c0.suppress || 0) > 0) {
+        st.push(`<span class="oh-cc-pill">AIRBORNE</span>`);
+      }
       if (c0.hidden) st.push(`<span style="color:#67e8f9;background:rgba(8,51,68,0.85);padding:0 4px;border-radius:3px;">UNSEEN</span>`);
       else if (c0.in_bush) st.push(`<span style="color:#fde047;">REVEALED</span>`);
       if (c0.blind > 0) st.push(`<span style="color:#d8b4fe;">BLIND ${c0.blind.toFixed(1)}s</span>`);

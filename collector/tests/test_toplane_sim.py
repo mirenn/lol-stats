@@ -1984,6 +1984,179 @@ def test_replay_3d_passives_and_q3_outer_vs_sweetspot(tmp_path: Path) -> None:
     assert "PASSIVE AA" in html_txt
 
 
+def test_minion_engages_uncontested_enemy_champ_and_chases_aggro() -> None:
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="Aatrox",
+        blue_runes=RUNE_PRESETS["none"],
+        red_runes=RUNE_PRESETS["none"],
+        seed=706,
+        record_replay=True,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    garen.pos, garen.lat = 0.30, 0.0
+    aatrox.pos, aatrox.lat = 0.54, 0.0
+    start_hp = aatrox.hp
+
+    blue_melee = MinionEntity(
+        uid=8001,
+        side=0,
+        kind="melee",
+        pos=0.51,
+        lat=0.0,
+        hp=450.0,
+        max_hp=450.0,
+        ad=12.0,
+        attack_range=0.018,
+        gold_value=21,
+        xp_value=60,
+    )
+    blue_caster = MinionEntity(
+        uid=8002,
+        side=0,
+        kind="caster",
+        pos=0.50,
+        lat=0.0,
+        hp=290.0,
+        max_hp=290.0,
+        ad=24.0,
+        attack_range=0.046,
+        gold_value=14,
+        xp_value=30,
+    )
+    eng.minions = [blue_melee, blue_caster]
+
+    # 1. With no Red minions nearby, Blue minions stop to engage/attack Aatrox instead of walking past him
+    for _ in range(4):
+        eng._step_minions_and_turrets(0.4)
+    assert aatrox.hp < start_hp
+    assert blue_caster.pos == 0.50  # caster stopped in attack range rather than walking past
+    assert blue_melee.pos <= aatrox.pos + 0.005
+    assert blue_caster.aggro_target == "champ"
+    assert blue_melee.aggro_target == "champ"
+
+    # 2. Once an allied Red minion arrives in acquisition range, passive wave-tank targeting switches back to minions
+    red_melee = MinionEntity(
+        uid=8003,
+        side=1,
+        kind="melee",
+        pos=0.545,
+        lat=0.0,
+        hp=450.0,
+        max_hp=450.0,
+        ad=12.0,
+        attack_range=0.018,
+        gold_value=21,
+        xp_value=60,
+    )
+    eng.minions.append(red_melee)
+    eng._step_minions_and_turrets(0.4)
+    assert blue_caster.aggro_target == "minion"
+    assert blue_melee.aggro_target == "minion"
+
+    # 3. Active call-for-help aggro chases an enemy champion behind the minion within leash range
+    chaser = MinionEntity(
+        uid=8004,
+        side=0,
+        kind="melee",
+        pos=0.52,
+        lat=0.0,
+        hp=450.0,
+        max_hp=450.0,
+        ad=12.0,
+        attack_range=0.018,
+        gold_value=21,
+        xp_value=60,
+        aggro_target="champ",
+        aggro_timer=2.5,
+    )
+    aatrox.pos, aatrox.lat = 0.47, 0.25
+    eng.minions = [chaser]
+    eng._step_minions_and_turrets(0.4)
+    assert chaser.pos < 0.52
+    assert chaser.lat > 0.0
+    assert chaser.aggro_target == "champ"
+
+    # 4. Enemy champion hidden in an unwarded bush is NOT acquired by uncontested minions
+    aatrox.pos, aatrox.lat = 0.50, -0.78
+    aatrox.bush_reveal_rem = 0.0
+    hp_in_bush = aatrox.hp
+    walker = MinionEntity(
+        uid=8005,
+        side=0,
+        kind="caster",
+        pos=0.50,
+        lat=0.0,
+        hp=290.0,
+        max_hp=290.0,
+        ad=24.0,
+        attack_range=0.046,
+        gold_value=14,
+        xp_value=30,
+    )
+    eng.minions = [walker]
+    eng._step_minions_and_turrets(0.4)
+    assert walker.pos > 0.50
+    assert walker.aggro_target == "minion"
+    assert aatrox.hp == hp_in_bush
+
+
+def test_aatrox_sweetspot_knockup_metadata_and_3d_replay_vfx(tmp_path: Path) -> None:
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="Aatrox",
+        blue_runes=RUNE_PRESETS["none"],
+        red_runes=RUNE_PRESETS["none"],
+        seed=707,
+        record_replay=True,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    eng._grant_xp(garen, 2500)
+    eng._grant_xp(aatrox, 2500)
+
+    # Sweet-spot Q1 logs knockup=0.25 and sets suppress on Garen's frame snapshot
+    aatrox.pos, garen.pos = 0.545, 0.500
+    aatrox.lat = garen.lat = 0.0
+    aatrox.q_cd = 0.0
+    eng._cast_q(aatrox, garen)
+    q1_ev = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast")
+    assert q1_ev["sweet_spot"] is True
+    assert math.isclose(q1_ev["knockup"], 0.25, abs_tol=1e-6)
+    eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.TRADE_Q))
+    assert eng.replay_frames[-1]["champs"][0]["suppress"] >= 0.24
+
+    # Outer non-sweetspot Q3 does NOT log knockup
+    aatrox.aatrox_q_stage = 2
+    aatrox.q_cd = 0.0
+    aatrox.pos, garen.pos = 0.530, 0.500
+    eng._pending_events.clear()
+    eng._cast_q(aatrox, garen)
+    q3_ev = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast")
+    assert q3_ev["hit"] is True and q3_ev["sweet_spot"] is False
+    assert "knockup" not in q3_ev
+    eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.TRADE_Q))
+
+    out_3d = tmp_path / "knockup_3d.html"
+    render_replay_3d_html(
+        {
+            "meta": {"blue_champ": "Garen", "red_champ": "Aatrox", "sim_version": SIM_VERSION},
+            "action_names": [],
+            "items": {},
+            "frames": eng.replay_frames,
+        },
+        out_3d,
+    )
+    html_txt = out_3d.read_text(encoding="utf-8")
+    for marker in (
+        "spawnKnockupVfx",
+        "triggerKnockup",
+        "knockupTimer",
+        "oh-cc-pill",
+        "AIRBORNE",
+    ):
+        assert marker in html_txt
+
+
 
 
 

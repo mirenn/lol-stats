@@ -115,6 +115,7 @@ class ChampionKitsMixin:
             "tx": round(opp.pos, 4),
             "tlat": round(opp.lat, 3),
             "hit": hit,
+            **({"knockup": 0.45} if (is_q3 and hit) else {}),
         })
 
     def _cast_w_ksante(self, c: ChampionState, opp: ChampionState) -> None:
@@ -149,6 +150,7 @@ class ChampionKitsMixin:
             "pos": round(c.pos, 4),
             "lat": round(c.lat, 3),
             "hit": hit,
+            **({"knockup": 0.50} if hit else {}),
         })
 
     def _cast_e_ksante(self, c: ChampionState, opp: ChampionState) -> None:
@@ -347,6 +349,8 @@ class ChampionKitsMixin:
             "sweet_spot": sweet_spot,
             "qe_combo": qe_used,
         }
+        if sweet_spot:
+            q_ev["knockup"] = 0.25
         if stage == 2:
             q_ev["q_center_offset"] = AATROX_Q3_CENTER_OFFSET
             q_ev["q_radius"] = AATROX_Q3_RADIUS

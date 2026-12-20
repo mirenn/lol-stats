@@ -120,6 +120,7 @@ class ObservationMixin:
                         "e_spin": round(c.e_spin_rem, 1),
                         "w_shield": round(c.w_shield_rem, 1),
                         "silence": round(c.silence_rem, 1),
+                        "suppress": round(c.suppress_rem, 2),
                         "blind": round(c.blind_rem, 1),
                         "poison": round(c.poison_dot_rem, 1),
                         **(

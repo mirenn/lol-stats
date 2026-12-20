@@ -21,6 +21,7 @@ from .constants import (
     KSANTE_W_RANGE,
     LANE_WIDTH_NORM,
     MELEE_RANGE,
+    MINION_AGGRO_RANGE,
     RED_TURRET_POS,
     SHOP_ACTION_TO_BRANCH,
     TEEMO_AA_RANGE,
@@ -482,6 +483,21 @@ class WorldStepMixin:
                         "lat": round(c.lat, 3),
                     })
 
+        def _move_minion_toward(m: MinionEntity, tx: float, tlat: float, speed_dt: float) -> None:
+            dx = tx - m.pos
+            dy = (tlat - m.lat) * (LANE_WIDTH_NORM * 0.5)
+            d = math.hypot(dx, dy)
+            if d <= 1e-6:
+                return
+            step = min(speed_dt, d)
+            m.pos = max(0.05, min(0.95, m.pos + (dx / d) * step))
+            lat_step = ((dy / d) * step) / (LANE_WIDTH_NORM * 0.5)
+            m.lat = max(-0.55, min(0.55, m.lat + lat_step))
+
+        minion_champ_acquire_range = 0.055
+        minion_wave_engage_range = 0.085
+        minion_aggro_leash = MINION_AGGRO_RANGE + 0.015
+
         # Step minions
         for m in self.minions:
             if m.hp <= 0.0:
@@ -492,34 +508,42 @@ class WorldStepMixin:
                 m.aggro_timer = max(0.0, m.aggro_timer - dt)
                 if m.aggro_timer <= 0.0:
                     m.aggro_target = "minion"
+            elif m.aggro_target == "champ":
+                # Passive wave-tank targeting re-evaluates each tick so newly arriving minions pull aggro naturally
+                m.aggro_target = "minion"
 
             enemy_champ = self.champs[1 - m.side]
             enemy_turret = self.turrets[1 - m.side]
             fwd = self._dir_forward(m.side)
             m_cd = 0.85 if m.kind == "melee" else (1.0 if m.kind == "cannon" else 1.45)
+            champ_visible = (not enemy_champ.is_dead) and self._can_see(self.champs[m.side], enemy_champ)
+            d_champ = dist_2d(m.pos, m.lat, enemy_champ.pos, enemy_champ.lat) if champ_visible else 9.9
 
-            if (
-                m.aggro_target == "champ"
-                and not enemy_champ.is_dead
-                and dist_2d(m.pos, m.lat, enemy_champ.pos, enemy_champ.lat) <= m.attack_range + 0.025
-            ):
-                if m.attack_cd <= 0.0:
-                    dealt = self._deal_damage_to_champ(
-                        None,
-                        enemy_champ,
-                        m.ad,
-                        damage_type="physical",
-                        from_minion=True,
-                    )
-                    m.attack_cd = m_cd
-                    m.atk = "c"
-                    self._log_replay_event({
-                        "type": "minion_hit",
-                        "uid": m.uid,
-                        "side": enemy_champ.side,
-                        "dmg": round(dealt or 0.0, 1),
-                    })
-                continue
+            # Priority 1: Active call-for-help aggro onto enemy champion (attack in range, chase within leash)
+            if m.aggro_target == "champ":
+                if champ_visible and d_champ <= minion_aggro_leash:
+                    if d_champ <= m.attack_range + 0.015:
+                        if m.attack_cd <= 0.0:
+                            dealt = self._deal_damage_to_champ(
+                                None,
+                                enemy_champ,
+                                m.ad,
+                                damage_type="physical",
+                                from_minion=True,
+                            )
+                            m.attack_cd = m_cd
+                            m.atk = "c"
+                            self._log_replay_event({
+                                "type": "minion_hit",
+                                "uid": m.uid,
+                                "side": enemy_champ.side,
+                                "dmg": round(dealt or 0.0, 1),
+                            })
+                    else:
+                        _move_minion_toward(m, enemy_champ.pos, enemy_champ.lat, 0.017 * dt)
+                    continue
+                m.aggro_target = "minion"
+                m.aggro_timer = 0.0
 
             # Nearest enemy minion (2D)
             target_m = min(
@@ -527,21 +551,59 @@ class WorldStepMixin:
                 key=lambda em: dist_2d(em.pos, em.lat, m.pos, m.lat),
                 default=None,
             )
-            if target_m is not None and dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) <= m.attack_range:
+            d_target_m = dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) if target_m is not None else 9.9
+            d_turret = (
+                dist_2d(enemy_turret.pos, enemy_turret.lat, m.pos, m.lat)
+                if enemy_turret.hp > 0.0
+                else 9.9
+            )
+
+            # Priority 2: Enemy minion in attack range
+            if target_m is not None and d_target_m <= m.attack_range:
                 if m.attack_cd <= 0.0:
                     target_m.hp -= m.ad
                     m.attack_cd = m_cd
                     m.atk = f"m{target_m.uid}"
                     if target_m.hp <= 0.0:
                         self._award_minion_death(target_m, killer_side=None)
-            elif enemy_turret.hp > 0.0 and dist_2d(enemy_turret.pos, enemy_turret.lat, m.pos, m.lat) <= m.attack_range + 0.015:
+            # Priority 3: Enemy turret in attack range
+            elif enemy_turret.hp > 0.0 and d_turret <= m.attack_range + 0.015:
                 if m.attack_cd <= 0.0:
                     self._damage_turret(enemy_turret, m.ad * 0.55, None)
                     m.attack_cd = m_cd
                     m.atk = "t"
+            # Priority 4: No enemy minion within wave engagement range -> engage visible enemy champion instead of walking past
+            elif (
+                champ_visible
+                and d_champ <= max(minion_champ_acquire_range, m.attack_range + 0.010)
+                and d_target_m > minion_wave_engage_range
+            ):
+                m.aggro_target = "champ"
+                if d_champ <= m.attack_range + 0.010:
+                    if m.attack_cd <= 0.0:
+                        dealt = self._deal_damage_to_champ(
+                            None,
+                            enemy_champ,
+                            m.ad,
+                            damage_type="physical",
+                            from_minion=True,
+                        )
+                        m.attack_cd = m_cd
+                        m.atk = "c"
+                        self._log_replay_event({
+                            "type": "minion_hit",
+                            "uid": m.uid,
+                            "side": enemy_champ.side,
+                            "dmg": round(dealt or 0.0, 1),
+                        })
+                else:
+                    _move_minion_toward(m, enemy_champ.pos, enemy_champ.lat, 0.017 * dt)
+            # Priority 5: Move toward nearby enemy minion, otherwise march forward along lane
+            elif target_m is not None and d_target_m <= minion_wave_engage_range:
+                _move_minion_toward(m, target_m.pos, target_m.lat, 0.017 * dt)
             else:
                 m.pos = max(0.05, min(0.95, m.pos + fwd * 0.017 * dt))
-                if target_m is not None and dist_2d(target_m.pos, target_m.lat, m.pos, m.lat) <= 0.14:
+                if target_m is not None and d_target_m <= 0.14:
                     lat_diff = target_m.lat - m.lat
                     m.lat = max(-0.55, min(0.55, m.lat + max(-0.25, min(0.25, lat_diff)) * dt * 1.4))
 
