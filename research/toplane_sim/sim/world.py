@@ -903,10 +903,18 @@ class WorldStepMixin:
 
         # Garen E spin ticks every sub-tick
         if c.e_spin_rem > 0.0:
+            prev_spin = c.e_spin_rem
             c.e_spin_rem = max(0.0, c.e_spin_rem - dt)
             tick_raw = (3.5 + 3.5 * max(0, c.e_rank - 1) + (0.32 + 0.02 * max(0, c.e_rank - 1)) * c.total_ad()) * (dt / 0.5)
+            spin_rune_tick = (int(prev_spin / 0.4) != int(c.e_spin_rem / 0.4)) or c.e_spin_rem <= 0.0
             if not opp.is_dead and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= GAREN_E_RANGE:
-                self._deal_damage_to_champ(c.side, opp, tick_raw, damage_type="physical")
+                self._deal_damage_to_champ(
+                    c.side,
+                    opp,
+                    tick_raw,
+                    damage_type="physical",
+                    trigger_runes=spin_rune_tick,
+                )
                 if c.e_spin_rem <= 1.2:
                     opp.armor_shred_rem = 4.0
             for m in self.minions:

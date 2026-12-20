@@ -2157,6 +2157,130 @@ def test_aatrox_sweetspot_knockup_metadata_and_3d_replay_vfx(tmp_path: Path) -> 
         assert marker in html_txt
 
 
+def test_live_play_human_controls_aimed_skills_shop_and_http_api(tmp_path: Path) -> None:
+    import json as _json
+    import threading
+    import urllib.request
+    from toplane_sim import (
+        LiveMatchSession,
+        ScriptedPolicy,
+        create_live_play_server,
+        render_live_play_html,
+    )
+
+    # 1. Human as Red Aatrox vs Scripted Blue Garen: right-click move, aimed Q1 sweet-spot knockup, aimed E dash, attack-minion
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="Aatrox",
+        blue_runes=RUNE_PRESETS["none"],
+        red_runes=RUNE_PRESETS["none"],
+        seed=708,
+        record_replay=True,
+    )
+    ai_pol = ScriptedPolicy("Garen", profile="passive_farmer", seed=709)
+    session = LiveMatchSession(
+        eng,
+        ai_pol,
+        human_side=1,
+        human_label="You (Aatrox)",
+        ai_label="Scripted Garen",
+        sub_dt=0.08,
+        save_dir=tmp_path,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    eng._grant_xp(aatrox, 1200)
+
+    # Right-click move moves Aatrox toward target (pos, lat)
+    aatrox.pos, aatrox.lat = 0.55, 0.0
+    garen.pos, garen.lat = 0.30, 0.0
+    session.apply_human_command({"cmd": "move", "pos": 0.50, "lat": 0.40})
+    for _ in range(3):
+        session.step_tick()
+    assert aatrox.pos < 0.55
+    assert aatrox.lat > 0.0
+
+    # Aimed Aatrox Q1 toward Garen at sweet-spot distance triggers sweet_spot + knockup=0.25
+    aatrox.pos, aatrox.lat = 0.545, 0.0
+    garen.pos, garen.lat = 0.500, 0.0
+    aatrox.q_cd = 0.0
+    aatrox.aatrox_q_stage = 0
+    garen_hp_before = garen.hp
+    session.apply_human_command({"cmd": "cast_q", "pos": 0.500, "lat": 0.0})
+    pkt = session.step_tick()
+    assert garen.hp < garen_hp_before
+    q_ev = next(e for e in pkt["frame"]["events"] if e.get("type") == "cast" and e.get("side") == 1)
+    assert q_ev["skill"] == "Q1" and q_ev["sweet_spot"] is True
+    assert math.isclose(q_ev["knockup"], 0.25, abs_tol=1e-6)
+
+    # Aimed Aatrox E dashes toward cursor direction (+lat)
+    aatrox.e_cd = 0.0
+    aatrox.pos, aatrox.lat = 0.54, 0.0
+    session.apply_human_command({"cmd": "cast_e", "pos": 0.54, "lat": 0.90})
+    session.step_tick()
+    assert aatrox.lat > 0.15
+
+    # Aimed attack_minion targets specific minion UID
+    m_tgt = MinionEntity(
+        uid=9100,
+        side=0,
+        kind="melee",
+        pos=0.525,
+        lat=0.0,
+        hp=300.0,
+        max_hp=450.0,
+        ad=12.0,
+        attack_range=0.018,
+        gold_value=21,
+        xp_value=60,
+    )
+    aatrox.pos, aatrox.lat = 0.535, 0.0
+    aatrox.aa_cd = 0.0
+    eng.minions = [m_tgt]
+    session.apply_human_command({"cmd": "attack_minion", "uid": 9100})
+    session.step_tick()
+    assert m_tgt.hp < 300.0
+
+    # Fountain manual shop purchase works via command
+    aatrox.pos, aatrox.lat = 0.96, 0.0
+    aatrox.current_gold = 1200.0
+    items_before = len(aatrox.items)
+    session.apply_human_command({"cmd": "shop", "branch": "offense"})
+    session.step_tick()
+    assert len(aatrox.items) >= items_before
+    assert aatrox.current_gold < 1200.0
+
+    # Rendered live HTML + Save Replay + local HTTP server endpoints
+    live_html = render_live_play_html(session, title="Live Test")
+    for marker in ("worldToLane", "EventSource", "/api/stream", "/api/input", "spawnClickMarkerVfx", "LIVE_CFG"):
+        assert marker in live_html
+
+    saved_path = session.save_replay_html(tmp_path)
+    assert saved_path.is_file()
+    assert "spawnKnockupVfx" in saved_path.read_text(encoding="utf-8")
+
+    server = create_live_play_server(session, host="127.0.0.1", port=0, title="HTTP Live Test")
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=3) as resp:
+            assert resp.status == 200
+            st = _json.loads(resp.read().decode("utf-8"))
+            assert st["live"]["human_side"] == 1
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/input",
+            data=_json.dumps({"cmd": "stop"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            assert resp.status == 200
+            assert _json.loads(resp.read().decode("utf-8"))["ok"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 
 
 

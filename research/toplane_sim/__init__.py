@@ -24,6 +24,7 @@ from .champions import (
     lol_stat_at_level,
 )
 from .env import HAS_GYMNASIUM, TopLaneMatchupEnv
+from .live_play import LiveMatchSession, create_live_play_server, render_live_play_html
 from .mechanics import (
     ACTION_NAMES,
     BASE_OBS_DIM,
@@ -74,6 +75,7 @@ __all__ = [
     "ITEMS",
     "ItemSpec",
     "KSANTE_BUILD_PATHS",
+    "LiveMatchSession",
     "MAX_CHAMPION_SLOTS",
     "MinionEntity",
     "NUM_ACTIONS",
@@ -93,11 +95,13 @@ __all__ = [
     "WARD_COOLDOWN",
     "WARD_DURATION",
     "WardEntity",
+    "create_live_play_server",
     "evaluate_policy",
     "fetch_ddragon_champion_stats",
     "generate_matchup_playbook",
     "lol_stat_at_level",
     "record_episode_replay",
+    "render_live_play_html",
     "render_replay_3d_html",
     "render_replay_gif",
     "render_replay_html",

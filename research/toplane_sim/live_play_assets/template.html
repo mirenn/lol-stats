@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>__TITLE__</title>
+  <style>
+__STYLE_CSS__
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+<div id="app" class="live-mode">
+  <canvas id="viewport"></canvas>
+  <div id="overlay-layer"></div>
+
+  <div id="cdn-error">
+    <h3 style="margin:0 0 8px 0;color:#fca5a5;">3D ビューア (Three.js) の読み込みに失敗しました</h3>
+    <p style="margin:0 0 8px 0;font-size:13px;line-height:1.5;">
+      インターネット接続または CDN (<code>cdn.jsdelivr.net</code>) へのアクセスを確認してください。
+    </p>
+    <p id="cdn-error-detail" style="margin:0;font-size:11px;color:#94a3b8;word-break:break-all;"></p>
+  </div>
+
+  <!-- Hidden compatibility stubs for shared 05_hud.js -->
+  <input id="seek" type="hidden" value="0" />
+  <div id="markers" style="display:none;"></div>
+
+  <!-- Top-left Controls Guide, Camera & Minimap -->
+  <div class="left-rail">
+    <div class="panel-box cam-panel">
+      <div class="cam-title" id="match-title">__TITLE__</div>
+      <div class="btn-row">
+        <button class="cam-btn active" id="btn-cam-lock" data-cam="lock">Cam Lock (Y)</button>
+        <button class="cam-btn" data-cam="auto">Auto Duel</button>
+        <button class="cam-btn" data-cam="overview">Overview</button>
+      </div>
+      <div class="btn-row" style="margin-top:4px;">
+        <button class="toggle-btn active" id="btn-aa-range" title="Toggle Champion AA Range Rings">AA Range: ON</button>
+      </div>
+      <div class="live-key-guide">
+        <div><kbd>右クリック</kbd> 移動 / 敵をクリックでAA</div>
+        <div><kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd><kbd>R</kbd> スキル（カーソル方向）</div>
+        <div><kbd>A</kbd> アタックムーブ &nbsp;<kbd>S</kbd> 停止</div>
+        <div><kbd>D/F</kbd> サモナー &nbsp;<kbd>4</kbd> ワード &nbsp;<kbd>B</kbd> リコール</div>
+        <div><kbd>Space</kbd> 自キャラ中央 &nbsp;<kbd>P</kbd> 一時停止</div>
+      </div>
+    </div>
+
+    <div class="panel-box target-panel" id="target-panel" style="display:none;"></div>
+
+    <div class="panel-box minimap-wrap">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;font-weight:700;color:#cbd5e1;">
+        <span>Summoner's Rift Top</span>
+        <span id="live-conn-pill" class="live-pill">LIVE</span>
+      </div>
+      <canvas id="minimapCanvas" width="160" height="160"></canvas>
+    </div>
+  </div>
+
+  <!-- Top Center Scoreboard -->
+  <div class="scoreboard-bar">
+    <div class="sb-team sb-blue">
+      <img id="sb-blue-img" alt="Blue" />
+      <span id="sb-blue-txt">Garen 0/0 | 0 CS | 500g</span>
+    </div>
+    <div class="sb-clock" id="sb-clock">01:00</div>
+    <div class="sb-team sb-red">
+      <span id="sb-red-txt">Aatrox 0/0 | 0 CS | 500g</span>
+      <img id="sb-red-img" alt="Red" />
+    </div>
+    <div class="sb-diff" id="sb-diff">Diff +0g</div>
+    <div class="sb-diff sb-xp" id="sb-xp-diff">XP +0</div>
+  </div>
+
+  <!-- Match End Banner -->
+  <div id="match-end-banner" class="match-end-banner" style="display:none;">
+    <div id="match-end-title" class="match-end-title">MATCH COMPLETE</div>
+    <div id="match-end-sub" class="match-end-sub"></div>
+    <div style="display:flex;gap:8px;justify-content:center;margin-top:10px;">
+      <button id="btn-end-rematch" class="live-action-btn primary">Rematch</button>
+      <button id="btn-end-save" class="live-action-btn">Save 3D Replay</button>
+    </div>
+  </div>
+
+  <!-- Top-right Models & Live Events -->
+  <div class="right-rail">
+    <div class="panel-box">
+      <div class="drawer-header" id="models-toggle">
+        <span>3D Models (.glb Hot-Swap)</span>
+        <span id="models-arrow">▼</span>
+      </div>
+      <div class="model-body collapsed" id="models-body">
+        <div style="color:#94a3b8;font-size:10.5px;line-height:1.35;">
+          ローカル専用: 手持ちの <code>.glb</code> をドロップまたは選択すると即座に差し替えできます。
+        </div>
+        <div class="drop-zone" id="drop-blue">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="color:#93c5fd;" id="lbl-model-blue">Blue (Garen)</strong>
+            <button id="reset-blue" style="padding:2px 6px;font-size:10px;">Built-in</button>
+          </div>
+          <input type="file" id="file-blue" accept=".glb,.gltf" style="font-size:10px;" />
+          <div id="status-blue" style="color:#cbd5e1;font-size:10px;">Built-in Stylized Model</div>
+          <div class="slider-grid">
+            <span>Scale</span><input type="range" id="scale-blue" min="0.1" max="5.0" step="0.05" value="1.0" /><span id="val-scale-blue">1.00</span>
+            <span>Yaw°</span><input type="range" id="yaw-blue" min="-180" max="180" step="5" value="0" /><span id="val-yaw-blue">0°</span>
+            <span>Y-Off</span><input type="range" id="yoff-blue" min="-1.0" max="2.0" step="0.05" value="0" /><span id="val-yoff-blue">0.00</span>
+          </div>
+        </div>
+        <div class="drop-zone" id="drop-red">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="color:#fca5a5;" id="lbl-model-red">Red (Aatrox)</strong>
+            <button id="reset-red" style="padding:2px 6px;font-size:10px;">Built-in</button>
+          </div>
+          <input type="file" id="file-red" accept=".glb,.gltf" style="font-size:10px;" />
+          <div id="status-red" style="color:#cbd5e1;font-size:10px;">Built-in Stylized Model</div>
+          <div class="slider-grid">
+            <span>Scale</span><input type="range" id="scale-red" min="0.1" max="5.0" step="0.05" value="1.0" /><span id="val-scale-red">1.00</span>
+            <span>Yaw°</span><input type="range" id="yaw-red" min="-180" max="180" step="5" value="0" /><span id="val-yaw-red">0°</span>
+            <span>Y-Off</span><input type="range" id="yoff-red" min="-1.0" max="2.0" step="0.05" value="0" /><span id="val-yoff-red">0.00</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-box">
+      <div class="drawer-header" id="events-toggle">
+        <span>Live Events (<span id="ev-count">0</span>)</span>
+        <span id="events-arrow">▲</span>
+      </div>
+      <div class="events-list" id="events-list"></div>
+    </div>
+  </div>
+
+  <!-- Bottom HUD + Fountain Shop + Live Control Bar -->
+  <div class="bottom-dock">
+    <div id="shop-bar" class="shop-bar" style="display:none;">
+      <span class="shop-title">FOUNTAIN SHOP <span id="shop-gold" class="shop-gold">500g</span></span>
+      <div id="shop-buttons" class="shop-buttons"></div>
+    </div>
+
+    <div class="hud-pair">
+      <div class="champ-hud blue" id="hud-blue"></div>
+      <div class="champ-hud red" id="hud-red"></div>
+    </div>
+
+    <div class="live-control-bar">
+      <div class="live-skill-btns">
+        <button class="live-cmd-btn" data-cmd="cast_q" title="Cast Q toward cursor">Q</button>
+        <button class="live-cmd-btn" data-cmd="cast_w" title="Cast W toward cursor">W</button>
+        <button class="live-cmd-btn" data-cmd="cast_e" title="Cast E toward cursor">E</button>
+        <button class="live-cmd-btn" data-cmd="cast_r" title="Cast R toward cursor">R</button>
+        <button class="live-cmd-btn" data-cmd="summoner" title="Summoner Spell (D/F)">D/F</button>
+        <button class="live-cmd-btn" data-cmd="ward" title="Ward Bush (4)">Ward (4)</button>
+        <button class="live-cmd-btn" data-cmd="recall" title="Recall to Fountain (B)">Recall (B)</button>
+      </div>
+      <div class="live-meta-btns">
+        <button id="btn-live-pause" class="live-action-btn">Pause (P)</button>
+        <button class="speed-btn" data-speed="0.5">0.5x</button>
+        <button class="speed-btn" data-speed="0.75">0.75x</button>
+        <button class="speed-btn active" data-speed="1">1x</button>
+        <button id="btn-live-reset" class="live-action-btn">Reset</button>
+        <button id="btn-live-save" class="live-action-btn primary">Save Replay</button>
+        <span id="live-save-status" class="live-save-status"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+const LIVE_CFG = __LIVE_CFG_JSON__;
+__APP_JS__
+</script>
+</body>
+</html>
