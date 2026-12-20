@@ -12,6 +12,7 @@ from ..champions import (
     lol_stat_at_level,
 )
 from .constants import (
+    GAREN_Q_RANGE,
     LANE_UNITS_PER_NORM,
     LANE_WIDTH_NORM,
     MELEE_RANGE,
@@ -137,6 +138,8 @@ class ChampionState:
     teemo_w_active_rem: float = 0.0
     teemo_passive_as_rem: float = 0.0
     teemo_was_in_bush: bool = False
+    garen_q_buff_rem: float = 0.0
+    garen_q_ms_rem: float = 0.0
     w_shield_rem: float = 0.0
     w_dr_rem: float = 0.0
     w_counter_ready: bool = False
@@ -154,9 +157,21 @@ class ChampionState:
     aatrox_passive_cd: float = 0.0
     aatrox_q_stage: int = 0
     aatrox_q_window: float = 0.0
+    aatrox_q_cast_rem: float = 0.0
+    aatrox_q_cast_stage: int = 0
+    aatrox_q_cast_facing: float = 0.0
+    aatrox_q_cast_qe: bool = False
+    aatrox_w_cast_rem: float = 0.0
+    aatrox_w_cast_facing: float = 0.0
+    aatrox_w_proj_active: bool = False
+    aatrox_w_proj_pos: float = 0.5
+    aatrox_w_proj_lat: float = 0.0
+    aatrox_w_proj_facing: float = 0.0
+    aatrox_w_proj_traveled: float = 0.0
     aatrox_w_tether_rem: float = 0.0
     aatrox_w_anchor_pos: float = 0.5
     aatrox_w_anchor_lat: float = 0.0
+    aatrox_w_anchor_facing: float = 0.0
     aatrox_r_rem: float = 0.0
     iceborn_cd: float = 0.0
     sundered_cd: float = 0.0
@@ -174,6 +189,8 @@ class ChampionState:
     ignite_dot_rem: float = 0.0
     ignite_dps: float = 0.0
     manual_shop: bool = False
+    manual_skill_up: bool = False
+    unspent_skill_points: int = 0
 
     # Runes & Summoner Spell
     runes: RuneConfig = field(default_factory=RuneConfig)
@@ -223,6 +240,8 @@ class ChampionState:
     def aa_range(self) -> float:
         if self.champion_key == "Teemo":
             return TEEMO_AA_RANGE
+        if self.champion_key == "Garen" and self.garen_q_buff_rem > 0.0:
+            return GAREN_Q_RANGE
         return MELEE_RANGE + (0.018 if self.ambessa_empowered_aa else 0.0)
 
     def total_ap(self) -> float:
@@ -354,7 +373,7 @@ class ChampionState:
                 ms *= 1.0 + 0.10 + 0.04 * (self.w_rank - 1)
         if self.runes.shard_flex == "move_speed":
             ms *= 1.02
-        if self.champion_key == "Garen" and self.q_cd > (self.kit.q_cd[max(0, self.q_rank - 1)] - 1.5):
+        if self.champion_key == "Garen" and self.garen_q_ms_rem > 0.0:
             ms *= 1.35
         if self.pr_active_rem > 0.0:
             ms *= 1.0 + (0.25 + 0.012 * (self.level - 1))

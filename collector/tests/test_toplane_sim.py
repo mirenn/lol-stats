@@ -172,6 +172,9 @@ def test_garen_and_ambessa_kit_mechanics() -> None:
     assert eng.get_observation(1)[46] == 1.0  # Casting W grants Ambessa empowered AA
     garen_hp_before = garen.hp
     eng._cast_q(garen, ambessa)
+    assert garen.garen_q_buff_rem > 0.0
+    eng._perform_aa(garen, ambessa, None, 0.4)
+    assert garen.garen_q_buff_rem == 0.0
     assert ambessa.silence_rem > 0.0
     assert ambessa.w_counter_ready is False
     assert garen.hp < garen_hp_before  # counter slam hit Garen
@@ -911,21 +914,25 @@ def test_aatrox_stats_kit_q123_w_tether_e_vamp_r_and_passive() -> None:
     eng._grant_xp(aatrox, 2500)
     assert aatrox.level >= 6 and aatrox.r_rank >= 1 and aatrox.e_rank >= 1
 
-    # Q1 -> Q2 -> Q3 progression & sweetspot knockup
+    # Q1 -> Q2 -> Q3 progression & 0.6s windup -> sweetspot knockup
     aatrox.pos, garen.pos = 0.545, 0.500  # dist=0.045 -> Q1 sweetspot (0.036..0.056)
     aatrox.lat = garen.lat = 0.0
     hp_g0 = garen.hp
     eng._cast_q(aatrox, garen)
     assert aatrox.aatrox_q_stage == 1 and aatrox.aatrox_q_window > 0.0
+    assert aatrox.aatrox_q_cast_rem > 0.0 and garen.hp == hp_g0  # Windup active, no instant hit
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.65)
     assert garen.hp < hp_g0 and garen.suppress_rem > 0.0
     aatrox.q_cd = 0.0
     aatrox.pos = 0.535  # dist=0.035 -> Q2 sweetspot (0.028..0.048)
     eng._cast_q(aatrox, garen)
     assert aatrox.aatrox_q_stage == 2
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.65)
     aatrox.q_cd = 0.0
     aatrox.pos = 0.520  # dist=0.020 -> Q3 sweetspot (<= 0.026)
     eng._cast_q(aatrox, garen)
     assert aatrox.aatrox_q_stage == 0 and aatrox.aatrox_q_window == 0.0
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.65)
     assert aatrox.q_cd > 2.0
 
     # E Umbral Dash sweetspot alignment + Deathbringer Stance passive AA + E vamp
@@ -944,16 +951,41 @@ def test_aatrox_stats_kit_q123_w_tether_e_vamp_r_and_passive() -> None:
     assert aatrox.aatrox_passive_cd >= 12.0
     assert aatrox.hp > hp_before_aa
 
-    # W Infernal Chains delayed tether pull
+    # W Infernal Chains: 0.25s cast windup -> flying chain projectile -> oriented rectangular tether zone
     aatrox.w_cd = 0.0
-    aatrox.pos, garen.pos = 0.540, 0.500
+    aatrox.pos, aatrox.lat = 0.540, 0.0
+    garen.pos, garen.lat = 0.500, 0.0
+    eng.minions.clear()
     eng._cast_w(aatrox)
+    # Not instant: starts in 0.25s cast windup, tether not active yet
+    assert aatrox.aatrox_w_cast_rem > 0.20
+    assert aatrox.aatrox_w_tether_rem == 0.0
+    # After cast completes (0.25s) + projectile flight (~0.27s for dist 0.040 at 0.150/s), chain hits & opens tether
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.26)
+    assert aatrox.aatrox_w_proj_active is True
+    assert aatrox.aatrox_w_tether_rem == 0.0
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.35)
+    assert aatrox.aatrox_w_proj_active is False
     assert aatrox.aatrox_w_tether_rem > 1.0
-    garen.pos = 0.515  # Still within 0.036 of anchor (0.500)
+    garen.pos, garen.lat = 0.515, 0.0  # Still inside rectangular impact zone (half-len 0.036, half-width 0.023)
     hp_before_pull = garen.hp
     eng._step_champ_timers_and_dots(aatrox, garen, 1.6)
-    assert garen.pos > 0.508  # Pulled toward Aatrox/anchor
+    assert garen.pos < 0.515  # Pulled back toward anchor center
     assert garen.hp < hp_before_pull
+
+    # Walking sideways exits the narrower rectangle width (0.023) and immediately breaks the chain
+    aatrox.w_cd = 0.0
+    aatrox.pos, aatrox.lat = 0.540, 0.0
+    garen.pos, garen.lat = 0.500, 0.0
+    eng._cast_w(aatrox)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.26)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.35)
+    assert aatrox.aatrox_w_tether_rem > 1.0
+    garen.lat = 0.60  # Lateral offset = 0.60 * 0.0475 = 0.0285 > 0.023 half-width (would stay inside 0.036 circle)
+    hp_before_break = garen.hp
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.1)
+    assert aatrox.aatrox_w_tether_rem == 0.0
+    assert garen.hp == hp_before_break
 
     # R World Ender boosts AD, MS, and E healing (attenuated by Grievous Wounds)
     ad_norm = aatrox.total_ad()
@@ -1200,9 +1232,12 @@ def test_v2_micro_obs_frame_stack_poke_aa_sidestep_and_dt() -> None:
     assert garen.q_cd == 0.0  # Q was held!
     assert garen.aa_cd > 0.0  # AA went on cooldown
 
-    # Garen Q immediately after AA triggers AA reset and refreshes aa_cd
+    # Garen Q immediately after AA triggers AA reset (aa_cd -> 0.0) and empowered AA refreshes aa_cd
     garen.pos, ambessa.pos = 0.50, 0.515
     eng._cast_q(garen, ambessa)
+    assert garen.aa_cd == 0.0
+    assert garen.garen_q_buff_rem > 0.0
+    eng._perform_aa(garen, ambessa, None, 0.4)
     assert garen.aa_cd > 0.8
 
     # 4. SIDESTEP shifts champion laterally away from opponent
@@ -1258,7 +1293,10 @@ def test_teemo_ranged_blind_poison_traps_replay_and_playbook(tmp_path: Path) -> 
     assert teemo.hp == hp_t_before_blind_hits  # AA missed!
     garen.q_cd = 0.0
     eng._cast_q(garen, teemo)
-    assert teemo.hp == hp_t_before_blind_hits  # Garen Q missed!
+    assert garen.garen_q_buff_rem > 0.0
+    eng._perform_aa(garen, teemo, None, 0.5)
+    assert garen.garen_q_buff_rem == 0.0
+    assert teemo.hp == hp_t_before_blind_hits  # Garen Q-empowered AA missed!
     assert teemo.silence_rem == 0.0
 
     # Garen E and R pierce Blind
@@ -1508,6 +1546,7 @@ def test_v3_rl_shop_actions_items_and_playbook(tmp_path: Path) -> None:
     a2.pos, a2.lat = 0.545, 0.0  # distance 0.045 -> Aatrox Q1 sweet-spot (0.036..0.056)
     a2.q_cd = 0.0
     eng_aa._cast_q(a2, g2)
+    eng_aa._step_champ_timers_and_dots(a2, g2, 0.60)
     assert math.isclose(g2.suppress_rem, 0.25, rel_tol=1e-4)  # knockup immune to tenacity
     assert math.isclose(g2.slow_rem, 0.35 * 0.70, rel_tol=1e-4)  # slow reduced by tenacity
 
@@ -1573,7 +1612,7 @@ def test_aatrox_qe_simultaneous_and_eq_lock() -> None:
     eng._cast_q(aatrox, garen)
     assert garen.hp == hp_after_e  # Q blocked during E dash lock!
 
-    # 2. Simultaneous QE: dashes during Q1 windup to hit sweet-spot even when target sidesteps
+    # 2. Simultaneous QE: dashes during Q1 0.6s windup to hit sweet-spot even when target sidesteps
     aatrox.q_cd = 0.0
     aatrox.e_cd = 0.0
     aatrox.aatrox_q_stage = 0
@@ -1585,14 +1624,16 @@ def test_aatrox_qe_simultaneous_and_eq_lock() -> None:
     eng._pending_events.clear()
     eng._cast_q_aatrox(aatrox, garen, with_e_dash=True)
     eng._subtick_start_pos = None
+    assert aatrox.aatrox_q_cast_rem > 0.0 and garen.hp == hp_before_qe
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.65)
 
     assert aatrox.q_cd > 0.0 and aatrox.e_cd > 0.0
     assert garen.hp < hp_before_qe
     assert garen.suppress_rem >= 0.25  # sweet-spot knockup landed via QE tracking!
     cast_evs = [ev for ev in eng._pending_events if ev.get("type") == "cast"]
     assert len(cast_evs) == 2
-    assert cast_evs[0]["skill"] == "Q1" and cast_evs[0].get("qe_combo") is True
-    assert cast_evs[1]["skill"] == "E" and cast_evs[1].get("qe_combo") is True
+    assert {ev["skill"] for ev in cast_evs} == {"Q1", "E"}
+    assert all(ev.get("qe_combo") is True for ev in cast_evs)
 
 
 def test_v3_dt_04_replay_rounding_and_red_rl_shop(tmp_path: Path) -> None:
@@ -1782,6 +1823,7 @@ def test_ambessa_rebalance_eclipse_cd_and_w_range() -> None:
     aatrox.q_cd = 0.0
     g_aa.pos, aatrox.pos = 0.500, 0.545
     eng_aa._cast_q(aatrox, g_aa)
+    eng_aa._step_champ_timers_and_dots(aatrox, g_aa, 0.60)
     assert math.isclose(aatrox.eclipse_cd, 6.0, abs_tol=1e-6)
 
     # 3. Ambessa W counter-slam respects AMBESSA_W_RANGE (no global counter vs distant attacks)
@@ -1830,6 +1872,7 @@ def test_aatrox_replay_q123_sweetspot_and_w_tether_vfx(tmp_path: Path) -> None:
         aatrox.pos, garen.pos = a_pos, g_pos
         aatrox.lat = garen.lat = 0.0
         eng._cast_q(aatrox, garen)
+        eng._step_champ_timers_and_dots(aatrox, garen, 0.60)
         ev = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast")
         assert ev["skill"] == skill
         assert "facing" in ev
@@ -1854,10 +1897,13 @@ def test_aatrox_replay_q123_sweetspot_and_w_tether_vfx(tmp_path: Path) -> None:
     aatrox.lat, garen.lat = 0.0, 0.25
     eng._cast_w(aatrox)
     w_ev = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast" and e.get("skill") == "W")
-    assert w_ev["hit"] is True and "facing" in w_ev
+    assert w_ev.get("phase") == "windup" and "facing" in w_ev
     assert math.isclose(w_ev["w_range"], 0.058, abs_tol=1e-6)
-    assert math.isclose(w_ev["anchor_pos"], 0.500, abs_tol=1e-4)
-    assert math.isclose(w_ev["anchor_lat"], 0.25, abs_tol=1e-3)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.25)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.45)
+    w_hit = next(e for e in reversed(eng._pending_events) if e.get("type") == "w_hit")
+    assert math.isclose(w_hit["anchor_pos"], 0.500, abs_tol=1e-4)
+    assert math.isclose(w_hit["anchor_lat"], 0.25, abs_tol=1e-3)
     eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.DEFENSIVE_W))
     aatrox_fr = eng.replay_frames[-1]["champs"][1]
     assert aatrox_fr["w_tether"] > 1.0
@@ -1875,18 +1921,22 @@ def test_aatrox_replay_q123_sweetspot_and_w_tether_vfx(tmp_path: Path) -> None:
     aatrox.pos, garen.pos = 0.540, 0.500
     aatrox.lat, garen.lat = 0.0, -0.10
     eng._cast_w(aatrox)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.25)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.45)
     eng._pending_events.clear()
     garen.pos = 0.450  # > 0.036 from anchor 0.500
     eng._step_champ_timers_and_dots(aatrox, garen, 1.6)
     assert any(e.get("type") == "w_break" for e in eng._pending_events)
     eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.HOLD_SPACE))
 
-    # W cast (whiff out of range) logs hit=False and w_range
+    # W cast (whiff out of range) logs w_miss
     aatrox.w_cd = 0.0
     aatrox.pos, garen.pos = 0.600, 0.500
     eng._cast_w(aatrox)
-    w_miss = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast" and e.get("skill") == "W")
-    assert w_miss["hit"] is False and "anchor_pos" not in w_miss
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.25)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.60)
+    w_miss = next(e for e in reversed(eng._pending_events) if e.get("type") == "w_miss")
+    assert "anchor_pos" not in w_miss
     eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.DEFENSIVE_W))
 
     out_3d = tmp_path / "aatrox_vfx_3d.html"
@@ -1936,6 +1986,7 @@ def test_replay_3d_passives_and_q3_outer_vs_sweetspot(tmp_path: Path) -> None:
     aatrox.pos, garen.pos = 0.530, 0.500
     aatrox.lat = garen.lat = 0.0
     eng._cast_q(aatrox, garen)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.65)
     q3_outer = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast")
     assert q3_outer["skill"] == "Q3"
     assert q3_outer["hit"] is True and q3_outer["sweet_spot"] is False
@@ -2119,6 +2170,7 @@ def test_aatrox_sweetspot_knockup_metadata_and_3d_replay_vfx(tmp_path: Path) -> 
     aatrox.lat = garen.lat = 0.0
     aatrox.q_cd = 0.0
     eng._cast_q(aatrox, garen)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.65)
     q1_ev = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast")
     assert q1_ev["sweet_spot"] is True
     assert math.isclose(q1_ev["knockup"], 0.25, abs_tol=1e-6)
@@ -2131,6 +2183,7 @@ def test_aatrox_sweetspot_knockup_metadata_and_3d_replay_vfx(tmp_path: Path) -> 
     aatrox.pos, garen.pos = 0.530, 0.500
     eng._pending_events.clear()
     eng._cast_q(aatrox, garen)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.65)
     q3_ev = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast")
     assert q3_ev["hit"] is True and q3_ev["sweet_spot"] is False
     assert "knockup" not in q3_ev
@@ -2188,7 +2241,12 @@ def test_live_play_human_controls_aimed_skills_shop_and_http_api(tmp_path: Path)
         save_dir=tmp_path,
     )
     garen, aatrox = eng.champs[0], eng.champs[1]
+    assert aatrox.unspent_skill_points == 1
+    assert aatrox.q_rank == 0 and aatrox.e_rank == 0
     eng._grant_xp(aatrox, 1200)
+    assert aatrox.unspent_skill_points >= 3
+    assert session.apply_human_command({"cmd": "level_up", "skill": "Q"})["ok"] is True
+    assert session.apply_human_command({"cmd": "level_up", "skill": "E"})["ok"] is True
 
     # Right-click move moves Aatrox toward target (pos, lat)
     aatrox.pos, aatrox.lat = 0.55, 0.0
@@ -2199,16 +2257,26 @@ def test_live_play_human_controls_aimed_skills_shop_and_http_api(tmp_path: Path)
     assert aatrox.pos < 0.55
     assert aatrox.lat > 0.0
 
-    # Aimed Aatrox Q1 toward Garen at sweet-spot distance triggers sweet_spot + knockup=0.25
+    # Aimed Aatrox Q1 has 0.6s windup telegraph before impacting at sweet-spot distance
     aatrox.pos, aatrox.lat = 0.545, 0.0
     garen.pos, garen.lat = 0.500, 0.0
     aatrox.q_cd = 0.0
     aatrox.aatrox_q_stage = 0
     garen_hp_before = garen.hp
     session.apply_human_command({"cmd": "cast_q", "pos": 0.500, "lat": 0.0})
-    pkt = session.step_tick()
+    pkt0 = session.step_tick()
+    assert aatrox.aatrox_q_cast_rem > 0.0
+    assert garen.hp == garen_hp_before  # Telegraphing, not yet impacted
+    assert pkt0["frame"]["champs"][1]["q_cast"] > 0.0
+    q_ev = None
+    for _ in range(10):
+        garen.pos, garen.lat = 0.500, 0.0  # Keep dummy in sweet-spot during windup
+        pkt = session.step_tick()
+        q_ev = next((e for e in pkt["frame"]["events"] if e.get("type") == "cast" and e.get("side") == 1 and e.get("skill") == "Q1"), None)
+        if q_ev is not None:
+            break
+    assert q_ev is not None
     assert garen.hp < garen_hp_before
-    q_ev = next(e for e in pkt["frame"]["events"] if e.get("type") == "cast" and e.get("side") == 1)
     assert q_ev["skill"] == "Q1" and q_ev["sweet_spot"] is True
     assert math.isclose(q_ev["knockup"], 0.25, abs_tol=1e-6)
 
@@ -2279,6 +2347,182 @@ def test_live_play_human_controls_aimed_skills_shop_and_http_api(tmp_path: Path)
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_aatrox_q_windup_dodge_qe_and_live_minimal_overhead(tmp_path: Path) -> None:
+    """Aatrox Q has 0.6s windup that can be sidestepped or repositioned with E, and live mode uses minimal LoL overhead."""
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="Aatrox",
+        record_replay=True,
+        seed=777,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    eng._grant_xp(aatrox, 1200)
+
+    # 1. Target sidesteps out of Q1 hitbox during the 0.6s windup -> Q1 misses completely
+    aatrox.pos, aatrox.lat = 0.545, 0.0
+    garen.pos, garen.lat = 0.500, 0.0
+    aatrox.q_cd = 0.0
+    aatrox.aatrox_q_stage = 0
+    hp0 = garen.hp
+    eng._pending_events.clear()
+    eng._cast_q(aatrox, garen)
+    assert aatrox.aatrox_q_cast_rem > 0.5
+    assert any(e.get("type") == "cast_windup" and e.get("skill") == "Q1" for e in eng._pending_events)
+    assert garen.hp == hp0
+    # Garen sidesteps laterally during windup
+    garen.lat = 0.80
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.65)
+    assert aatrox.aatrox_q_cast_rem == 0.0
+    assert garen.hp == hp0  # Successfully dodged!
+    q1_ev = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast" and e.get("skill") == "Q1")
+    assert q1_ev["hit"] is False
+
+    # 2. Live mode HTML contains minimal LoL overhead CSS rules and Aatrox Q telegraph/motion hooks
+    from toplane_sim import LiveMatchSession, render_live_play_html
+
+    ai_pol = ScriptedPolicy("Garen", profile="passive_farmer", seed=778)
+    session = LiveMatchSession(
+        eng,
+        ai_pol,
+        human_side=1,
+        human_label="You (Aatrox)",
+        ai_label="Scripted Garen",
+        sub_dt=0.08,
+        save_dir=tmp_path,
+    )
+    live_html = render_live_play_html(session, title="Live Minimal OH & Aatrox Q")
+    for marker in (
+        "#app.live-mode .oh-skills",
+        "updateAatroxQTelegraph",
+        "applyAatroxQMotion",
+        "AATROX_Q_CAST_TIME",
+    ):
+        assert marker in live_html
+
+
+def test_garen_q_authentic_self_buff_and_empowered_aa(tmp_path: Path) -> None:
+    """Garen Q activates immediately anywhere as a self-buff (slow cleanse + MS + AA reset + 4.5s empowered AA)."""
+    from toplane_sim import LiveMatchSession, ScriptedPolicy
+
+    eng = TopLaneSimEngine(blue_champ="Garen", red_champ="Aatrox", record_replay=True, seed=901)
+    ai_pol = ScriptedPolicy("Aatrox", profile="passive_farmer", seed=902)
+    session = LiveMatchSession(
+        eng,
+        ai_pol,
+        human_side=0,
+        human_label="You (Garen)",
+        ai_label="Scripted Aatrox",
+        sub_dt=0.08,
+        save_dir=tmp_path,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    assert garen.unspent_skill_points == 1 and garen.q_rank == 0
+    assert session.apply_human_command({"cmd": "level_up", "skill": "Q"})["ok"] is True
+    assert garen.q_rank == 1 and garen.unspent_skill_points == 0
+
+    # 1. Press Q far away from enemy: activates immediately with slow cleanse, MS boost, AA reset, no pending_skill
+    garen.pos, garen.lat = 0.30, 0.0
+    aatrox.pos, aatrox.lat = 0.70, 0.0
+    garen.slow_rem = 2.0
+    garen.aa_cd = 1.0
+    ms_base = garen.move_speed_norm()
+    session.apply_human_command({"cmd": "cast_q", "pos": 0.30, "lat": 0.0})
+    pkt = session.step_tick()
+    assert session.control.pending_skill is None
+    assert garen.slow_rem == 0.0
+    assert garen.aa_cd == 0.0
+    assert garen.garen_q_buff_rem > 4.0
+    assert garen.garen_q_ms_rem > 0.8
+    assert garen.move_speed_norm() > ms_base * 1.25
+    assert garen.q_cd > 0.0
+    assert pkt["frame"]["champs"][0]["q_buff"] > 4.0
+
+    # 2. Next AA on enemy champion within extended GAREN_Q_RANGE deals Q damage + 1.5s silence and consumes buff
+    garen.pos, garen.lat = 0.500, 0.0
+    aatrox.pos, aatrox.lat = 0.525, 0.0  # > MELEE_RANGE (0.022), <= GAREN_Q_RANGE (0.028)
+    aatrox_hp0 = aatrox.hp
+    eng._perform_aa(garen, aatrox, None, 0.08)
+    assert garen.garen_q_buff_rem == 0.0
+    assert aatrox.hp < aatrox_hp0 - 60.0
+    assert aatrox.silence_rem > 1.0
+
+    # 3. Empowered AA works on minions and turrets too
+    garen.q_cd = 0.0
+    garen.aa_cd = 0.0
+    eng._cast_q(garen, aatrox)
+    m = MinionEntity(
+        uid=9200,
+        side=1,
+        kind="cannon",
+        pos=0.520,
+        lat=0.0,
+        hp=500.0,
+        max_hp=900.0,
+        ad=41.0,
+        attack_range=0.032,
+        gold_value=60,
+        xp_value=93,
+    )
+    eng._perform_aa(garen, None, m, 0.08)
+    assert garen.garen_q_buff_rem == 0.0
+    assert m.hp < 500.0 - 100.0
+
+    # 4. Buff expires after 4.5s if unused
+    garen.q_cd = 0.0
+    eng._cast_q(garen, aatrox)
+    assert garen.garen_q_buff_rem == 4.5
+    eng._step_champ_timers_and_dots(garen, aatrox, 4.6)
+    assert garen.garen_q_buff_rem == 0.0
+    assert garen.garen_q_ms_rem == 0.0
+
+
+def test_live_play_manual_skill_level_up_rules(tmp_path: Path) -> None:
+    """Human manually chooses skills following LoL rank caps while AI continues auto-leveling."""
+    from toplane_sim import LiveMatchSession, ScriptedPolicy
+
+    eng = TopLaneSimEngine(blue_champ="Garen", red_champ="Aatrox", record_replay=True, seed=915)
+    ai_pol = ScriptedPolicy("Aatrox", profile="passive_farmer", seed=916)
+    session = LiveMatchSession(
+        eng,
+        ai_pol,
+        human_side=0,
+        human_label="You (Garen)",
+        ai_label="Scripted Aatrox",
+        sub_dt=0.08,
+        save_dir=tmp_path,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+
+    # AI starts with Lv1 skill auto-assigned; Human starts with 1 unspent point
+    assert aatrox.manual_skill_up is False and aatrox.q_rank == 1
+    assert garen.manual_skill_up is True and garen.unspent_skill_points == 1
+    assert (garen.q_rank, garen.w_rank, garen.e_rank, garen.r_rank) == (0, 0, 0, 0)
+    assert session.apply_human_command({"cmd": "level_up", "skill": "R"})["ok"] is False
+    assert session.apply_human_command({"cmd": "level_up", "skill": "E"})["ok"] is True
+    assert garen.e_rank == 1 and garen.unspent_skill_points == 0
+
+    # Lv2: gains 1 point, cannot put a 2nd point into E yet (LoL ceil(L/2) cap), can learn Q
+    eng._grant_xp(garen, 280)
+    assert garen.level == 2 and garen.unspent_skill_points == 1
+    assert session.apply_human_command({"cmd": "level_up", "skill": "E"})["ok"] is False
+    assert session.apply_human_command({"cmd": "level_up", "skill": "Q"})["ok"] is True
+    assert garen.q_rank == 1 and garen.unspent_skill_points == 0
+
+    # Lv3: can put 2nd point into E
+    eng._grant_xp(garen, 380)
+    assert garen.level == 3 and garen.unspent_skill_points == 1
+    assert session.apply_human_command({"cmd": "level_up", "skill": "E"})["ok"] is True
+    assert garen.e_rank == 2
+
+    # Lv6: R unlocks
+    eng._grant_xp(garen, 1800)
+    assert garen.level == 6 and garen.unspent_skill_points == 3
+    assert session.apply_human_command({"cmd": "level_up", "skill": "R"})["ok"] is True
+    assert garen.r_rank == 1
+    assert session.apply_human_command({"cmd": "level_up", "skill": "R"})["ok"] is False  # Rank 2 needs Lv11
+
 
 
 

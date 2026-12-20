@@ -225,6 +225,36 @@ class TopLaneSimEngine(
         if self.record_replay:
             self._pending_events.append(ev)
 
+    def _can_level_up_skill(self, c: ChampionState, skill: str) -> bool:
+        if c.unspent_skill_points <= 0:
+            return False
+        sk = str(skill or "").strip().upper()
+        if sk in ("Q", "W", "E"):
+            rank = c.q_rank if sk == "Q" else (c.w_rank if sk == "W" else c.e_rank)
+            max_allowed = min(5, (c.level + 1) // 2)
+            return rank < max_allowed
+        if sk == "R":
+            max_r = 3 if c.level >= 16 else (2 if c.level >= 11 else (1 if c.level >= 6 else 0))
+            return c.r_rank < max_r
+        return False
+
+    def level_up_skill(self, c: ChampionState, skill: str) -> bool:
+        sk = str(skill or "").strip().upper()
+        if not self._can_level_up_skill(c, sk):
+            return False
+        c.unspent_skill_points -= 1
+        self._apply_skill_point(c, sk)
+        new_rank = c.q_rank if sk == "Q" else (c.w_rank if sk == "W" else (c.e_rank if sk == "E" else c.r_rank))
+        self._log_replay_event({
+            "type": "skill_up",
+            "side": c.side,
+            "skill": sk,
+            "rank": new_rank,
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+        })
+        return True
+
     def _apply_skill_point(self, c: ChampionState, skill: str) -> None:
         c.skill_history.append(skill)
         if skill == "Q" and c.q_rank < 5:

@@ -60,7 +60,7 @@ class HumanControlState:
     target_lat: float = 0.0
     target_minion_uid: int | None = None
     target_bush_idx: int = -1
-    pending_skill: str | None = None  # "Q" | "R" when approaching for melee targeted Garen skill
+    pending_skill: str | None = None  # "R" when approaching for targeted Garen R
     pending_skill_timer: float = 0.0
     command_queue: list[dict[str, Any]] = field(default_factory=list)
 
@@ -108,8 +108,17 @@ class LiveMatchSession:
         with self.lock:
             self.engine.record_replay = True
             self.engine.reset(seed=seed)
-            # Human controls shop manually from fountain UI
-            self.engine.champs[self.human_side].manual_shop = True
+            # Human controls shop and skill level-ups manually from UI / hotkeys
+            hu = self.engine.champs[self.human_side]
+            hu.manual_shop = True
+            hu.manual_skill_up = True
+            hu.q_rank = 0
+            hu.w_rank = 0
+            hu.e_rank = 0
+            hu.r_rank = 0
+            hu.ambessa_r_passive = 0
+            hu.skill_history.clear()
+            hu.unspent_skill_points = 1
             self.control = HumanControlState()
             self.terminated = False
             self.ai_action = int(Action.HOLD_SPACE)
@@ -252,6 +261,22 @@ class LiveMatchSession:
                 self.control.pending_skill = None
                 if not c.is_dead and not c.at_fountain() and c.recall_channel <= 0.0 and c.tp_channel <= 0.0:
                     c.recall_channel = 8.0
+            elif cmd == "level_up":
+                sk = str(payload.get("skill") or "").strip().upper()
+                ok = self.engine.level_up_skill(c, sk)
+                if ok:
+                    if self.engine.replay_frames:
+                        hu_fr = self.engine.replay_frames[-1]["champs"][self.human_side]
+                        hu_fr["ranks"] = [c.q_rank, c.w_rank, c.e_rank, c.r_rank]
+                        hu_fr["sp"] = c.unspent_skill_points
+                    self._tick_seq += 1
+                    self._latest_packet = self._make_live_packet(self.engine.replay_frames[-1])
+                    self._condition.notify_all()
+                return {
+                    "ok": ok,
+                    "ranks": [c.q_rank, c.w_rank, c.e_rank, c.r_rank],
+                    "skill_points": c.unspent_skill_points,
+                }
             elif cmd in ("cast_q", "cast_w", "cast_e", "cast_r", "summoner", "shop"):
                 if len(self.control.command_queue) < 8:
                     self.control.command_queue.append({
@@ -374,6 +399,13 @@ class LiveMatchSession:
                 continue
             if c.suppress_rem > 0.0:
                 continue
+            if c.aatrox_q_cast_rem > 0.0:
+                # Authentic LoL QE: Aatrox may E-dash during Q windup, but cannot cast other skills
+                if cmd == "cast_e" and c.champion_key == "Aatrox":
+                    self._cast_human_e(c, opp, aim_pos, aim_lat)
+                continue
+            if c.aatrox_w_cast_rem > 0.0:
+                continue
             if c.recall_channel > 0.0:
                 c.recall_channel = 0.0
             if cmd == "cast_q":
@@ -385,23 +417,20 @@ class LiveMatchSession:
             elif cmd == "cast_r":
                 self._cast_human_r(c, opp, aim_pos, aim_lat)
 
-        if c.tp_channel > 0.0 or c.recall_channel > 0.0 or c.suppress_rem > 0.0:
+        if c.tp_channel > 0.0 or c.recall_channel > 0.0 or c.suppress_rem > 0.0 or c.aatrox_q_cast_rem > 0.0 or c.aatrox_w_cast_rem > 0.0:
             return
 
-        # Pending Garen Q/R approach cast
+        # Pending Garen R approach cast
         if self.control.pending_skill is not None:
             self.control.pending_skill_timer = max(0.0, self.control.pending_skill_timer - dt)
             if self.control.pending_skill_timer <= 0.0 or opp.is_dead or not eng._can_see(c, opp):
                 self.control.pending_skill = None
             else:
                 d_opp = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
-                req_range = GAREN_Q_RANGE if self.control.pending_skill == "Q" else GAREN_R_RANGE
-                if d_opp <= req_range:
+                if d_opp <= GAREN_R_RANGE:
                     sk = self.control.pending_skill
                     self.control.pending_skill = None
-                    if sk == "Q":
-                        eng._cast_q(c, opp)
-                    elif sk == "R":
+                    if sk == "R":
                         eng._cast_r(c, opp)
                     return
                 self._move_human_toward(c, opp.pos, opp.lat, dt)
@@ -496,7 +525,12 @@ class LiveMatchSession:
         if c.aa_cd > 0.0 or c.suppress_rem > 0.0 or c.e_spin_rem > 0.0:
             return
         eng._face_target(c, enemy_turret.pos, enemy_turret.lat)
-        eng._damage_turret(enemy_turret, c.total_ad() * 0.65, c)
+        garen_q_active = c.champion_key == "Garen" and c.garen_q_buff_rem > 0.0
+        if garen_q_active:
+            c.garen_q_buff_rem = 0.0
+        t_raw = (30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()) if garen_q_active else c.total_ad()
+        t_dmg = t_raw * 0.65
+        eng._damage_turret(enemy_turret, t_dmg, c)
         c.aa_cd = 1.0 / max(0.5, c.attack_speed())
         c.last_aa_target = "turret"
         eng._log_replay_event({
@@ -506,11 +540,12 @@ class LiveMatchSession:
             "lat": round(c.lat, 3),
             "tx": round(enemy_turret.pos, 4),
             "tlat": round(enemy_turret.lat, 3),
-            "empowered": False,
+            "empowered": garen_q_active,
+            **({"garen_q": True} if garen_q_active else {}),
             "ranged": c.is_ranged(),
             "target": "turret",
             "missed": False,
-            "dmg": round(c.total_ad() * 0.65, 1),
+            "dmg": round(t_dmg, 1),
         })
 
     def _try_attack_move_target(self, c: ChampionState, opp: ChampionState, dt: float) -> bool:
@@ -556,12 +591,8 @@ class LiveMatchSession:
             self._cast_aatrox_q_aimed(c, opp, aim_pos, aim_lat)
             return
         if c.champion_key == "Garen":
-            in_range = (not opp.is_dead) and eng._can_see(c, opp) and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= GAREN_Q_RANGE
-            if in_range or c.slow_rem > 0.0 or opp.is_dead:
-                eng._cast_q(c, opp)
-            else:
-                self.control.pending_skill = "Q"
-                self.control.pending_skill_timer = 1.8
+            # Authentic LoL Garen Q: instant self-buff (slow cleanse + MS boost + AA reset + empowered next AA), no target needed
+            eng._cast_q(c, opp)
             return
         eng._face_target(c, aim_pos, aim_lat)
         eng._cast_q(c, opp)
@@ -604,160 +635,43 @@ class LiveMatchSession:
         eng._cast_r(c, opp)
 
     def _cast_aatrox_q_aimed(self, c: ChampionState, opp: ChampionState, aim_pos: float, aim_lat: float) -> None:
-        """Cursor-aimed Aatrox Q1/Q2/Q3 with authentic sweet-spot geometry."""
+        """Cursor-aimed Aatrox Q1/Q2/Q3 with authentic 0.6s windup & sweet-spot geometry."""
         eng = self.engine
-        stage = c.aatrox_q_stage if c.aatrox_q_window > 0.0 else 0
-        if stage == 0:
-            c.aatrox_q_stage = 1
-            c.aatrox_q_window = 4.0
-            c.q_cd = 1.0
-        elif stage == 1:
-            c.aatrox_q_stage = 2
-            c.aatrox_q_window = 4.0
-            c.q_cd = 1.0
-        else:
-            c.aatrox_q_stage = 0
-            c.aatrox_q_window = 0.0
-            c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
-
         eng._face_target(c, aim_pos, aim_lat)
-        ranges = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_RANGE)
-        sweet_mins = (0.036, 0.028, 0.0)
-        sweet_maxs = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_SWEET_RADIUS)
-        stage_mult = (1.0, 1.25, 1.50)[stage]
-        q_range = ranges[stage]
-        cos_f = math.cos(c.facing)
-        sin_f = math.sin(c.facing)
-
-        q3_cx = c.pos + cos_f * AATROX_Q3_CENTER_OFFSET
-        q3_clat = c.lat + (sin_f * AATROX_Q3_CENTER_OFFSET) / (LANE_WIDTH_NORM * 0.5)
-
-        def _check_point(tx: float, tlat: float) -> tuple[bool, bool]:
-            if stage == 2:
-                d_q3 = dist_2d(q3_cx, q3_clat, tx, tlat)
-                return d_q3 <= AATROX_Q3_RADIUS, d_q3 <= AATROX_Q3_SWEET_RADIUS
-            dx = tx - c.pos
-            dy = (tlat - c.lat) * (LANE_WIDTH_NORM * 0.5)
-            d = math.hypot(dx, dy)
-            fwd_proj = dx * cos_f + dy * sin_f
-            perp_dist = abs(-dx * sin_f + dy * cos_f)
-            if stage == 0:
-                in_h = (-0.004 <= fwd_proj <= q_range) and (perp_dist <= 0.014)
-                return in_h, in_h and (sweet_mins[0] <= fwd_proj <= sweet_maxs[0])
-            # Q2 wide fan (±0.90 rad)
-            ang = abs(math.atan2(-dx * sin_f + dy * cos_f, fwd_proj))
-            in_h = (d <= q_range) and (ang <= 0.92 or d <= 0.012)
-            return in_h, in_h and (sweet_mins[1] <= d <= sweet_maxs[1])
-
-        base_dmg = (10.0 + 15.0 * (c.q_rank - 1)) + (0.60 + 0.05 * (c.q_rank - 1)) * c.total_ad()
-        hit = False
-        sweet_spot = False
-        if not opp.is_dead:
-            in_hit, is_sweet = _check_point(opp.pos, opp.lat)
-            if in_hit:
-                hit = True
-                sweet_spot = is_sweet
-                raw = base_dmg * stage_mult * (1.50 if sweet_spot else 1.0)
-                dealt = eng._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
-                eng._aatrox_vamp_heal(c, dealt)
-                eng._apply_eclipse_proc(c, opp)
-                c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - (4.0 if sweet_spot else 2.0))
-                if sweet_spot:
-                    ten = opp.tenacity_mult()
-                    opp.suppress_rem = max(opp.suppress_rem, 0.25)
-                    opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
-
-        minion_dmg = 0.55 * base_dmg * stage_mult
-        for m in eng.minions:
-            if m.side != c.side and m.hp > 0.0:
-                m_hit, _ = _check_point(m.pos, m.lat)
-                if m_hit:
-                    m.hp -= minion_dmg
-                    if m.hp <= 0.0:
-                        eng._award_minion_death(m, killer_side=c.side)
-
-        q_ev: dict[str, object] = {
-            "type": "cast",
-            "side": c.side,
-            "skill": ("Q1", "Q2", "Q3")[stage],
-            "pos": round(c.pos, 4),
-            "lat": round(c.lat, 3),
-            "tx": round(opp.pos if hit else aim_pos, 4),
-            "tlat": round(opp.lat if hit else aim_lat, 3),
-            "facing": round(c.facing, 3),
-            "q_range": q_range,
-            "sweet_min": sweet_mins[stage],
-            "sweet_max": sweet_maxs[stage],
-            "hit": hit,
-            "sweet_spot": sweet_spot,
-            "qe_combo": False,
-        }
-        if sweet_spot:
-            q_ev["knockup"] = 0.25
-        if stage == 2:
-            q_ev["q_center_offset"] = AATROX_Q3_CENTER_OFFSET
-            q_ev["q_radius"] = AATROX_Q3_RADIUS
-        eng._log_replay_event(q_ev)
+        eng._start_aatrox_q_cast(c, opp, facing=c.facing)
 
     def _cast_aatrox_w_aimed(self, c: ChampionState, opp: ChampionState, aim_pos: float, aim_lat: float) -> None:
+        """Cursor-aimed Aatrox W with authentic 0.25s cast windup & flying chain projectile."""
         eng = self.engine
         c.w_cd = c.kit.w_cd[c.w_rank - 1] * c.cdr_mult()
         eng._face_target(c, aim_pos, aim_lat)
-        cos_f = math.cos(c.facing)
-        sin_f = math.sin(c.facing)
-        hit = False
-        if not opp.is_dead:
-            dx = opp.pos - c.pos
-            dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
-            fwd_proj = dx * cos_f + dy * sin_f
-            perp_dist = abs(-dx * sin_f + dy * cos_f)
-            if -0.004 <= fwd_proj <= AATROX_W_RANGE and perp_dist <= 0.016:
-                hit = True
-                raw = 30.0 + 10.0 * (c.w_rank - 1) + 0.40 * c.total_ad()
-                dealt = eng._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
-                eng._aatrox_vamp_heal(c, dealt)
-                eng._apply_eclipse_proc(c, opp)
-                c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - 2.0)
-                ten = opp.tenacity_mult()
-                opp.slow_rem = max(opp.slow_rem, 1.5 * ten)
-                c.aatrox_w_tether_rem = 1.5
-                c.aatrox_w_anchor_pos = opp.pos
-                c.aatrox_w_anchor_lat = opp.lat
-        w_ev: dict[str, object] = {
-            "type": "cast",
-            "side": c.side,
-            "skill": "W",
-            "pos": round(c.pos, 4),
-            "lat": round(c.lat, 3),
-            "tx": round(opp.pos if hit else aim_pos, 4),
-            "tlat": round(opp.lat if hit else aim_lat, 3),
-            "facing": round(c.facing, 3),
-            "w_range": AATROX_W_RANGE,
-            "hit": hit,
-        }
-        if hit:
-            w_ev["anchor_pos"] = round(c.aatrox_w_anchor_pos, 4)
-            w_ev["anchor_lat"] = round(c.aatrox_w_anchor_lat, 3)
-        eng._log_replay_event(w_ev)
+        eng._start_aatrox_w_cast(c, opp, facing=c.facing)
 
     def _cast_aatrox_e_aimed(self, c: ChampionState, aim_pos: float, aim_lat: float) -> None:
         eng = self.engine
+        during_q = c.aatrox_q_cast_rem > 0.0
         c.e_cd = c.kit.e_cd[c.e_rank - 1] * c.cdr_mult()
-        aa_reset = c.aa_cd > 0.05
-        c.aa_cd = 0.0
-        c.q_cd = max(c.q_cd, 0.25)
+        aa_reset = (not during_q) and (c.aa_cd > 0.05)
+        if not during_q:
+            c.aa_cd = 0.0
+            c.q_cd = max(c.q_cd, 0.25)
+        else:
+            c.aatrox_q_cast_qe = True
         from_pos, from_lat = c.pos, c.lat
         dx = aim_pos - c.pos
         dy = (aim_lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
         d = math.hypot(dx, dy)
         if d > 1e-5:
-            c.facing = math.atan2(dy, dx)
+            if not during_q:
+                c.facing = math.atan2(dy, dx)
             step = min(AATROX_E_DASH, d) if d < 0.008 else AATROX_E_DASH
             c.pos = max(0.04, min(0.96, c.pos + (dx / d) * step))
             lat_delta = ((dy / d) * step) / (LANE_WIDTH_NORM * 0.5)
             c.lat = max(-0.95, min(0.95, c.lat + lat_delta))
         else:
             c.pos = max(0.04, min(0.96, c.pos + eng._dir_forward(c.side) * AATROX_E_DASH))
+        if during_q:
+            c.facing = c.aatrox_q_cast_facing
         c.in_bush = bush_index(c.pos, c.lat) >= 0
         eng._log_replay_event({
             "type": "dash",
@@ -774,6 +688,7 @@ class LiveMatchSession:
             "pos": round(c.pos, 4),
             "lat": round(c.lat, 3),
             "aa_reset": aa_reset,
+            "qe_combo": during_q,
         })
 
     def _cast_teemo_r_aimed(self, c: ChampionState, aim_pos: float, aim_lat: float) -> None:
@@ -860,6 +775,11 @@ class LiveMatchSession:
                 "mode": self.control.mode,
                 "at_fountain": c.at_fountain(),
                 "shop": self._shop_options(),
+                "skill_points": c.unspent_skill_points,
+                "can_level": {
+                    sk: self.engine._can_level_up_skill(c, sk)
+                    for sk in ("Q", "W", "E", "R")
+                },
             },
         }
 

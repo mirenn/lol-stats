@@ -573,12 +573,15 @@ function updateChampHud(domId, c, opp, actionIdx, isBlue) {
       ${aaCd > 0.05 ? `<div class="cd-mask">${aaCd.toFixed(1)}</div>` : ""}
       <div class="key-tag">AA</div>
     </div>`;
-  const skillsHtml = passiveSlotHtml + aaSlotHtml + ["Q", "W", "E", "R"].map((sk) => {
+  const skillsHtml = passiveSlotHtml + aaSlotHtml + ["Q", "W", "E", "R"].map((sk, idx) => {
     const cd = c[`${sk.toLowerCase()}_cd`] || 0;
+    const rank = c.ranks ? (c.ranks[idx] || 0) : 1;
+    const locked = rank <= 0;
+    const tip = locked ? `${c.key} ${sk} (未習得)` : `${c.key} ${sk} (Rank ${rank})`;
     return `
-      <div class="skill-slot" title="${c.key} ${sk}">
+      <div class="skill-slot${locked ? " locked" : ""}" title="${tip}">
         <img src="${ddSpellImg(c.key, sk)}" alt="${sk}" />
-        ${cd > 0.1 ? `<div class="cd-mask">${Math.ceil(cd)}</div>` : ""}
+        ${locked ? `<div class="lock-mask"></div>` : (cd > 0.1 ? `<div class="cd-mask">${Math.ceil(cd)}</div>` : "")}
         <div class="key-tag">${sk}</div>
       </div>`;
   }).join("");

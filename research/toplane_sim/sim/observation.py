@@ -126,17 +126,55 @@ class ObservationMixin:
                         **(
                             {
                                 "q_stage": c.aatrox_q_stage,
+                                "q_cast": round(c.aatrox_q_cast_rem, 2),
+                                **(
+                                    {
+                                        "q_cast_stage": c.aatrox_q_cast_stage,
+                                        "q_cast_facing": round(c.aatrox_q_cast_facing, 3),
+                                    }
+                                    if c.aatrox_q_cast_rem > 0.0
+                                    else {}
+                                ),
+                                "w_cast": round(c.aatrox_w_cast_rem, 2),
+                                **(
+                                    {
+                                        "w_cast_facing": round(c.aatrox_w_cast_facing, 3),
+                                    }
+                                    if c.aatrox_w_cast_rem > 0.0
+                                    else {}
+                                ),
+                                **(
+                                    {
+                                        "w_proj": [
+                                            round(c.aatrox_w_proj_pos, 4),
+                                            round(c.aatrox_w_proj_lat, 3),
+                                            round(c.aatrox_w_proj_facing, 3),
+                                            round(c.aatrox_w_proj_traveled, 4),
+                                        ],
+                                    }
+                                    if c.aatrox_w_proj_active
+                                    else {}
+                                ),
                                 "w_tether": round(c.aatrox_w_tether_rem, 2),
                                 **(
                                     {
                                         "w_anchor": round(c.aatrox_w_anchor_pos, 4),
                                         "w_anchor_lat": round(c.aatrox_w_anchor_lat, 3),
+                                        "w_anchor_facing": round(c.aatrox_w_anchor_facing, 3),
                                     }
                                     if c.aatrox_w_tether_rem > 0.0
                                     else {}
                                 ),
                             }
                             if c.champion_key == "Aatrox"
+                            else {}
+                        ),
+                        **(
+                            {
+                                "q_buff": round(c.garen_q_buff_rem, 2),
+                                "q_ms": round(c.garen_q_ms_rem, 2),
+                            }
+                            if c.champion_key == "Garen"
                             else {}
                         ),
                         "ranged": c.is_ranged(),
@@ -148,6 +186,7 @@ class ObservationMixin:
                         "e_cd": round(c.e_cd, 1),
                         "r_cd": round(c.r_cd, 1),
                         "ranks": [c.q_rank, c.w_rank, c.e_rank, c.r_rank],
+                        "sp": c.unspent_skill_points,
                         "ad": round(c.total_ad(), 1),
                         "ap": round(c.total_ap(), 1),
                         "ar": round(c.total_armor(), 1),
@@ -488,7 +527,7 @@ class ObservationMixin:
             _clip(opp.lat, -1.0, 1.0),
             1.0 if c.in_bush else 0.0,
             1.0 if opp.in_bush else 0.0,
-            1.0 if (opp.e_spin_rem > 0.0 or opp.ksante_all_out_rem > 0.0 or opp.aatrox_r_rem > 0.0 or opp.aatrox_q_stage >= 2) else 0.0,
+            1.0 if (opp.e_spin_rem > 0.0 or opp.ksante_all_out_rem > 0.0 or opp.aatrox_r_rem > 0.0 or opp.aatrox_q_stage >= 2 or opp.aatrox_q_cast_rem > 0.0) else 0.0,
             1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0 or opp.aatrox_w_tether_rem > 0.0 or opp.teemo_w_active_rem > 0.0) else 0.0,
             (
                 1.0

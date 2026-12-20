@@ -91,36 +91,19 @@ class AbilitiesMixin:
                 return
             c.resource -= c.kit.q_cost
             c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
-            dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
             c.slow_rem = 0.0
-            hit = False
-            missed = False
-            if not opp.is_dead:
-                self._face_target(c, opp.pos, opp.lat)
-            aa_reset = False
-            if dist <= GAREN_Q_RANGE and not opp.is_dead and self._can_see(c, opp):
-                aa_reset = c.aa_cd > 0.05
-                self._reveal_if_in_bush(c)
-                if c.blind_rem > 0.0:
-                    missed = True
-                else:
-                    hit = True
-                    raw = 30.0 + 30.0 * (c.q_rank - 1) + 1.50 * c.total_ad()
-                    self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical", is_aa=True)
-                    ten = opp.tenacity_mult()
-                    opp.silence_rem = max(opp.silence_rem, 1.5 * ten)
-                c.aa_cd = 1.0 / max(0.5, c.attack_speed())
-                c.last_aa_target = "champ"
+            aa_reset = c.aa_cd > 0.05
+            c.aa_cd = 0.0
+            c.garen_q_buff_rem = 4.5
+            ms_durations = (1.0, 1.65, 2.3, 2.95, 3.6)
+            c.garen_q_ms_rem = ms_durations[max(0, min(4, c.q_rank - 1))]
             self._log_replay_event({
                 "type": "cast",
                 "side": c.side,
                 "skill": "Q",
                 "pos": round(c.pos, 4),
                 "lat": round(c.lat, 3),
-                "tx": round(opp.pos, 4),
-                "tlat": round(opp.lat, 3),
-                "hit": hit,
-                "missed": missed,
+                "buff": True,
                 "aa_reset": aa_reset,
             })
             return

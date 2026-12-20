@@ -52,12 +52,16 @@ function spawnQ2SlamVfx(x, z, worldDir, duration = 0.6) {
 }
 
 // Aatrox Q1/Q2/Q3 & W authentic VFX (1:1 scale with sim/constants.py & champ_kits.py via CURVE_LEN)
+const AATROX_Q_CAST_TIME = 0.60;
 const AATROX_Q_DEFAULTS = {
   Q1: { range: 0.056, sweetMin: 0.036, sweetMax: 0.056 },
   Q2: { range: 0.048, sweetMin: 0.028, sweetMax: 0.048 },
   Q3: { range: 0.034, centerOffset: 0.013, radius: 0.021, sweetMin: 0.0, sweetMax: 0.0125 },
 };
 const AATROX_W_RANGE_NORM = 0.058;
+const AATROX_W_CAST_TIME = 0.25;
+const AATROX_W_BOX_HALF_LEN = 0.036;
+const AATROX_W_BOX_HALF_WIDTH = 0.023;
 const AATROX_W_BREAK_NORM = 0.036;
 const _VFX_UP = new THREE.Vector3(0, 1, 0);
 const _vfxTmpA = new THREE.Vector3();
@@ -375,6 +379,16 @@ function spawnAatroxWCastVfx(x, z, tx, tz, wDir, ev = {}, legacyFallback = false
   }
 }
 
+function spawnAatroxWHitVfx(x, z) {
+  spawnRingVfx(x, z, 0xf43f5e, 2.7, 0.58);
+  spawnFloatText(x, 3.6, z, "W CHAIN!", "#fb7185", 13, 1.1);
+}
+
+function spawnAatroxWMissVfx(x, z, blockedBy) {
+  spawnRingVfx(x, z, 0x94a3b8, 1.6, 0.42);
+  spawnFloatText(x, 3.2, z, blockedBy === "minion" ? "W BLOCKED" : "W MISS", "#94a3b8", 11, 0.85);
+}
+
 function spawnAatroxWPullVfx(fx, fz, tx, tz) {
   spawnDashAfterimage(fx, fz, tx, tz, 0xf43f5e);
   spawnRingVfx(tx, tz, 0xfb7185, 3.0, 0.58);
@@ -386,31 +400,155 @@ function spawnAatroxWBreakVfx(x, z) {
   spawnFloatText(x, 3.5, z, "CHAIN BREAK", "#cbd5e1", 11, 0.95);
 }
 
-// Persistent Frame-Synced Aatrox W Infernal Chains Tether Visuals
+// Persistent Frame-Synced Aatrox W Cast Telegraph & Flying Chain Projectile
+const aatroxWProjObjs = [null, null];
+function getOrCreateWProjObj(side) {
+  if (aatroxWProjObjs[side]) return aatroxWProjObjs[side];
+  const root = new THREE.Group();
+  root.visible = false;
+
+  // 0.25s cast-time ground telegraph lane
+  const teleGrp = new THREE.Group();
+  const rangeW = AATROX_W_RANGE_NORM * CURVE_LEN;
+  const teleMat = new THREE.MeshBasicMaterial({
+    color: 0x991b1b, side: THREE.DoubleSide, transparent: true, opacity: 0.24, depthWrite: false,
+  });
+  const teleRailMat = new THREE.MeshBasicMaterial({
+    color: 0xf43f5e, side: THREE.DoubleSide, transparent: true, opacity: 0.72, depthWrite: false,
+  });
+  const teleFillMat = new THREE.MeshBasicMaterial({
+    color: 0xfb7185, side: THREE.DoubleSide, transparent: true, opacity: 0.36, depthWrite: false,
+  });
+  const corridor = new THREE.Mesh(new THREE.PlaneGeometry(rangeW, 1.35), teleMat);
+  corridor.rotation.x = -Math.PI / 2;
+  corridor.position.set(rangeW * 0.5, 0.11, 0);
+  teleGrp.add(corridor);
+  addGroundRectBorder(teleGrp, 0.2, rangeW, 0.68, 0.10, teleRailMat, 0.125);
+  const teleCharge = new THREE.Mesh(new THREE.PlaneGeometry(rangeW, 1.18), teleFillMat);
+  teleCharge.rotation.x = -Math.PI / 2;
+  teleCharge.position.set(0.2, 0.13, 0);
+  teleGrp.add(teleCharge);
+  root.add(teleGrp);
+
+  // Flying chain projectile (spear head + trailing chain beam & links)
+  const flyGrp = new THREE.Group();
+  const boltMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.96 });
+  const trailMat = new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.85 });
+  const headGrp = new THREE.Group();
+  const head = new THREE.Mesh(new THREE.ConeGeometry(0.32, 1.25, 6), boltMat);
+  head.rotation.z = -Math.PI / 2;
+  const collar = new THREE.Mesh(new THREE.OctahedronGeometry(0.24, 0), boltMat);
+  collar.position.x = -0.55;
+  headGrp.add(head, collar);
+  flyGrp.add(headGrp);
+  const trailBeam = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.0, 6), trailMat);
+  flyGrp.add(trailBeam);
+  const trailLinks = [];
+  for (let i = 0; i < 5; i++) {
+    const lk = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), boltMat);
+    flyGrp.add(lk);
+    trailLinks.push(lk);
+  }
+  root.add(flyGrp);
+  scene.add(root);
+  const obj = { root, teleGrp, teleCharge, rangeW, flyGrp, headGrp, trailBeam, trailLinks };
+  aatroxWProjObjs[side] = obj;
+  return obj;
+}
+
+function updateAatroxWCastAndProj(side, c, now) {
+  const castRem = c && !c.dead ? (c.w_cast || 0) : 0;
+  const proj = c && !c.dead && Array.isArray(c.w_proj) && c.w_proj.length >= 4 ? c.w_proj : null;
+  if (castRem <= 0 && !proj) {
+    if (aatroxWProjObjs[side]) aatroxWProjObjs[side].root.visible = false;
+    return;
+  }
+  const obj = getOrCreateWProjObj(side);
+  obj.root.visible = true;
+
+  if (castRem > 0) {
+    const wp = laneToWorld(c.pos, c.lat || 0);
+    const facing = c.w_cast_facing !== undefined ? c.w_cast_facing : (c.facing || 0);
+    const wYaw = worldDirToYaw(localFacingToWorldDir(c.pos, facing));
+    const prog = Math.max(0.06, Math.min(1.0, 1.0 - castRem / AATROX_W_CAST_TIME));
+    obj.teleGrp.visible = true;
+    obj.teleGrp.position.set(wp.x, 0, wp.z);
+    obj.teleGrp.rotation.y = wYaw;
+    obj.teleCharge.scale.set(prog, 1, 1);
+    obj.teleCharge.position.x = 0.2 + obj.rangeW * prog * 0.5;
+  } else {
+    obj.teleGrp.visible = false;
+  }
+
+  if (proj) {
+    const [pPos, pLat, pFacing, traveled] = proj;
+    const tipW = laneToWorld(pPos, pLat);
+    const wDir = localFacingToWorldDir(pPos, pFacing);
+    const wYaw = worldDirToYaw(wDir);
+    const tailLen = Math.max(1.2, Math.min(traveled * CURVE_LEN, 7.5));
+    const tailX = tipW.x - wDir.x * tailLen;
+    const tailZ = tipW.z - wDir.z * tailLen;
+
+    obj.flyGrp.visible = true;
+    obj.headGrp.position.set(tipW.x, 0.98, tipW.z);
+    obj.headGrp.rotation.y = wYaw;
+
+    _vfxTmpA.set(tailX, 0.95, tailZ);
+    _vfxTmpB.set(tipW.x, 0.98, tipW.z);
+    _vfxTmpDir.subVectors(_vfxTmpB, _vfxTmpA);
+    const len = Math.max(0.1, _vfxTmpDir.length());
+    obj.trailBeam.position.copy(_vfxTmpA).add(_vfxTmpB).multiplyScalar(0.5);
+    obj.trailBeam.scale.set(1, len, 1);
+    obj.trailBeam.quaternion.setFromUnitVectors(_VFX_UP, _vfxTmpDir.normalize());
+    obj.trailLinks.forEach((lk, i) => {
+      const f = (i + 1) / (obj.trailLinks.length + 1);
+      lk.position.set(lerp(tailX, tipW.x, f), 0.96, lerp(tailZ, tipW.z, f));
+      lk.rotation.y = now * 0.012 + i * 0.9;
+    });
+  } else {
+    obj.flyGrp.visible = false;
+  }
+}
+
+// Persistent Frame-Synced Aatrox W Infernal Chains Rectangular Impact Zone & Tether
 const aatroxWTetherObjs = [null, null];
 function getOrCreateWTetherObj(side) {
   if (aatroxWTetherObjs[side]) return aatroxWTetherObjs[side];
-  const breakR = AATROX_W_BREAK_NORM * CURVE_LEN;
+  const halfLen = AATROX_W_BOX_HALF_LEN * CURVE_LEN;
+  const halfW = AATROX_W_BOX_HALF_WIDTH * CURVE_LEN;
   const root = new THREE.Group();
   root.visible = false;
 
   const anchorGrp = new THREE.Group();
   const zoneMat = new THREE.MeshBasicMaterial({ color: 0x991b1b, side: THREE.DoubleSide, transparent: true, opacity: 0.22, depthWrite: false });
-  const zone = new THREE.Mesh(new THREE.CircleGeometry(breakR, 40), zoneMat);
+  const zone = new THREE.Mesh(new THREE.PlaneGeometry(halfLen * 2, halfW * 2), zoneMat);
   zone.rotation.x = -Math.PI / 2;
   zone.position.y = 0.085;
-  const outerMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.80, depthWrite: false });
-  const outer = new THREE.Mesh(new THREE.RingGeometry(breakR - 0.18, breakR, 48), outerMat);
-  outer.rotation.x = -Math.PI / 2;
-  outer.position.y = 0.11;
-  const pullMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, side: THREE.DoubleSide, transparent: true, opacity: 0.82, depthWrite: false });
-  const pullRing = new THREE.Mesh(new THREE.RingGeometry(breakR - 0.22, breakR, 48), pullMat);
-  pullRing.rotation.x = -Math.PI / 2;
-  pullRing.position.y = 0.125;
+  anchorGrp.add(zone);
+
+  const outerMat = new THREE.MeshBasicMaterial({ color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false });
+  addGroundRectBorder(anchorGrp, -halfLen, halfLen, halfW, 0.18, outerMat, 0.11);
+
+  // Darkin corner runes at the 4 corners of the rectangular impact box
+  const cornerGeo = new THREE.PlaneGeometry(0.62, 0.62);
+  [[-halfLen, -halfW], [-halfLen, halfW], [halfLen, -halfW], [halfLen, halfW]].forEach(([cx, cz]) => {
+    const cm = new THREE.Mesh(cornerGeo, outerMat);
+    cm.rotation.x = -Math.PI / 2;
+    cm.rotation.z = Math.PI / 4;
+    cm.position.set(cx, 0.12, cz);
+    anchorGrp.add(cm);
+  });
+
+  // Shrinking inner rectangle indicating remaining time before pull
+  const pullMat = new THREE.MeshBasicMaterial({ color: 0xfb7185, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false });
+  const pullBox = new THREE.Group();
+  addGroundRectBorder(pullBox, -halfLen, halfLen, halfW, 0.15, pullMat, 0.13);
+  anchorGrp.add(pullBox);
+
   const stakeMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.92 });
   const stake = new THREE.Mesh(new THREE.OctahedronGeometry(0.36, 0), stakeMat);
   stake.position.y = 0.45;
-  anchorGrp.add(zone, outer, pullRing, stake);
+  anchorGrp.add(stake);
   root.add(anchorGrp);
 
   const chainMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.92 });
@@ -423,7 +561,7 @@ function getOrCreateWTetherObj(side) {
     links.push(lk);
   }
   scene.add(root);
-  const obj = { root, anchorGrp, zoneMat, outerMat, pullRing, pullMat, stake, stakeMat, beam, chainMat, links };
+  const obj = { root, anchorGrp, zoneMat, outerMat, pullBox, pullMat, stake, stakeMat, beam, chainMat, links };
   aatroxWTetherObjs[side] = obj;
   return obj;
 }
@@ -438,21 +576,32 @@ function updateAatroxWTether(side, c0, opp0, oppObj, now) {
   const obj = getOrCreateWTetherObj(side);
   const anchorPos = c0.w_anchor !== undefined ? c0.w_anchor : opp0.pos;
   const anchorLat = c0.w_anchor_lat !== undefined ? c0.w_anchor_lat : (opp0.lat || 0);
+  const anchorFacing = c0.w_anchor_facing !== undefined ? c0.w_anchor_facing : (c0.facing || 0);
   const aw = laneToWorld(anchorPos, anchorLat);
-  const inside = Math.abs(opp0.pos - anchorPos) <= AATROX_W_BREAK_NORM;
+  const anchorYaw = worldDirToYaw(localFacingToWorldDir(anchorPos, anchorFacing));
+
+  const dx = opp0.pos - anchorPos;
+  const dy = ((opp0.lat || 0) - anchorLat) * (0.095 * 0.5);
+  const cosF = Math.cos(anchorFacing);
+  const sinF = Math.sin(anchorFacing);
+  const fwd = dx * cosF + dy * sinF;
+  const sideDist = -dx * sinF + dy * cosF;
+  const inside = Math.abs(fwd) <= AATROX_W_BOX_HALF_LEN && Math.abs(sideDist) <= AATROX_W_BOX_HALF_WIDTH;
   const urgent = inside && rem < 0.5;
   const pulse = 0.5 + 0.5 * Math.sin(now * 0.014);
 
   obj.root.visible = true;
   obj.anchorGrp.position.set(aw.x, 0, aw.z);
+  obj.anchorGrp.rotation.y = anchorYaw;
   obj.stake.rotation.y = now * 0.004;
-  obj.pullRing.scale.setScalar(Math.max(0.12, Math.min(1.0, rem / 1.5)));
+  const sc = Math.max(0.10, Math.min(1.0, rem / 1.5));
+  obj.pullBox.scale.set(sc, 1, sc);
 
   obj.zoneMat.opacity = inside ? 0.22 + (urgent ? pulse * 0.14 : 0.0) : 0.07;
   obj.outerMat.color.setHex(inside ? 0xef4444 : 0x94a3b8);
-  obj.outerMat.opacity = inside ? 0.82 : 0.36;
+  obj.outerMat.opacity = inside ? 0.85 : 0.36;
   obj.pullMat.color.setHex(urgent ? 0xfef08a : (inside ? 0xfb7185 : 0x94a3b8));
-  obj.pullMat.opacity = inside ? 0.85 : 0.30;
+  obj.pullMat.opacity = inside ? 0.88 : 0.30;
   obj.stakeMat.color.setHex(urgent ? 0xfef08a : (inside ? 0xf43f5e : 0x94a3b8));
   obj.chainMat.color.setHex(urgent ? 0xfef08a : (inside ? 0xf43f5e : 0x94a3b8));
   obj.chainMat.opacity = inside ? 0.92 : 0.42;
@@ -469,6 +618,300 @@ function updateAatroxWTether(side, c0, opp0, oppObj, now) {
     lk.position.set(lerp(_vfxTmpA.x, _vfxTmpB.x, f), lerp(_vfxTmpA.y, _vfxTmpB.y, f), lerp(_vfxTmpA.z, _vfxTmpB.z, f));
     lk.rotation.y = now * 0.006 + i * 0.7;
   });
+}
+
+// Persistent Frame-Synced Aatrox Q1/Q2/Q3 Windup Telegraph & Authentic 3D Swing Motion
+const aatroxQTelegraphObjs = [null, null];
+function getOrCreateAatroxQTelegraph(side) {
+  if (aatroxQTelegraphObjs[side]) return aatroxQTelegraphObjs[side];
+  const root = new THREE.Group();
+  root.visible = false;
+  const baseMat = new THREE.MeshBasicMaterial({
+    color: 0x7f1d1d, side: THREE.DoubleSide, transparent: true, opacity: 0.24, depthWrite: false,
+  });
+  const sweetMat = new THREE.MeshBasicMaterial({
+    color: 0xf97316, side: THREE.DoubleSide, transparent: true, opacity: 0.42, depthWrite: false,
+  });
+  const borderMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false,
+  });
+  const sweetBorderMat = new THREE.MeshBasicMaterial({
+    color: 0xfde047, side: THREE.DoubleSide, transparent: true, opacity: 0.92, depthWrite: false,
+  });
+  const chargeMat = new THREE.MeshBasicMaterial({
+    color: 0xfca5a5, side: THREE.DoubleSide, transparent: true, opacity: 0.32, depthWrite: false,
+  });
+
+  // Q1: narrow rectangle + tip sweet spot + forward fill bar
+  const q1Grp = new THREE.Group();
+  const d1 = AATROX_Q_DEFAULTS.Q1;
+  const r1 = d1.range * CURVE_LEN;
+  const sw1Min = d1.sweetMin * CURVE_LEN;
+  const sw1Max = d1.sweetMax * CURVE_LEN;
+  const xStart1 = 0.28;
+  const halfW1 = Math.max(1.0, r1 * 0.145);
+  const bodyLen1 = Math.max(0.1, sw1Min - xStart1);
+  const q1Body = new THREE.Mesh(new THREE.PlaneGeometry(bodyLen1, halfW1 * 2), baseMat);
+  q1Body.rotation.x = -Math.PI / 2;
+  q1Body.position.set(xStart1 + bodyLen1 * 0.5, 0.10, 0);
+  const tipLen1 = Math.max(0.15, sw1Max - sw1Min);
+  const q1Tip = new THREE.Mesh(new THREE.PlaneGeometry(tipLen1, halfW1 * 2), sweetMat);
+  q1Tip.rotation.x = -Math.PI / 2;
+  q1Tip.position.set(sw1Min + tipLen1 * 0.5, 0.115, 0);
+  addGroundRectBorder(q1Grp, xStart1, r1, halfW1, 0.10, borderMat, 0.13);
+  addGroundRectBorder(q1Grp, sw1Min, sw1Max, halfW1, 0.15, sweetBorderMat, 0.14);
+  const q1FillLen = Math.max(0.2, r1 - xStart1);
+  const q1Charge = new THREE.Mesh(new THREE.PlaneGeometry(q1FillLen, halfW1 * 1.92), chargeMat);
+  q1Charge.rotation.x = -Math.PI / 2;
+  q1Charge.position.set(xStart1, 0.125, 0);
+  q1Grp.add(q1Body, q1Tip, q1Charge);
+  root.add(q1Grp);
+
+  // Q2: wide fan + outer edge sweet spot + radial fill arc
+  const q2Grp = new THREE.Group();
+  const d2 = AATROX_Q_DEFAULTS.Q2;
+  const sw2Min = d2.sweetMin * CURVE_LEN;
+  const sw2Max = d2.sweetMax * CURVE_LEN;
+  const halfAng2 = 0.90;
+  const innerR2 = 0.45;
+  const q2Base = new THREE.Mesh(new THREE.RingGeometry(innerR2, sw2Min, 28, 1, -halfAng2, halfAng2 * 2), baseMat);
+  q2Base.rotation.x = -Math.PI / 2;
+  q2Base.position.y = 0.10;
+  const q2Sweet = new THREE.Mesh(new THREE.RingGeometry(sw2Min, sw2Max, 32, 1, -halfAng2, halfAng2 * 2), sweetMat);
+  q2Sweet.rotation.x = -Math.PI / 2;
+  q2Sweet.position.y = 0.115;
+  const q2Outer = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, sw2Max - 0.16), sw2Max, 32, 1, -halfAng2, halfAng2 * 2), sweetBorderMat);
+  q2Outer.rotation.x = -Math.PI / 2;
+  q2Outer.position.y = 0.14;
+  const q2Mid = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, sw2Min - 0.08), sw2Min + 0.06, 32, 1, -halfAng2, halfAng2 * 2), sweetBorderMat);
+  q2Mid.rotation.x = -Math.PI / 2;
+  q2Mid.position.y = 0.14;
+  [-halfAng2, halfAng2].forEach((ang) => {
+    const edgeLen = sw2Max - innerR2;
+    const midDist = (sw2Max + innerR2) * 0.5;
+    const sideBar = new THREE.Mesh(new THREE.PlaneGeometry(edgeLen, 0.12), borderMat);
+    sideBar.rotation.order = "YXZ";
+    sideBar.rotation.y = ang;
+    sideBar.rotation.x = -Math.PI / 2;
+    sideBar.position.set(Math.cos(ang) * midDist, 0.13, -Math.sin(ang) * midDist);
+    q2Grp.add(sideBar);
+  });
+  const q2Charge = new THREE.Mesh(new THREE.CircleGeometry(sw2Max, 32, -halfAng2, halfAng2 * 2), chargeMat);
+  q2Charge.rotation.x = -Math.PI / 2;
+  q2Charge.position.y = 0.125;
+  q2Grp.add(q2Base, q2Sweet, q2Outer, q2Mid, q2Charge);
+  root.add(q2Grp);
+
+  // Q3: forward offset circle + center sweet spot + expanding charge disk
+  const q3Grp = new THREE.Group();
+  const d3 = AATROX_Q_DEFAULTS.Q3;
+  const off3 = d3.centerOffset * CURVE_LEN;
+  const outR3 = d3.radius * CURVE_LEN;
+  const swR3 = d3.sweetMax * CURVE_LEN;
+  const q3Inner = new THREE.Group();
+  q3Inner.position.set(off3, 0, 0);
+  const q3OuterRing = new THREE.Mesh(new THREE.RingGeometry(swR3, outR3, 36), baseMat);
+  q3OuterRing.rotation.x = -Math.PI / 2;
+  q3OuterRing.position.y = 0.10;
+  const q3SweetDisk = new THREE.Mesh(new THREE.CircleGeometry(swR3, 36), sweetMat);
+  q3SweetDisk.rotation.x = -Math.PI / 2;
+  q3SweetDisk.position.y = 0.115;
+  const q3OuterEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.08, outR3 - 0.11), outR3, 40), borderMat);
+  q3OuterEdge.rotation.x = -Math.PI / 2;
+  q3OuterEdge.position.y = 0.135;
+  const q3SweetEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.08, swR3 - 0.11), swR3, 40), sweetBorderMat);
+  q3SweetEdge.rotation.x = -Math.PI / 2;
+  q3SweetEdge.position.y = 0.145;
+  const q3Charge = new THREE.Mesh(new THREE.CircleGeometry(outR3, 36), chargeMat);
+  q3Charge.rotation.x = -Math.PI / 2;
+  q3Charge.position.y = 0.125;
+  q3Inner.add(q3OuterRing, q3SweetDisk, q3OuterEdge, q3SweetEdge, q3Charge);
+  q3Grp.add(q3Inner);
+  root.add(q3Grp);
+
+  scene.add(root);
+  const obj = {
+    root, q1Grp, q2Grp, q3Grp,
+    q1Charge, q1FillLen, xStart1,
+    q2Charge, q3Charge,
+    baseMat, sweetMat, borderMat, sweetBorderMat, chargeMat,
+  };
+  aatroxQTelegraphObjs[side] = obj;
+  return obj;
+}
+
+function updateAatroxQTelegraph(side, c, iPos, wx, wz, now, fogHidden = false) {
+  const rem = c ? (c.q_cast || 0) : 0;
+  const active = Boolean(c && !c.dead && !fogHidden && c.key === "Aatrox" && rem > 0);
+  if (!active) {
+    if (aatroxQTelegraphObjs[side]) aatroxQTelegraphObjs[side].root.visible = false;
+    return;
+  }
+  const obj = getOrCreateAatroxQTelegraph(side);
+  const stage = c.q_cast_stage !== undefined ? c.q_cast_stage : 0;
+  const facing = c.q_cast_facing !== undefined ? c.q_cast_facing : (c.facing || 0);
+  const wYaw = worldDirToYaw(localFacingToWorldDir(iPos, facing));
+  const prog = Math.max(0.05, Math.min(1.0, 1.0 - rem / AATROX_Q_CAST_TIME));
+  const pulse = 0.5 + 0.5 * Math.sin(now * 0.022);
+
+  obj.root.visible = true;
+  obj.root.position.set(wx, 0, wz);
+  obj.root.rotation.y = wYaw;
+  obj.q1Grp.visible = stage === 0;
+  obj.q2Grp.visible = stage === 1;
+  obj.q3Grp.visible = stage === 2;
+
+  obj.baseMat.opacity = 0.20 + 0.14 * prog;
+  obj.sweetMat.opacity = 0.34 + 0.32 * prog + 0.08 * pulse;
+  obj.sweetBorderMat.opacity = 0.78 + 0.22 * prog;
+  obj.chargeMat.opacity = 0.22 + 0.34 * prog;
+
+  if (stage === 0) {
+    obj.q1Charge.scale.x = prog;
+    obj.q1Charge.position.x = obj.xStart1 + obj.q1FillLen * prog * 0.5;
+  } else if (stage === 1) {
+    obj.q2Charge.scale.set(prog, prog, 1);
+  } else {
+    obj.q3Charge.scale.set(prog, prog, 1);
+  }
+}
+
+// Authentic Aatrox Q1/Q2/Q3 3D Windup & Slam Motion for Built-in Champion Rig
+function applyAatroxQMotion(ch, c, liftY, knockTilt) {
+  if (!c || c.dead || c.key !== "Aatrox") return false;
+  const castRem = c.q_cast || 0;
+  const isWindup = castRem > 0;
+  const isFollow = !isWindup && ch.skillTimer > 0 && (ch.lastSkill === "Q1" || ch.lastSkill === "Q2" || ch.lastSkill === "Q3");
+  if (!isWindup && !isFollow) return false;
+
+  const stage = isWindup
+    ? (c.q_cast_stage !== undefined ? c.q_cast_stage : 0)
+    : (ch.lastSkill === "Q3" ? 2 : (ch.lastSkill === "Q2" ? 1 : 0));
+
+  let qLiftY = 0;
+  let lungeX = 0;
+  let bodyY = 0;
+  let bodyZ = 0;
+  let wY = 0;
+  let wZ = 0;
+
+  if (isWindup) {
+    const p = Math.max(0, Math.min(1, 1.0 - castRem / AATROX_Q_CAST_TIME));
+    const ease = 1.0 - Math.pow(1.0 - p, 2.2);
+    if (stage === 0) {
+      // Q1: Leap slightly and raise Darkin Blade high overhead
+      qLiftY = 0.55 * Math.sin(p * Math.PI * 0.72);
+      lungeX = -0.24 * ease;
+      bodyZ = 0.20 * ease;
+      wZ = lerp(0.35, 2.15, ease);
+      wY = -0.25 * ease;
+    } else if (stage === 1) {
+      // Q2: Coil torso and blade far back to the side for wide cleave
+      qLiftY = 0.35 * Math.sin(p * Math.PI * 0.72);
+      lungeX = -0.18 * ease;
+      bodyY = -0.78 * ease;
+      bodyZ = 0.12 * ease;
+      wY = lerp(-0.2, -1.65, ease);
+      wZ = 0.42 * ease;
+    } else {
+      // Q3: High acrobatic leap with Darkin Blade raised vertically overhead
+      qLiftY = 1.75 * Math.sin(p * Math.PI * 0.78);
+      lungeX = lerp(-0.15, 0.25, ease);
+      bodyZ = 0.28 * ease;
+      wZ = lerp(0.5, 2.45, ease);
+    }
+  } else {
+    const p = Math.max(0, Math.min(1, 1.0 - ch.skillTimer / 0.45));
+    if (stage === 0) {
+      if (p < 0.35) {
+        const u = p / 0.35;
+        qLiftY = lerp(0.42, 0.0, u);
+        lungeX = lerp(-0.24, 0.48, u);
+        bodyZ = lerp(0.20, -0.28, u);
+        wZ = lerp(2.15, -1.45, u);
+      } else {
+        const u = (p - 0.35) / 0.65;
+        lungeX = lerp(0.48, 0.0, u);
+        bodyZ = lerp(-0.28, 0.0, u);
+        wZ = lerp(-1.45, 0.0, u);
+      }
+    } else if (stage === 1) {
+      if (p < 0.38) {
+        const u = p / 0.38;
+        qLiftY = lerp(0.28, 0.0, u);
+        lungeX = lerp(-0.18, 0.38, u);
+        bodyY = lerp(-0.78, 0.82, u);
+        wY = lerp(-1.65, 1.55, u);
+        wZ = lerp(0.42, -0.55, u);
+      } else {
+        const u = (p - 0.38) / 0.62;
+        lungeX = lerp(0.38, 0.0, u);
+        bodyY = lerp(0.82, 0.0, u);
+        wY = lerp(1.55, 0.0, u);
+        wZ = lerp(-0.55, 0.0, u);
+      }
+    } else {
+      if (p < 0.32) {
+        const u = p / 0.32;
+        qLiftY = lerp(1.15, 0.0, u);
+        lungeX = lerp(0.25, 0.62, u);
+        bodyZ = lerp(0.28, -0.38, u);
+        wZ = lerp(2.45, -1.60, u);
+      } else {
+        const u = (p - 0.32) / 0.68;
+        lungeX = lerp(0.62, 0.0, u);
+        bodyZ = lerp(-0.38, 0.0, u);
+        wZ = lerp(-1.60, 0.0, u);
+      }
+    }
+  }
+
+  ch.builtinRig.position.set(lungeX, liftY + qLiftY, 0);
+  ch.builtinRig.rotation.set(knockTilt, bodyY, bodyZ);
+  ch.weaponPivot.rotation.set(0, wY, wZ);
+  ch.offhandPivot.rotation.set(0, 0, 0);
+  if (ch.customGroup) {
+    ch.customGroup.position.y = ch.yOff + liftY + qLiftY;
+  }
+  return true;
+}
+
+// Authentic Aatrox W (Infernal Chains) 0.25s Cast & Chain-Throw Motion for Built-in Rig
+function applyAatroxWMotion(ch, c, liftY, knockTilt) {
+  if (!c || c.dead || c.key !== "Aatrox") return false;
+  const castRem = c.w_cast || 0;
+  if (castRem <= 0) return false;
+  const p = Math.max(0, Math.min(1, 1.0 - castRem / AATROX_W_CAST_TIME));
+  let lungeX = 0;
+  let bodyY = 0;
+  let bodyZ = 0;
+  let offZ = 0;
+  let offY = 0;
+  if (p < 0.55) {
+    // Windup: coil torso back and pull offhand up to hurl the chain
+    const u = p / 0.55;
+    lungeX = -0.18 * u;
+    bodyY = 0.52 * u;
+    bodyZ = 0.16 * u;
+    offZ = 1.45 * u;
+    offY = 0.45 * u;
+  } else {
+    // Slam / Throw forward
+    const u = (p - 0.55) / 0.45;
+    lungeX = lerp(-0.18, 0.34, u);
+    bodyY = lerp(0.52, -0.45, u);
+    bodyZ = lerp(0.16, -0.22, u);
+    offZ = lerp(1.45, -1.25, u);
+    offY = lerp(0.45, -0.35, u);
+  }
+  ch.builtinRig.position.set(lungeX, liftY, 0);
+  ch.builtinRig.rotation.set(knockTilt, bodyY, bodyZ);
+  ch.weaponPivot.rotation.set(0, -0.35, 0.25);
+  ch.offhandPivot.rotation.set(0, offY, offZ);
+  if (ch.customGroup) {
+    ch.customGroup.position.y = ch.yOff + liftY;
+  }
+  return true;
 }
 
 function spawnDemacianJusticeSword(tx, tz) {

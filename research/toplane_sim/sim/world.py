@@ -81,7 +81,7 @@ class WorldStepMixin:
                 c.tp_channel = 4.0
                 return
 
-        if c.suppress_rem > 0.0:
+        if c.suppress_rem > 0.0 or c.aatrox_q_cast_rem > 0.0 or c.aatrox_w_cast_rem > 0.0:
             return
 
         move_step = c.move_speed_norm() * dt
@@ -261,7 +261,11 @@ class WorldStepMixin:
                     turret_stand = max(0.03, c.aa_range() * 0.90)
                     _move_toward_2d(enemy_turret.pos - fwd * turret_stand, 0.0)
                     if dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= c.aa_range() + 0.02 and c.aa_cd <= 0.0:
-                        self._damage_turret(enemy_turret, c.total_ad() * 0.75, c)
+                        garen_q_active = c.champion_key == "Garen" and c.garen_q_buff_rem > 0.0
+                        if garen_q_active:
+                            c.garen_q_buff_rem = 0.0
+                        t_raw = (30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()) if garen_q_active else c.total_ad()
+                        self._damage_turret(enemy_turret, t_raw * 0.75, c)
                         c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                         c.last_aa_target = "turret"
                         self._log_replay_event({
@@ -271,7 +275,8 @@ class WorldStepMixin:
                             "lat": round(c.lat, 3),
                             "tx": round(enemy_turret.pos, 4),
                             "tlat": round(enemy_turret.lat, 3),
-                            "empowered": False,
+                            "empowered": garen_q_active,
+                            **({"garen_q": True} if garen_q_active else {}),
                             "ranged": c.is_ranged(),
                             "target": "turret",
                         })
@@ -771,6 +776,8 @@ class WorldStepMixin:
         c.blind_rem = max(0.0, c.blind_rem - dt)
         c.slow_rem = max(0.0, c.slow_rem - dt)
         c.suppress_rem = max(0.0, c.suppress_rem - dt)
+        c.garen_q_buff_rem = max(0.0, c.garen_q_buff_rem - dt)
+        c.garen_q_ms_rem = max(0.0, c.garen_q_ms_rem - dt)
         c.teemo_w_active_rem = max(0.0, c.teemo_w_active_rem - dt)
         c.teemo_passive_as_rem = max(0.0, c.teemo_passive_as_rem - dt)
         if c.champion_key == "Teemo":
@@ -837,20 +844,60 @@ class WorldStepMixin:
 
         c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - dt)
         c.aatrox_r_rem = max(0.0, c.aatrox_r_rem - dt)
+        if c.aatrox_q_cast_rem > 0.0:
+            c.aatrox_q_cast_rem = max(0.0, c.aatrox_q_cast_rem - dt)
+            if c.aatrox_q_cast_rem <= 0.0 and not c.is_dead:
+                self._resolve_aatrox_q_impact(c, opp)
         if c.aatrox_q_window > 0.0:
             c.aatrox_q_window = max(0.0, c.aatrox_q_window - dt)
             if c.aatrox_q_window <= 0.0 and c.q_rank > 0:
                 c.aatrox_q_stage = 0
                 c.q_cd = max(c.q_cd, c.kit.q_cd[c.q_rank - 1] * c.cdr_mult())
+        w_proj_dt = dt
+        if c.aatrox_w_cast_rem > 0.0:
+            used_cast = min(dt, c.aatrox_w_cast_rem)
+            c.aatrox_w_cast_rem = max(0.0, c.aatrox_w_cast_rem - dt)
+            if c.aatrox_w_cast_rem <= 0.0 and not c.is_dead:
+                self._launch_aatrox_w_projectile(c)
+                w_proj_dt = max(0.0, dt - used_cast)
+            else:
+                w_proj_dt = 0.0
+        if c.aatrox_w_proj_active and w_proj_dt > 0.0:
+            self._step_aatrox_w_projectile(c, opp, w_proj_dt)
+
         if c.aatrox_w_tether_rem > 0.0:
-            c.aatrox_w_tether_rem = max(0.0, c.aatrox_w_tether_rem - dt)
-            if c.aatrox_w_tether_rem <= 0.0 and not opp.is_dead:
-                if abs(opp.pos - c.aatrox_w_anchor_pos) <= 0.036:
+            if opp.is_dead:
+                c.aatrox_w_tether_rem = 0.0
+            elif not self._is_inside_aatrox_w_box(c, opp.pos, opp.lat):
+                # Authentic LoL rule: leaving the rectangular impact zone breaks the chain immediately
+                c.aatrox_w_tether_rem = 0.0
+                self._log_replay_event({
+                    "type": "w_break",
+                    "side": c.side,
+                    "pos": round(c.pos, 4),
+                    "lat": round(c.lat, 3),
+                    "anchor_pos": round(c.aatrox_w_anchor_pos, 4),
+                    "anchor_lat": round(c.aatrox_w_anchor_lat, 3),
+                    "tx": round(opp.pos, 4),
+                    "tlat": round(opp.lat, 3),
+                })
+            else:
+                c.aatrox_w_tether_rem = max(0.0, c.aatrox_w_tether_rem - dt)
+                if c.aatrox_w_tether_rem <= 0.0:
                     prev_pos, prev_lat = opp.pos, opp.lat
-                    pull_target = 0.5 * (opp.pos + c.aatrox_w_anchor_pos)
-                    dx_pull = c.pos - pull_target
-                    pull_target += math.copysign(min(0.010, abs(dx_pull)), dx_pull) if abs(dx_pull) > 1e-4 else 0.0
-                    opp.pos = max(0.04, min(0.96, pull_target))
+                    # Drag target to center of the impact rectangle (slightly biased toward Aatrox)
+                    pull_pos = c.aatrox_w_anchor_pos
+                    pull_lat = c.aatrox_w_anchor_lat
+                    dx_pull = c.pos - pull_pos
+                    dy_pull = (c.lat - pull_lat) * (LANE_WIDTH_NORM * 0.5)
+                    d_pull = math.hypot(dx_pull, dy_pull)
+                    if d_pull > 1e-4:
+                        bias = min(0.008, d_pull * 0.25)
+                        pull_pos += (dx_pull / d_pull) * bias
+                        pull_lat += ((dy_pull / d_pull) * bias) / (LANE_WIDTH_NORM * 0.5)
+                    opp.pos = max(0.04, min(0.96, pull_pos))
+                    opp.lat = max(-0.95, min(0.95, pull_lat))
+                    opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
                     ten = opp.tenacity_mult()
                     # Aatrox W pull displacement is immune to Tenacity; follow-up slow is reduced
                     opp.suppress_rem = max(opp.suppress_rem, 0.25)
@@ -869,17 +916,6 @@ class WorldStepMixin:
                         "from_lat": round(prev_lat, 3),
                         "to": round(opp.pos, 4),
                         "to_lat": round(opp.lat, 3),
-                    })
-                else:
-                    self._log_replay_event({
-                        "type": "w_break",
-                        "side": c.side,
-                        "pos": round(c.pos, 4),
-                        "lat": round(c.lat, 3),
-                        "anchor_pos": round(c.aatrox_w_anchor_pos, 4),
-                        "anchor_lat": round(c.aatrox_w_anchor_lat, 3),
-                        "tx": round(opp.pos, 4),
-                        "tlat": round(opp.lat, 3),
                     })
 
         if c.w_shield_rem > 0.0:

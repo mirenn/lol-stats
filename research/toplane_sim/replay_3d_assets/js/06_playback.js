@@ -308,13 +308,17 @@ function triggerFrameEvents(fIdx) {
           spawnFloatText(wp.x, 3.5, wp.z, ev.skill, "#fca5a5", 11, 0.75);
         }
       } else if (castChamp === "Aatrox" && ev.skill === "W") {
-        const cFrame = f.champs && f.champs[ev.side];
-        const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : tw;
-        spawnAatroxWCastVfx(wp.x, wp.z, anchorW.x, anchorW.z, aatroxDir, ev, !cFrame || cFrame.w_tether === undefined);
+        if (ev.phase !== "windup") {
+          const cFrame = f.champs && f.champs[ev.side];
+          const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : tw;
+          spawnAatroxWCastVfx(wp.x, wp.z, anchorW.x, anchorW.z, aatroxDir, ev, !cFrame || cFrame.w_tether === undefined);
+        }
       } else if (ev.skill === "Q" || ev.skill === "Q1") {
         if (castChamp === "Teemo") {
           spawnAaDartVfx(wp.x, wp.z, tw.x, tw.z, 0xc084fc, 0.24, 0.28);
           spawnRingVfx(tw.x, tw.z, 0xa855f7, 2.2, 0.45);
+        } else if (castChamp === "Garen" && ev.buff) {
+          spawnRingVfx(wp.x, wp.z, 0xfacc15, 2.6, 0.45);
         } else {
           spawnArcSlashVfx(wp.x, wp.z, wYaw, ev.side === 0 ? 0xfacc15 : 0xef4444, 5.8);
         }
@@ -365,6 +369,8 @@ function triggerFrameEvents(fIdx) {
       if (ev.ranged) {
         const dartCol = ev.empowered ? 0x84cc16 : (ev.side === 0 ? 0x93c5fd : 0xfca5a5);
         spawnAaDartVfx(wp.x, wp.z, txW, tzW, dartCol, tgtKind === "champ" ? 0.19 : 0.14, 0.22);
+      } else if (ev.garen_q) {
+        spawnArcSlashVfx(wp.x, wp.z, aaYaw, 0xfacc15, 5.8);
       } else {
         spawnAaSlashVfx(wp.x, wp.z, txW, tzW, ev.side, tgtKind, Boolean(ev.empowered));
       }
@@ -411,6 +417,11 @@ function triggerFrameEvents(fIdx) {
         lvDur = 1.4;
       }
       spawnFloatText(wp.x, 5.4, wp.z, lvTxt, lvCol, lvSize, lvDur);
+    } else if (ev.type === "w_hit") {
+      const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : wp;
+      spawnAatroxWHitVfx(anchorW.x, anchorW.z);
+    } else if (ev.type === "w_miss") {
+      spawnAatroxWMissVfx(wp.x, wp.z, ev.blocked_by);
     } else if (ev.type === "w_pull") {
       const pFrom = laneToWorld(ev.from, ev.from_lat || 0.0);
       const pTo = laneToWorld(ev.to, ev.to_lat || 0.0);
@@ -594,7 +605,11 @@ function animate(now) {
     ch.worldZ = wp.z;
 
     let targetYaw;
-    if (ch.aaTimer > 0 && ch.aaYaw !== null && (c0.e_spin || 0) <= 0) {
+    if ((c0.q_cast || 0) > 0 && c0.q_cast_facing !== undefined) {
+      targetYaw = worldDirToYaw(localFacingToWorldDir(iPos, c0.q_cast_facing));
+    } else if ((c0.w_cast || 0) > 0 && c0.w_cast_facing !== undefined) {
+      targetYaw = worldDirToYaw(localFacingToWorldDir(iPos, c0.w_cast_facing));
+    } else if (ch.aaTimer > 0 && ch.aaYaw !== null && (c0.e_spin || 0) <= 0) {
       targetYaw = ch.aaYaw;
     } else if (!jumpReset && mDist > 0.08 && ch.aaTimer <= 0 && ch.skillTimer <= 0 && (c0.e_spin || 0) <= 0) {
       targetYaw = Math.atan2(-mdz, mdx);
@@ -602,7 +617,7 @@ function animate(now) {
       const useFacing = c1.facing !== undefined ? c1.facing : (c0.facing !== undefined ? c0.facing : (side === 0 ? 0 : Math.PI));
       targetYaw = worldDirToYaw(localFacingToWorldDir(iPos, useFacing));
     }
-    ch.worldYaw = jumpReset ? targetYaw : lerpAngle(ch.worldYaw, targetYaw, ch.aaTimer > 0 ? 0.62 : 0.38);
+    ch.worldYaw = (jumpReset || (c0.q_cast || 0) > 0 || (c0.w_cast || 0) > 0) ? targetYaw : lerpAngle(ch.worldYaw, targetYaw, ch.aaTimer > 0 ? 0.62 : 0.38);
 
     ch.root.position.set(wp.x, c0.dead ? -0.9 : 0, wp.z);
     ch.root.rotation.y = ch.worldYaw;
@@ -695,9 +710,12 @@ function animate(now) {
     ch.shieldMesh.position.y = 1.25 + liftY;
     ch.spinGroup.position.y = liftY;
 
+    updateAatroxQTelegraph(side, c0, iPos, wp.x, wp.z, now, false);
+
     if (ch.mixer) {
       ch.mixer.update(dt * Math.min(2.5, speed * 0.65));
       if (c0.dead) playGlbSlot(ch, "death");
+      else if ((c0.q_cast || 0) > 0) playGlbSlot(ch, "q");
       else if (c0.e_spin > 0) playGlbSlot(ch, "e");
       else if (ch.skillTimer > 0 && ch.lastSkill) playGlbSlot(ch, ch.lastSkill.toLowerCase().slice(0, 1));
       else if (ch.aaTimer > 0) playGlbSlot(ch, "attack");
@@ -705,11 +723,16 @@ function animate(now) {
       else if (moved) playGlbSlot(ch, "run");
       else playGlbSlot(ch, "idle");
     } else {
-      const walkSwing = moved ? Math.sin(now * 0.015) * 0.45 : 0;
+      const walkSwing = (moved && (c0.q_cast || 0) <= 0 && (c0.w_cast || 0) <= 0) ? Math.sin(now * 0.015) * 0.45 : 0;
       ch.leftLeg.rotation.z = walkSwing;
       ch.rightLeg.rotation.z = -walkSwing;
-      if (c0.e_spin > 0) {
+      if (applyAatroxQMotion(ch, c0, liftY, knockTilt)) {
+        // Handled by Aatrox Q1/Q2/Q3 windup & slam motion
+      } else if (applyAatroxWMotion(ch, c0, liftY, knockTilt)) {
+        // Handled by Aatrox W cast & chain-throw motion
+      } else if (c0.e_spin > 0) {
         ch.builtinRig.position.x = 0;
+        ch.builtinRig.rotation.z = 0;
         ch.builtinRig.rotation.y += dt * 15.0;
         ch.weaponPivot.rotation.set(0, 0.8, 0);
         ch.offhandPivot.rotation.set(0, -0.8, 0);
@@ -741,6 +764,7 @@ function animate(now) {
         const useOffhand = ch.offhandPivot.children.length > 0 && ch.aaHand === 1;
         ch.builtinRig.position.x = lungeX;
         ch.builtinRig.rotation.y = useOffhand ? -bodyY : bodyY;
+        ch.builtinRig.rotation.z = 0;
         if (useOffhand) {
           ch.weaponPivot.rotation.set(0, 0, 0);
           ch.offhandPivot.rotation.set(0, -wY, wZ);
@@ -751,6 +775,7 @@ function animate(now) {
       } else {
         ch.builtinRig.position.x = 0;
         ch.builtinRig.rotation.y = 0;
+        ch.builtinRig.rotation.z = 0;
         ch.weaponPivot.rotation.set(0, 0, 0);
         ch.offhandPivot.rotation.set(0, 0, 0);
       }
@@ -837,6 +862,7 @@ function animate(now) {
 
   // Update frame-synced Aatrox W Infernal Chains tether visuals
   [0, 1].forEach((side) => {
+    updateAatroxWCastAndProj(side, f0.champs[side], now);
     updateAatroxWTether(side, f0.champs[side], f0.champs[1 - side], champObjs[1 - side], now);
   });
 
@@ -1037,14 +1063,13 @@ function animate(now) {
     lastUiIdx = idx0;
     const b = f0.champs[0], r = f0.champs[1];
     document.getElementById("sb-clock").textContent = fmtTime(f0.t);
-    document.getElementById("sb-blue-txt").textContent = `Lv${b.lvl} ${b.key} ${b.kills}/${b.deaths} | ${b.cs} CS | ${b.gold}g`;
-    document.getElementById("sb-red-txt").textContent = `Lv${r.lvl} ${r.key} ${r.kills}/${r.deaths} | ${r.cs} CS | ${r.gold}g`;
+    document.getElementById("sb-blue-txt").textContent = `Lv${b.lvl} ${b.kills}/${b.deaths} · ${b.cs}CS · ${b.gold}g`;
+    document.getElementById("sb-red-txt").textContent = `Lv${r.lvl} ${r.kills}/${r.deaths} · ${r.cs}CS · ${r.gold}g`;
     const gd = b.gold - r.gold;
-    document.getElementById("sb-diff").textContent = `Gold ${gd >= 0 ? "+" : ""}${gd}g`;
+    document.getElementById("sb-diff").textContent = `G ${gd >= 0 ? "+" : ""}${gd}`;
     const xd = (b.xp || 0) - (r.xp || 0);
     const xpEl = document.getElementById("sb-xp-diff");
-    const lvLeadTxt = b.lvl !== r.lvl ? `Lv${b.lvl}-${r.lvl} • ` : "";
-    xpEl.textContent = `${lvLeadTxt}XP ${xd >= 0 ? "+" : ""}${xd}`;
+    xpEl.textContent = `XP ${xd >= 0 ? "+" : ""}${xd}`;
     xpEl.classList.toggle("lead-blue", xd > 0);
     xpEl.classList.toggle("lead-red", xd < 0);
     updateChampHud("hud-blue", b, r, f0.actions[0], true);

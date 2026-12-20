@@ -234,39 +234,65 @@ window.addEventListener("pointerup", (e) => {
   if (e.button === 2) rightMouseDown = false;
 });
 
-// Keyboard bindings (LoL standard)
+// Keyboard bindings (LoL standard; uses e.code so Japanese IME ON still works)
 window.addEventListener("keydown", (e) => {
   if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
-  const k = e.key.toLowerCase();
-  if (e.code === "Space") {
+  const code = e.code || "";
+  const k = (e.key || "").toLowerCase();
+  // Skill level-up hotkeys: Shift+Q/W/E/R (safe in all browsers) or Ctrl+Q/W/E/R or Alt+Q/W/E/R
+  if ((e.ctrlKey || e.shiftKey || e.altKey) && !e.metaKey) {
+    let lvlSk = null;
+    if (code === "KeyQ" || k === "q") lvlSk = "Q";
+    else if (code === "KeyW" || k === "w") lvlSk = "W";
+    else if (code === "KeyE" || k === "e") lvlSk = "E";
+    else if (code === "KeyR" || k === "r") lvlSk = "R";
+    if (lvlSk) {
+      e.preventDefault();
+      if (!e.repeat) sendCmd({ cmd: "level_up", skill: lvlSk });
+      return;
+    }
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (code === "Space") {
     e.preventDefault();
     spaceHeld = true;
     return;
   }
   if (e.repeat) return;
-  if (k === "q") {
+  if (code === "KeyQ" || k === "q") {
+    e.preventDefault();
     sendCmd({ cmd: "cast_q", pos: cursorLane.pos, lat: cursorLane.lat });
-  } else if (k === "w") {
+  } else if (code === "KeyW" || k === "w") {
+    e.preventDefault();
     sendCmd({ cmd: "cast_w", pos: cursorLane.pos, lat: cursorLane.lat });
-  } else if (k === "e") {
+  } else if (code === "KeyE" || k === "e") {
+    e.preventDefault();
     sendCmd({ cmd: "cast_e", pos: cursorLane.pos, lat: cursorLane.lat });
-  } else if (k === "r") {
+  } else if (code === "KeyR" || k === "r") {
+    e.preventDefault();
     sendCmd({ cmd: "cast_r", pos: cursorLane.pos, lat: cursorLane.lat });
-  } else if (k === "a") {
+  } else if (code === "KeyA" || k === "a") {
+    e.preventDefault();
     spawnClickMarkerVfx(cursorWorld.x, cursorWorld.z, 0xf97316, 0.95, 0.42);
     sendCmd({ cmd: "attack_move", pos: cursorLane.pos, lat: cursorLane.lat });
-  } else if (k === "s") {
+  } else if (code === "KeyS" || k === "s") {
+    e.preventDefault();
     sendCmd({ cmd: "stop" });
-  } else if (k === "d" || k === "f") {
+  } else if (code === "KeyD" || code === "KeyF" || k === "d" || k === "f") {
+    e.preventDefault();
     sendCmd({ cmd: "summoner", pos: cursorLane.pos, lat: cursorLane.lat });
-  } else if (k === "4") {
+  } else if (code === "Digit4" || k === "4") {
+    e.preventDefault();
     sendCmd({ cmd: "ward", pos: cursorLane.pos, lat: cursorLane.lat });
-  } else if (k === "b") {
+  } else if (code === "KeyB" || k === "b") {
+    e.preventDefault();
     sendCmd({ cmd: "recall" });
-  } else if (k === "y") {
+  } else if (code === "KeyY" || k === "y") {
+    e.preventDefault();
     camMode = camMode === "lock" ? "free" : "lock";
     document.querySelectorAll(".cam-btn").forEach((b) => b.classList.toggle("active", b.dataset.cam === camMode));
-  } else if (k === "p") {
+  } else if (code === "KeyP" || k === "p") {
+    e.preventDefault();
     sendCmd({ cmd: "pause" });
   }
 });
@@ -289,11 +315,37 @@ if (aaRangeBtn) {
   aaRangeBtn.onclick = () => {
     showAaRange = !showAaRange;
     aaRangeBtn.classList.toggle("active", showAaRange);
-    aaRangeBtn.textContent = showAaRange ? "AA Range: ON" : "AA Range: OFF";
+    aaRangeBtn.textContent = showAaRange ? "AA Range" : "AA Range";
     champObjs.forEach((ch) => {
       if (ch.aaRangeRing) ch.aaRangeRing.visible = showAaRange;
     });
   };
+}
+
+// Mark player vs opponent HUD so Live Mode shows only compact player HUD by default
+{
+  const blueHud = document.getElementById("hud-blue");
+  const redHud = document.getElementById("hud-red");
+  if (blueHud && redHud) {
+    blueHud.classList.toggle("opponent-hud", HUMAN_SIDE !== 0);
+    redHud.classList.toggle("opponent-hud", HUMAN_SIDE !== 1);
+  }
+  const enemyHudBtn = document.getElementById("btn-toggle-enemy-hud");
+  const bottomDock = document.getElementById("bottom-dock");
+  if (enemyHudBtn && bottomDock) {
+    enemyHudBtn.onclick = () => {
+      const shown = bottomDock.classList.toggle("show-enemy-hud");
+      enemyHudBtn.classList.toggle("active", shown);
+    };
+  }
+  const keysBtn = document.getElementById("btn-toggle-keys");
+  const keyGuide = document.getElementById("live-key-guide");
+  if (keysBtn && keyGuide) {
+    keysBtn.onclick = () => {
+      const collapsed = keyGuide.classList.toggle("collapsed");
+      keysBtn.classList.toggle("active", !collapsed);
+    };
+  }
 }
 
 document.querySelectorAll(".live-cmd-btn").forEach((btn) => {
@@ -414,13 +466,17 @@ function applyLiveFrameEvents(f) {
           spawnFloatText(wp.x, 3.5, wp.z, ev.skill, "#fca5a5", 11, 0.75);
         }
       } else if (castChamp === "Aatrox" && ev.skill === "W") {
-        const cFrame = f.champs && f.champs[ev.side];
-        const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : tw;
-        spawnAatroxWCastVfx(wp.x, wp.z, anchorW.x, anchorW.z, wDir, ev, !cFrame || cFrame.w_tether === undefined);
+        if (ev.phase !== "windup") {
+          const cFrame = f.champs && f.champs[ev.side];
+          const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : tw;
+          spawnAatroxWCastVfx(wp.x, wp.z, anchorW.x, anchorW.z, wDir, ev, !cFrame || cFrame.w_tether === undefined);
+        }
       } else if (ev.skill === "Q" || ev.skill === "Q1") {
         if (castChamp === "Teemo") {
           spawnAaDartVfx(wp.x, wp.z, tw.x, tw.z, 0xc084fc, 0.24, 0.28);
           spawnRingVfx(tw.x, tw.z, 0xa855f7, 2.2, 0.45);
+        } else if (castChamp === "Garen" && ev.buff) {
+          spawnRingVfx(wp.x, wp.z, 0xfacc15, 2.6, 0.45);
         } else {
           spawnArcSlashVfx(wp.x, wp.z, wYaw, ev.side === 0 ? 0xfacc15 : 0xef4444, 5.8);
         }
@@ -464,17 +520,24 @@ function applyLiveFrameEvents(f) {
       const tzW = tw ? tw.z : wp.z - Math.sin(aaYaw) * 1.4;
       if (ev.ranged) {
         spawnAaDartVfx(wp.x, wp.z, txW, tzW, ev.empowered ? 0x84cc16 : (ev.side === 0 ? 0x93c5fd : 0xfca5a5), ev.empowered ? 0.21 : 0.16, 0.24);
+      } else if (ev.garen_q) {
+        spawnArcSlashVfx(wp.x, wp.z, aaYaw, 0xfacc15, 5.8);
       } else {
         spawnAaSlashVfx(wp.x, wp.z, txW, tzW, ev.side, tgtKind, Boolean(ev.empowered));
       }
       if (ev.missed) spawnFloatText(txW, 3.2, tzW, "MISS (BLIND)", "#c084fc", 11, 0.85);
+      else if (ev.garen_q && tw) spawnFloatText(tw.x, 3.5, tw.z, tgtKind === "champ" ? "Q SILENCE!" : "Q STRIKE", "#fde047", 12, 0.9);
       else if (ev.empowered && tw && !ev.ranged) spawnFloatText(tw.x, 3.3, tw.z, ev.passive_proc ? "PASSIVE AA" : "EMP AA", "#fb923c", 11, 0.85);
+    } else if (ev.type === "w_hit") {
+      const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : wp;
+      spawnAatroxWHitVfx(anchorW.x, anchorW.z);
+    } else if (ev.type === "w_miss") {
+      spawnAatroxWMissVfx(wp.x, wp.z, ev.blocked_by);
     } else if (ev.type === "w_pull") {
       const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : wp;
       const fromW = ev.from !== undefined ? laneToWorld(ev.from, ev.from_lat || 0.0) : anchorW;
       const toW = ev.to !== undefined ? laneToWorld(ev.to, ev.to_lat || 0.0) : anchorW;
-      spawnAatroxWPullVfx(fromW.x, fromW.z, toW.x, toW.z, anchorW.x, anchorW.z);
-      spawnFloatText(toW.x, 3.6, toW.z, "W PULL!", "#f43f5e", 13, 1.0);
+      spawnAatroxWPullVfx(fromW.x, fromW.z, toW.x, toW.z);
     } else if (ev.type === "w_break") {
       const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : wp;
       spawnAatroxWBreakVfx(anchorW.x, anchorW.z);
@@ -488,7 +551,10 @@ function applyLiveFrameEvents(f) {
     } else if (ev.type === "turret_shot") {
       const fw = laneToWorld(ev.from, ev.from_lat || 0);
       const tw = laneToWorld(ev.to, ev.to_lat || 0);
-      spawnTurretShotVfx(fw.x, fw.z, tw.x, tw.z, ev.turret_side, ev.target_champ);
+      spawnTurretShot(fw.x, fw.z, tw.x, tw.z, ev.turret_side, ev.target_champ);
+      if (ev.target_champ && turretMeshes[ev.turret_side]) {
+        turretMeshes[ev.turret_side].alertTimer = 1.2;
+      }
     } else if (ev.type === "kill") {
       spawnRingVfx(wp.x, wp.z, 0xfacc15, 7.0, 1.1);
     } else if (ev.type === "plate") {
@@ -497,6 +563,8 @@ function applyLiveFrameEvents(f) {
     } else if (ev.type === "level_up") {
       spawnLevelUpVfx(wp.x, wp.z, ev.level || 2, Boolean(ev.first));
       spawnFloatText(wp.x, 4.6, wp.z, `Lv${ev.level}!`, ev.first ? "#fde047" : "#d8b4fe", 15, 1.35);
+    } else if (ev.type === "skill_up") {
+      spawnFloatText(wp.x, 4.1, wp.z, `+${ev.skill} (Lv${ev.rank})`, "#7dd3fc", 12, 1.0);
     } else if (ev.type === "dmg") {
       const col = ev.dtype === "true" ? "#f8fafc" : (ev.turret ? "#facc15" : "#fb7185");
       spawnFloatText(wp.x + (Math.random() - 0.5) * 0.9, 2.7, wp.z, `-${Math.round(ev.dmg)}`, col, ev.dmg >= 140 ? 15 : 12, 0.85);
@@ -515,7 +583,7 @@ function applyLiveFrameEvents(f) {
   const curMinionMap = new Map((f.minions || []).map((m) => [m.uid, m]));
   for (const m of (f.minions || [])) {
     if (!m.atk) continue;
-    const obj = getMinionObj(m);
+    const obj = minionPool.get(m.uid) || getOrCreateMinionObj(m);
     const mw = laneToWorld(m.pos, m.lat || 0);
     let tw = null;
     if (m.atk === "c") {
@@ -538,17 +606,53 @@ function applyLiveFrameEvents(f) {
   }
 }
 
+let lastSkillUpSig = "";
+function updateSkillUpBar(liveMeta, f) {
+  const bar = document.getElementById("skill-up-bar");
+  if (!bar) return;
+  const hc = f && f.champs ? f.champs[HUMAN_SIDE] : null;
+  const pts = liveMeta ? Number(liveMeta.skill_points || 0) : 0;
+  if (!liveMeta || !hc || pts <= 0) {
+    bar.style.display = "none";
+    lastSkillUpSig = "";
+    return;
+  }
+  bar.style.display = "flex";
+  const ptsEl = document.getElementById("skill-up-pts");
+  if (ptsEl) ptsEl.textContent = `+${pts}`;
+  const canLevel = liveMeta.can_level || {};
+  const ranks = hc.ranks || [0, 0, 0, 0];
+  const sig = JSON.stringify({ pts, canLevel, ranks, key: hc.key });
+  if (sig === lastSkillUpSig) return;
+  lastSkillUpSig = sig;
+  const wrap = document.getElementById("skill-up-buttons");
+  wrap.innerHTML = ["Q", "W", "E", "R"].map((sk, idx) => {
+    const ok = Boolean(canLevel[sk]);
+    const r = ranks[idx] || 0;
+    return `<button class="skill-up-btn" data-skill="${sk}" ${ok ? "" : "disabled"} title="Shift+${sk} / Ctrl+${sk}"><img src="${ddSpellImg(hc.key, sk)}" alt="${sk}" /><span>+${sk} (${r}→${r + 1})</span></button>`;
+  }).join("");
+  wrap.querySelectorAll(".skill-up-btn").forEach((b) => {
+    b.onclick = () => sendCmd({ cmd: "level_up", skill: b.dataset.skill });
+  });
+}
+
+let lastShopSig = "";
 function updateShopBar(liveMeta, f) {
   const bar = document.getElementById("shop-bar");
   const hc = f && f.champs ? f.champs[HUMAN_SIDE] : null;
   if (!liveMeta || !hc || !liveMeta.at_fountain) {
     bar.style.display = "none";
+    lastShopSig = "";
     return;
   }
   bar.style.display = "flex";
   document.getElementById("shop-gold").textContent = `${hc.cur_gold || 0}g`;
+  const shopList = liveMeta.shop || [];
+  const sig = JSON.stringify(shopList);
+  if (sig === lastShopSig) return;
+  lastShopSig = sig;
   const wrap = document.getElementById("shop-buttons");
-  wrap.innerHTML = (liveMeta.shop || []).map((opt) => {
+  wrap.innerHTML = shopList.map((opt) => {
     const icon = opt.item_id ? `<img src="${ddItemImg(opt.item_id)}" alt="" />` : "";
     const label = opt.item_id ? `${opt.label}: ${opt.item_name} (${opt.cost}g)` : `${opt.label}: -`;
     return `<button class="shop-item-btn" data-branch="${opt.branch}" ${opt.can_buy ? "" : "disabled"}>${icon}<span>${label}</span></button>`;
@@ -579,6 +683,7 @@ function onLivePacket(pkt) {
   document.getElementById("btn-live-pause").textContent = livePaused ? "Resume (P)" : "Pause (P)";
 
   applyLiveFrameEvents(currFrame);
+  updateSkillUpBar(live, currFrame);
   updateShopBar(live, currFrame);
 
   if (liveTerminated) {
@@ -616,6 +721,16 @@ if (currFrame && currFrame.champs[HUMAN_SIDE]) {
   camera.position.set(hw.x + 6.0, 27.0, hw.z + 27.0);
 }
 
+const projVec = new THREE.Vector3();
+function projectToScreen(wx, wy, wz) {
+  projVec.set(wx, wy, wz).project(camera);
+  return {
+    x: (projVec.x * 0.5 + 0.5) * window.innerWidth,
+    y: (-projVec.y * 0.5 + 0.5) * window.innerHeight,
+    visible: projVec.z < 1.0,
+  };
+}
+
 let lastTs = performance.now();
 function animate(now) {
   requestAnimationFrame(animate);
@@ -633,15 +748,24 @@ function animate(now) {
   // Turrets
   f1.turrets.forEach((t, i) => {
     const tm = turretMeshes[i];
-    tm.grp.visible = t.hp > 0;
-    const danger = t.heat > 0;
-    tm.rangeMat.opacity = danger ? 0.52 : 0.24;
+    const alive = t.hp > 0;
+    tm.grp.visible = alive;
+    if (tm.crystal) {
+      tm.crystal.visible = alive;
+      tm.crystal.rotation.y += dt * 1.8;
+    }
+    if (tm.plates) {
+      tm.plates.forEach((p, pi) => { p.visible = pi < (t.plates || 0); });
+    }
+    if (tm.alertTimer > 0) tm.alertTimer = Math.max(0, tm.alertTimer - dt);
+    const danger = (t.heat || 0) > 0 || tm.alertTimer > 0;
+    tm.rangeMat.opacity = danger ? 0.48 : (alive ? 0.20 : 0.03);
     tm.rangeMat.color.setHex(danger ? 0xfacc15 : (i === 0 ? 0x3b82f6 : 0xef4444));
   });
 
   // Bush transparency + sway
   bushVisuals.forEach((bv, bi) => {
-    const occupied = f1.champs.some((c) => !c.dead && c.pos >= bv.b[0] && c.pos <= bv.b[1] && (c.lat || 0) >= bv.b[2] && (c.lat || 0) <= bv.b[3]);
+    const occupied = f1.champs.some((c) => !c.dead && c.pos >= bv.p0 && c.pos <= bv.p1 && (c.lat || 0) >= bv.l0 && (c.lat || 0) <= bv.l1);
     bv.mat.opacity = occupied ? 0.42 : 0.92;
     bv.tufts.forEach((t, ti) => { t.rotation.x = Math.sin(now * 0.0022 + ti + bi) * 0.07; });
   });
@@ -675,7 +799,11 @@ function animate(now) {
     ch.worldZ = wp.z;
 
     let targetYaw;
-    if (ch.aaTimer > 0 && ch.aaYaw !== null && (c1.e_spin || 0) <= 0) {
+    if ((c1.q_cast || 0) > 0 && c1.q_cast_facing !== undefined) {
+      targetYaw = worldDirToYaw(localFacingToWorldDir(iPos, c1.q_cast_facing));
+    } else if ((c1.w_cast || 0) > 0 && c1.w_cast_facing !== undefined) {
+      targetYaw = worldDirToYaw(localFacingToWorldDir(iPos, c1.w_cast_facing));
+    } else if (ch.aaTimer > 0 && ch.aaYaw !== null && (c1.e_spin || 0) <= 0) {
       targetYaw = ch.aaYaw;
     } else if (!jumpReset && mDist > 0.05 && ch.aaTimer <= 0 && ch.skillTimer <= 0 && (c1.e_spin || 0) <= 0) {
       targetYaw = Math.atan2(-mdz, mdx);
@@ -683,7 +811,7 @@ function animate(now) {
       const useFacing = c1.facing !== undefined ? c1.facing : (side === 0 ? 0 : Math.PI);
       targetYaw = worldDirToYaw(localFacingToWorldDir(iPos, useFacing));
     }
-    ch.worldYaw = jumpReset ? targetYaw : lerpAngle(ch.worldYaw, targetYaw, ch.aaTimer > 0 ? 0.62 : 0.42);
+    ch.worldYaw = (jumpReset || (c1.q_cast || 0) > 0 || (c1.w_cast || 0) > 0) ? targetYaw : lerpAngle(ch.worldYaw, targetYaw, ch.aaTimer > 0 ? 0.62 : 0.42);
 
     // Fog of war: hide enemy champion completely when unseen in an unwarded bush!
     const fogHiddenForHuman = (side === AI_SIDE) && Boolean(c1.hidden) && !c1.dead;
@@ -779,9 +907,12 @@ function animate(now) {
     ch.shieldMesh.position.y = 1.25 + liftY;
     ch.spinGroup.position.y = liftY;
 
+    updateAatroxQTelegraph(side, c1, iPos, wp.x, wp.z, now, fogHiddenForHuman);
+
     if (ch.mixer) {
       ch.mixer.update(dt);
       if (c1.dead) playGlbSlot(ch, "death");
+      else if ((c1.q_cast || 0) > 0) playGlbSlot(ch, "q");
       else if (c1.e_spin > 0) playGlbSlot(ch, "e");
       else if (ch.skillTimer > 0 && ch.lastSkill) playGlbSlot(ch, ch.lastSkill.toLowerCase().slice(0, 1));
       else if (ch.aaTimer > 0) playGlbSlot(ch, "attack");
@@ -789,11 +920,16 @@ function animate(now) {
       else if (moved) playGlbSlot(ch, "run");
       else playGlbSlot(ch, "idle");
     } else {
-      const walkSwing = moved ? Math.sin(now * 0.015) * 0.45 : 0;
+      const walkSwing = (moved && (c1.q_cast || 0) <= 0 && (c1.w_cast || 0) <= 0) ? Math.sin(now * 0.015) * 0.45 : 0;
       ch.leftLeg.rotation.z = walkSwing;
       ch.rightLeg.rotation.z = -walkSwing;
-      if (c1.e_spin > 0) {
+      if (applyAatroxQMotion(ch, c1, liftY, knockTilt)) {
+        // Handled by Aatrox Q1/Q2/Q3 windup & slam motion
+      } else if (applyAatroxWMotion(ch, c1, liftY, knockTilt)) {
+        // Handled by Aatrox W cast & chain-throw motion
+      } else if (c1.e_spin > 0) {
         ch.builtinRig.position.x = 0;
+        ch.builtinRig.rotation.z = 0;
         ch.builtinRig.rotation.y += dt * 15.0;
         ch.weaponPivot.rotation.set(0, 0.8, 0);
         ch.offhandPivot.rotation.set(0, -0.8, 0);
@@ -805,10 +941,12 @@ function animate(now) {
         else { const u = (p - 0.62) / 0.38; wZ = lerp(-1.42, 0.0, u); wY = lerp(1.18, 0.0, u); bodyY = lerp(0.50, 0.0, u); lungeX = lerp(0.40, 0.0, u); }
         ch.builtinRig.position.x = lungeX;
         ch.builtinRig.rotation.y = bodyY;
+        ch.builtinRig.rotation.z = 0;
         ch.weaponPivot.rotation.set(0, wY, wZ);
       } else {
         ch.builtinRig.position.x = 0;
         ch.builtinRig.rotation.y = 0;
+        ch.builtinRig.rotation.z = 0;
         ch.weaponPivot.rotation.set(0, 0, 0);
         ch.offhandPivot.rotation.set(0, 0, 0);
       }
@@ -817,58 +955,42 @@ function animate(now) {
       }
     }
 
-    // Overhead HUD
+    // Overhead HUD (Authentic LoL-style minimal bar: Level + Name, HP + Shield, Resource if any, CC/Channel only)
     const oh = ohEls[side];
     if (c1.dead || fogHiddenForHuman) {
       oh.style.display = "none";
     } else {
-      const scr = projectToScreen(wp.x, 3.35 + liftY * 0.85, wp.z);
+      const scr = projectToScreen(wp.x, 3.15 + liftY * 0.85, wp.z);
       oh.style.display = scr.visible ? "block" : "none";
       oh.style.left = `${scr.x}px`;
       oh.style.top = `${scr.y}px`;
       const hpFrac = Math.max(0, Math.min(1, c1.hp / Math.max(1, c1.max_hp)));
       const shFrac = Math.max(0, Math.min(1 - hpFrac, (c1.shield || 0) / Math.max(1, c1.max_hp)));
-      oh.querySelector(".oh-name").textContent = `Lv${c1.lvl} ${c1.key}${side === HUMAN_SIDE ? " (YOU)" : " (AI)"}`;
-      oh.querySelector(".oh-action").textContent = side === HUMAN_SIDE
-        ? (c1.hidden ? "HIDDEN" : (c1.in_bush ? "BUSH" : ""))
-        : (actionNames[f1.actions[side]] || "");
+      oh.querySelector(".oh-name").textContent = `Lv${c1.lvl} ${c1.key}`;
+      oh.querySelector(".oh-action").textContent = "";
       const hpFill = oh.querySelector(".oh-hp-fill");
       hpFill.style.width = `${hpFrac * 100}%`;
       hpFill.style.background = side === HUMAN_SIDE ? "#22c55e" : "#ef4444";
       const shFill = oh.querySelector(".oh-shield-fill");
       shFill.style.left = `${hpFrac * 100}%`;
       shFill.style.width = `${shFrac * 100}%`;
-      const resFill = oh.querySelector(".oh-res-fill");
-      resFill.style.width = `${c1.max_res > 0 ? Math.max(0, Math.min(100, (c1.res / c1.max_res) * 100)) : 100}%`;
-      resFill.style.background = c1.max_res > 0 ? "#eab308" : "#38bdf8";
-
-      const xpInfo = getXpInfo(c1);
-      const xpBox = oh.querySelector(".oh-xp-box");
-      if (xpBox) {
-        xpBox.classList.toggle("near-lvl", !xpInfo.maxLvl && xpInfo.rem <= 60);
-        xpBox.querySelector(".oh-xp-fill").style.width = `${xpInfo.pct.toFixed(1)}%`;
+      const resBox = oh.querySelector(".oh-res-box");
+      if (c1.max_res > 0) {
+        resBox.style.display = "block";
+        const resFill = oh.querySelector(".oh-res-fill");
+        resFill.style.width = `${Math.max(0, Math.min(100, (c1.res / c1.max_res) * 100))}%`;
+        resFill.style.background = c1.key === "Ambessa" ? "#eab308" : "#38bdf8";
+      } else {
+        resBox.style.display = "none";
       }
 
       const st = [];
-      if (aggroCount[side] > 0) {
-        const tTag = aggroMaxT[side] > 0.05 ? ` (${aggroMaxT[side].toFixed(1)}s)` : "";
-        st.push(`<span class="oh-aggro-pill">AGGRO ×${aggroCount[side]}${tTag}</span>`);
-      }
       if (ch.knockupTimer > 0 || (c1.suppress || 0) > 0) st.push(`<span class="oh-cc-pill">AIRBORNE</span>`);
-      if (c1.hidden) st.push(`<span style="color:#67e8f9;background:rgba(8,51,68,0.85);padding:0 4px;border-radius:3px;">UNSEEN</span>`);
-      else if (c1.in_bush) st.push(`<span style="color:#fde047;">REVEALED</span>`);
-      if (c1.blind > 0) st.push(`<span style="color:#d8b4fe;">BLIND ${c1.blind.toFixed(1)}s</span>`);
-      if (c1.poison > 0) st.push(`<span style="color:#86efac;">POISON</span>`);
-      if (c1.silence > 0) st.push("<span>SILENCED</span>");
-      if (c1.key === "Aatrox" && c1.passive && c1.passive.state === "ready") st.push(`<span class="oh-passive-pill aa">P強化AA</span>`);
-      else if (c1.key === "Garen" && c1.passive && c1.passive.state === "active") st.push(`<span class="oh-passive-pill regen">P回復中</span>`);
-      if (c1.key === "Aatrox" && c1.q_stage > 0) st.push(`<span style="color:#fca5a5;">Q${c1.q_stage + 1} RDY</span>`);
-      const opp1 = f1.champs[1 - side];
-      if (opp1 && opp1.w_tether > 0) st.push(`<span style="color:#fb7185;">CHAINED ${opp1.w_tether.toFixed(1)}s</span>`);
+      if (c1.silence > 0) st.push(`<span class="oh-cc-pill">SILENCED</span>`);
+      if (c1.blind > 0) st.push(`<span style="color:#d8b4fe;">BLIND</span>`);
       if (c1.recall > 0) st.push(`<span>RECALL ${c1.recall.toFixed(1)}s</span>`);
       if (c1.tp > 0) st.push(`<span>TP ${c1.tp.toFixed(1)}s</span>`);
       oh.querySelector(".oh-status").innerHTML = st.join("");
-      updateOverheadSkills(side, c0, c1, tAlpha, lerp(f0.t, f1.t, alpha));
     }
   });
 
@@ -896,7 +1018,7 @@ function animate(now) {
   (f1.minions || []).forEach((m1) => {
     aliveUids.add(m1.uid);
     const m0 = f0MinionMap.get(m1.uid) || m1;
-    const obj = getMinionObj(m1);
+    const obj = getOrCreateMinionObj(m1);
     const wp = laneToWorld(lerp(m0.pos, m1.pos, alpha), lerp(m0.lat || 0, m1.lat || 0, alpha));
     let yaw = worldDirToYaw(curveTangentAt(m1.pos).multiplyScalar(m1.side === 0 ? 1 : -1));
     if (m1.aggro && f1.champs[1 - m1.side] && !f1.champs[1 - m1.side].dead) {
@@ -928,7 +1050,8 @@ function animate(now) {
     obj.dom.style.display = scr.visible ? "block" : "none";
     obj.dom.style.left = `${scr.x}px`;
     obj.dom.style.top = `${scr.y}px`;
-    obj.fill.style.width = `${Math.max(0, Math.min(100, (m1.hp / Math.max(1, m1.max_hp)) * 100))}%`;
+    const mFill = obj.dom.querySelector(".minion-oh-fill");
+    if (mFill) mFill.style.width = `${Math.max(0, Math.min(100, (m1.hp / Math.max(1, m1.max_hp)) * 100))}%`;
     obj.dom.classList.toggle("aggro", Boolean(m1.aggro));
   });
   for (const [uid, obj] of minionPool.entries()) {
@@ -947,7 +1070,7 @@ function animate(now) {
   (f1.traps || []).forEach((tr) => {
     if (tr.side === AI_SIDE && tr.armed) return; // Enemy armed shrooms stay stealthed
     aliveTraps.add(tr.uid);
-    const obj = getTrapObj(tr);
+    const obj = getOrCreateTrapObj(tr);
     const wp = laneToWorld(tr.pos, tr.lat || 0);
     obj.grp.position.set(wp.x, 0, wp.z);
     obj.ring.visible = Boolean(tr.armed);
@@ -959,7 +1082,7 @@ function animate(now) {
   const aliveWards = new Set();
   (f1.wards || []).forEach((w) => {
     aliveWards.add(w.uid);
-    const obj = getWardObj(w);
+    const obj = getOrCreateWardObj(w);
     const wp = laneToWorld(w.pos, w.lat || 0);
     obj.grp.position.set(wp.x, 0, wp.z);
     obj.ring.rotation.z += dt * 0.8;
@@ -968,17 +1091,10 @@ function animate(now) {
     if (!aliveWards.has(uid)) { scene.remove(obj.grp); wardPool.delete(uid); }
   }
 
-  // Aatrox W live tether
+  // Aatrox W live cast/projectile & rectangular tether
   [0, 1].forEach((side) => {
-    const c1 = f1.champs[side];
-    const opp1 = f1.champs[1 - side];
-    if (c1.key === "Aatrox" && (c1.w_tether || 0) > 0 && opp1 && !opp1.dead) {
-      const aw = laneToWorld(c1.w_anchor !== undefined ? c1.w_anchor : opp1.pos, c1.w_anchor_lat || 0);
-      const ow = champObjs[1 - side];
-      updateAatroxWTether(side, aw.x, aw.z, ow.worldX, ow.worldZ, c1.w_tether, now);
-    } else {
-      hideAatroxWTether(side);
-    }
+    updateAatroxWCastAndProj(side, f1.champs[side], now);
+    updateAatroxWTether(side, f1.champs[side], f1.champs[1 - side], champObjs[1 - side], now);
   });
 
   // VFX & Floating Text
@@ -1041,13 +1157,13 @@ function animate(now) {
     lastUiSeq = lastSeq;
     const b = f1.champs[0], r = f1.champs[1];
     document.getElementById("sb-clock").textContent = fmtTime(f1.t);
-    document.getElementById("sb-blue-txt").textContent = `Lv${b.lvl} ${b.key} ${b.kills}/${b.deaths} | ${b.cs} CS | ${b.gold}g`;
-    document.getElementById("sb-red-txt").textContent = `Lv${r.lvl} ${r.key} ${r.kills}/${r.deaths} | ${r.cs} CS | ${r.gold}g`;
+    document.getElementById("sb-blue-txt").textContent = `Lv${b.lvl} ${b.kills}/${b.deaths} · ${b.cs}CS · ${b.gold}g`;
+    document.getElementById("sb-red-txt").textContent = `Lv${r.lvl} ${r.kills}/${r.deaths} · ${r.cs}CS · ${r.gold}g`;
     const gd = b.gold - r.gold;
-    document.getElementById("sb-diff").textContent = `Gold ${gd >= 0 ? "+" : ""}${gd}g`;
+    document.getElementById("sb-diff").textContent = `G ${gd >= 0 ? "+" : ""}${gd}`;
     const xd = (b.xp || 0) - (r.xp || 0);
     const xpEl = document.getElementById("sb-xp-diff");
-    xpEl.textContent = `${b.lvl !== r.lvl ? `Lv${b.lvl}-${r.lvl} • ` : ""}XP ${xd >= 0 ? "+" : ""}${xd}`;
+    xpEl.textContent = `XP ${xd >= 0 ? "+" : ""}${xd}`;
     xpEl.classList.toggle("lead-blue", xd > 0);
     xpEl.classList.toggle("lead-red", xd < 0);
     updateChampHud("hud-blue", b, r, f1.actions[0], true);

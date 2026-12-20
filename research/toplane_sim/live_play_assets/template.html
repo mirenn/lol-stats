@@ -43,11 +43,23 @@ __STYLE_CSS__
         <button class="cam-btn" data-cam="overview">Overview</button>
       </div>
       <div class="btn-row" style="margin-top:4px;">
-        <button class="toggle-btn active" id="btn-aa-range" title="Toggle Champion AA Range Rings">AA Range: ON</button>
+        <button class="toggle-btn active" id="btn-aa-range" title="Toggle Champion AA Range Rings">AA Range</button>
+        <button class="toggle-btn" id="btn-toggle-enemy-hud" title="Show/Hide Opponent Bottom HUD">Enemy HUD</button>
+        <button class="toggle-btn" id="btn-toggle-keys" title="Show/Hide Keybind Guide">Keys ?</button>
       </div>
-      <div class="live-key-guide">
+      <div class="live-meta-btns" style="margin-top:5px;">
+        <button id="btn-live-pause" class="live-action-btn">Pause (P)</button>
+        <button class="speed-btn" data-speed="0.5">0.5x</button>
+        <button class="speed-btn" data-speed="0.75">0.75x</button>
+        <button class="speed-btn active" data-speed="1">1x</button>
+        <button id="btn-live-reset" class="live-action-btn">Reset</button>
+        <button id="btn-live-save" class="live-action-btn primary">Save</button>
+      </div>
+      <div id="live-save-status" class="live-save-status"></div>
+      <div class="live-key-guide collapsed" id="live-key-guide">
         <div><kbd>右クリック</kbd> 移動 / 敵をクリックでAA</div>
         <div><kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd><kbd>R</kbd> スキル（カーソル方向）</div>
+        <div><kbd>Shift/Ctrl+QWER</kbd> スキル上げ（または <kbd>+</kbd>）</div>
         <div><kbd>A</kbd> アタックムーブ &nbsp;<kbd>S</kbd> 停止</div>
         <div><kbd>D/F</kbd> サモナー &nbsp;<kbd>4</kbd> ワード &nbsp;<kbd>B</kbd> リコール</div>
         <div><kbd>Space</kbd> 自キャラ中央 &nbsp;<kbd>P</kbd> 一時停止</div>
@@ -139,37 +151,20 @@ __STYLE_CSS__
     </div>
   </div>
 
-  <!-- Bottom HUD + Fountain Shop + Live Control Bar -->
-  <div class="bottom-dock">
+  <!-- Bottom Compact Player HUD + Skill Level-Up + Fountain Shop -->
+  <div class="bottom-dock" id="bottom-dock">
+    <div id="skill-up-bar" class="skill-up-bar" style="display:none;">
+      <span class="skill-up-title">SKILL UP <span id="skill-up-pts" class="skill-up-pts">+1</span></span>
+      <div id="skill-up-buttons" class="skill-up-buttons"></div>
+    </div>
     <div id="shop-bar" class="shop-bar" style="display:none;">
-      <span class="shop-title">FOUNTAIN SHOP <span id="shop-gold" class="shop-gold">500g</span></span>
+      <span class="shop-title">SHOP <span id="shop-gold" class="shop-gold">500g</span></span>
       <div id="shop-buttons" class="shop-buttons"></div>
     </div>
 
     <div class="hud-pair">
       <div class="champ-hud blue" id="hud-blue"></div>
       <div class="champ-hud red" id="hud-red"></div>
-    </div>
-
-    <div class="live-control-bar">
-      <div class="live-skill-btns">
-        <button class="live-cmd-btn" data-cmd="cast_q" title="Cast Q toward cursor">Q</button>
-        <button class="live-cmd-btn" data-cmd="cast_w" title="Cast W toward cursor">W</button>
-        <button class="live-cmd-btn" data-cmd="cast_e" title="Cast E toward cursor">E</button>
-        <button class="live-cmd-btn" data-cmd="cast_r" title="Cast R toward cursor">R</button>
-        <button class="live-cmd-btn" data-cmd="summoner" title="Summoner Spell (D/F)">D/F</button>
-        <button class="live-cmd-btn" data-cmd="ward" title="Ward Bush (4)">Ward (4)</button>
-        <button class="live-cmd-btn" data-cmd="recall" title="Recall to Fountain (B)">Recall (B)</button>
-      </div>
-      <div class="live-meta-btns">
-        <button id="btn-live-pause" class="live-action-btn">Pause (P)</button>
-        <button class="speed-btn" data-speed="0.5">0.5x</button>
-        <button class="speed-btn" data-speed="0.75">0.75x</button>
-        <button class="speed-btn active" data-speed="1">1x</button>
-        <button id="btn-live-reset" class="live-action-btn">Reset</button>
-        <button id="btn-live-save" class="live-action-btn primary">Save Replay</button>
-        <span id="live-save-status" class="live-save-status"></span>
-      </div>
     </div>
   </div>
 </div>

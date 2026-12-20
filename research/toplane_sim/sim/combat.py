@@ -12,6 +12,7 @@ from .constants import (
     AMBESSA_W_RANGE,
     BLUE_FOUNTAIN_POS,
     BUSH_REVEAL_DURATION,
+    LANE_WIDTH_NORM,
     MINION_AGGRO_RANGE,
     MINION_BODY_RADIUS,
     RED_FOUNTAIN_POS,
@@ -65,7 +66,9 @@ class CombatMixin:
             if c.stats.resource_type == "Mana":
                 c.max_resource += 60.0
                 c.resource = min(c.max_resource, c.resource + 60.0)
-            if c.level - 1 < len(c.skill_order):
+            if c.manual_skill_up:
+                c.unspent_skill_points += 1
+            elif c.level - 1 < len(c.skill_order):
                 self._apply_skill_point(c, c.skill_order[c.level - 1])
             elif c.level in (6, 11) and c.r_rank < 2:
                 self._apply_skill_point(c, "R")
@@ -362,6 +365,8 @@ class CombatMixin:
         victim.shield = 0.0
         victim.recall_channel = 0.0
         victim.tp_channel = 0.0
+        victim.garen_q_buff_rem = 0.0
+        victim.garen_q_ms_rem = 0.0
         victim.e_spin_rem = 0.0
         victim.ambessa_passive_charges = 0
         victim.ambessa_q2_window = 0.0
@@ -373,6 +378,10 @@ class CombatMixin:
         victim.aatrox_passive_cd = 0.0
         victim.aatrox_q_stage = 0
         victim.aatrox_q_window = 0.0
+        victim.aatrox_q_cast_rem = 0.0
+        victim.aatrox_q_cast_qe = False
+        victim.aatrox_w_cast_rem = 0.0
+        victim.aatrox_w_proj_active = False
         victim.aatrox_w_tether_rem = 0.0
         victim.aatrox_r_rem = 0.0
         victim.blind_rem = 0.0
@@ -592,6 +601,9 @@ class CombatMixin:
                 self._face_target(c, target_champ.pos, target_champ.lat)
                 self._reveal_if_in_bush(c)
                 tx, tlat = target_champ.pos, target_champ.lat
+                garen_q_active = c.champion_key == "Garen" and c.garen_q_buff_rem > 0.0
+                if garen_q_active:
+                    c.garen_q_buff_rem = 0.0
                 if c.blind_rem > 0.0:
                     c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                     c.last_aa_target = "champ"
@@ -602,7 +614,8 @@ class CombatMixin:
                         "lat": round(c.lat, 3),
                         "tx": round(tx, 4),
                         "tlat": round(tlat, 3),
-                        "empowered": False,
+                        "empowered": garen_q_active,
+                        **({"garen_q": True} if garen_q_active else {}),
                         "ranged": c.is_ranged(),
                         "target": "champ",
                         "missed": True,
@@ -610,12 +623,17 @@ class CombatMixin:
                     })
                     return
                 emp = (
-                    (c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0)
+                    garen_q_active
+                    or (c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0)
                     or (c.champion_key == "KSante" and c.ksante_mark_rem > 0.0)
                     or (c.champion_key == "Aatrox" and c.aatrox_passive_cd <= 0.0)
                     or (c.champion_key == "Teemo" and c.e_rank > 0)
                 )
-                raw = c.total_ad()
+                raw = (
+                    30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()
+                    if garen_q_active
+                    else c.total_ad()
+                )
                 armor_pen = 0.0
                 aatrox_passive_bonus = 0.0
                 if c.champion_key == "Ambessa":
@@ -657,6 +675,9 @@ class CombatMixin:
                     is_aa=True,
                     armor_pen_pct=armor_pen,
                 )
+                if garen_q_active and not target_champ.is_dead:
+                    ten = target_champ.tenacity_mult()
+                    target_champ.silence_rem = max(target_champ.silence_rem, 1.5 * ten)
                 if c.champion_key == "Teemo" and not target_champ.is_dead:
                     ap = c.total_ap()
                     onhit_magic = (14.0 + 13.0 * (c.e_rank - 1) + 0.30 * ap) if c.e_rank > 0 else 0.0
@@ -697,6 +718,7 @@ class CombatMixin:
                     "tx": round(tx, 4),
                     "tlat": round(tlat, 3),
                     "empowered": emp,
+                    **({"garen_q": True} if garen_q_active else {}),
                     **(
                         {"passive_proc": True}
                         if (c.champion_key == "Aatrox" and aatrox_passive_bonus > 0.0)
@@ -713,6 +735,9 @@ class CombatMixin:
             if dist_2d(c.pos, c.lat, target_minion.pos, target_minion.lat) <= reach:
                 self._face_target(c, target_minion.pos, target_minion.lat)
                 self._reveal_if_in_bush(c)
+                garen_q_active = c.champion_key == "Garen" and c.garen_q_buff_rem > 0.0
+                if garen_q_active:
+                    c.garen_q_buff_rem = 0.0
                 if c.blind_rem > 0.0:
                     c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                     c.last_aa_target = "minion"
@@ -723,15 +748,20 @@ class CombatMixin:
                         "lat": round(c.lat, 3),
                         "tx": round(target_minion.pos, 4),
                         "tlat": round(target_minion.lat, 3),
-                        "empowered": False,
+                        "empowered": garen_q_active,
+                        **({"garen_q": True} if garen_q_active else {}),
                         "ranged": c.is_ranged(),
                         "target": "minion",
                         "missed": True,
                         "dmg": 0.0,
                     })
                     return
-                emp = (c.ambessa_passive_charges > 0) or (c.champion_key == "Teemo" and c.e_rank > 0)
-                dmg = c.total_ad()
+                emp = garen_q_active or (c.ambessa_passive_charges > 0) or (c.champion_key == "Teemo" and c.e_rank > 0)
+                dmg = (
+                    30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()
+                    if garen_q_active
+                    else c.total_ad()
+                )
                 if c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0:
                     dmg += 18.0 + 4.5 * c.level
                     c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
@@ -751,6 +781,7 @@ class CombatMixin:
                     "tx": round(target_minion.pos, 4),
                     "tlat": round(target_minion.lat, 3),
                     "empowered": emp,
+                    **({"garen_q": True} if garen_q_active else {}),
                     "ranged": c.is_ranged(),
                     "target": "minion",
                     "dmg": round(dmg, 1),
@@ -769,16 +800,86 @@ class CombatMixin:
         # Garen E (Judgment) grants Ghosting, ignoring minion unit collision
         if c.e_spin_rem > 0.0 or not (0.20 <= new_pos <= 0.80):
             return new_pos, new_lat
-        hits = [
-            m
-            for m in self.minions
-            if m.hp > 0.0 and dist_2d(m.pos, m.lat, new_pos, new_lat) <= MINION_BODY_RADIUS
-        ]
+
+        half_w = LANE_WIDTH_NORM * 0.5
+        old_x = old_pos
+        old_y = old_lat * half_w
+        vx = new_pos - old_pos
+        vy = (new_lat - old_lat) * half_w
+        move_dist = math.hypot(vx, vy)
+        if move_dist <= 1e-9:
+            return new_pos, new_lat
+
+        r = MINION_BODY_RADIUS
+        seg_len2 = vx * vx + vy * vy
+        hits: list[tuple[float, MinionEntity]] = []
+        for m in self.minions:
+            if m.hp <= 0.0:
+                continue
+            mx = m.pos
+            my = m.lat * half_w
+            # Closest point on movement segment [old -> new] to minion center
+            t = max(0.0, min(1.0, ((mx - old_x) * vx + (my - old_y) * vy) / seg_len2))
+            px = old_x + vx * t
+            py = old_y + vy * t
+            seg_d = math.hypot(px - mx, py - my)
+            if seg_d < r:
+                hits.append((math.hypot(old_x - mx, old_y - my), m))
         if not hits:
             return new_pos, new_lat
-        drag = max(0.62, 1.0 - 0.16 * len(hits))
-        adj_pos = old_pos + (new_pos - old_pos) * drag
-        nearest_m = min(hits, key=lambda m: dist_2d(m.pos, m.lat, new_pos, new_lat))
-        lat_sign = 1.0 if new_lat >= nearest_m.lat else -1.0
-        adj_lat = max(-0.95, min(0.95, new_lat + 0.14 * lat_sign * len(hits)))
-        return max(0.03, min(0.97, adj_pos)), adj_lat
+
+        # Sliding circle collision: no knockback/bounce, just smooth blocking & routing around minions
+        hits.sort(key=lambda item: item[0])
+        drag = max(0.72, 1.0 - 0.08 * min(4, len(hits)))
+        svx = vx * drag
+        svy = vy * drag
+
+        for od, m in hits:
+            mx = m.pos
+            my = m.lat * half_w
+            ox = old_x - mx
+            oy = old_y - my
+            if od > 1e-6:
+                nx, ny = ox / od, oy / od
+            else:
+                # Directly on top of minion center: deflect perpendicular to movement
+                nx, ny = -vy / move_dist, vx / move_dist
+
+            inward = -(svx * nx + svy * ny)
+            if inward > 0.0:
+                gap = max(0.0, od - r)
+                excess = max(0.0, inward - gap)
+                if excess > 0.0:
+                    svx += excess * nx
+                    svy += excess * ny
+                    # Tangent slide when hitting head-on so champion gently skirts around minion
+                    tx, ty = -ny, nx
+                    # Prefer sliding toward the side the champion is already leaning (or inward from walls)
+                    if abs(old_lat) > 0.80:
+                        pref_y = -1.0 if old_lat > 0.0 else 1.0
+                    else:
+                        pref_y = 1.0 if old_lat >= m.lat else -1.0
+                    if ty * pref_y < 0.0 or (abs(ty) < 1e-6 and tx < 0.0):
+                        tx, ty = -tx, -ty
+                    tan_speed = svx * tx + svy * ty
+                    min_slide = 0.65 * excess
+                    if abs(tan_speed) < min_slide:
+                        add_slide = min_slide - abs(tan_speed)
+                        svx += tx * add_slide
+                        svy += ty * add_slide
+            elif od < r:
+                # Already slightly overlapping a minion: nudge gently outward, never faster than walking
+                push = min(r - od, move_dist * 0.25)
+                svx += nx * push
+                svy += ny * push
+
+        # Never move faster than the champion's actual movement step (eliminates repulsion/bounce)
+        out_dist = math.hypot(svx, svy)
+        if out_dist > move_dist:
+            scale = move_dist / out_dist
+            svx *= scale
+            svy *= scale
+
+        adj_pos = max(0.03, min(0.97, old_x + svx))
+        adj_lat = max(-0.95, min(0.95, (old_y + svy) / half_w))
+        return adj_pos, adj_lat
