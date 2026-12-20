@@ -128,6 +128,9 @@ function buildStylizedChampion(champKey, side) {
   offhandPivot.position.set(0.1, 1.25, -0.52);
   rig.add(offhandPivot);
 
+  let aatroxBladeMat = null;
+  let aatroxCoreMat = null;
+
   if (isGaren) {
     const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.45, 8), trimMat);
     hilt.rotation.z = -Math.PI / 2;
@@ -163,15 +166,21 @@ function buildStylizedChampion(champKey, side) {
       const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.50, 8), darkMat);
       hilt.rotation.z = -Math.PI / 2;
       hilt.position.set(0.22, 0, 0);
+      aatroxBladeMat = new THREE.MeshStandardMaterial({
+        color: 0x991b1b, emissive: 0x450a0a, emissiveIntensity: 0.7, metalness: 0.7, roughness: 0.25,
+      });
       const blade = new THREE.Mesh(
         new THREE.BoxGeometry(1.75, 0.10, 0.34),
-        new THREE.MeshStandardMaterial({ color: 0x991b1b, emissive: 0x450a0a, metalness: 0.7, roughness: 0.25 })
+        aatroxBladeMat
       );
       blade.position.set(1.28, 0, 0);
       blade.castShadow = true;
+      aatroxCoreMat = new THREE.MeshStandardMaterial({
+        color: 0xef4444, emissive: 0x991b1b, emissiveIntensity: 0.9, roughness: 0.2,
+      });
       const core = new THREE.Mesh(
         new THREE.BoxGeometry(0.45, 0.13, 0.38),
-        new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0x991b1b, roughness: 0.2 })
+        aatroxCoreMat
       );
       core.position.set(0.62, 0, 0);
       g.add(hilt, core, blade);
@@ -242,6 +251,35 @@ function buildStylizedChampion(champKey, side) {
   spinGroup.visible = false;
   root.add(spinGroup);
 
+  // Champion Passive 3D Aura (Aatrox Deathbringer Stance ready / Garen Perseverance active regen / etc.)
+  const passiveAuraCol = isGaren ? 0x22c55e : (isAatrox ? 0xf97316 : (isKSante ? 0x2dd4bf : (isTeemo ? 0x84cc16 : 0xf59e0b)));
+  const passiveAuraGroup = new THREE.Group();
+  const passiveRingMat = new THREE.MeshBasicMaterial({
+    color: passiveAuraCol,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+  });
+  const passiveOuterRing = new THREE.Mesh(new THREE.RingGeometry(1.24, 1.48, 36), passiveRingMat);
+  passiveOuterRing.rotation.x = -Math.PI / 2;
+  passiveOuterRing.position.y = 0.08;
+  const passiveHaloMat = new THREE.MeshBasicMaterial({
+    color: passiveAuraCol,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+  });
+  const passiveHalo = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.18, 1.32, isGaren ? 1.55 : 0.75, 24, 1, true),
+    passiveHaloMat
+  );
+  passiveHalo.position.y = isGaren ? 0.85 : 0.42;
+  passiveAuraGroup.add(passiveOuterRing, passiveHalo);
+  passiveAuraGroup.visible = false;
+  root.add(passiveAuraGroup);
+
   const startPos = laneToWorld(side === 0 ? 0.27 : 0.73, 0.0);
   scene.add(root);
   return {
@@ -257,6 +295,11 @@ function buildStylizedChampion(champKey, side) {
     offhandPivot,
     shieldMesh,
     spinGroup,
+    passiveAuraGroup,
+    passiveRingMat,
+    passiveHaloMat,
+    aatroxBladeMat,
+    aatroxCoreMat,
     footRing,
     aaRangeRing,
     aaRangeMat,

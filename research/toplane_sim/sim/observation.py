@@ -46,6 +46,45 @@ class ObservationMixin:
                 if len(hist) > self.frame_stack:
                     del hist[self.frame_stack :]
 
+    @staticmethod
+    def _passive_snapshot(c: ChampionState) -> dict[str, Any]:
+        if c.champion_key == "Aatrox":
+            p_max = max(12.0, 22.0 - 0.6 * (c.level - 1))
+            return {
+                "state": "ready" if c.aatrox_passive_cd <= 0.0 else "cd",
+                "cd": round(c.aatrox_passive_cd, 1),
+                "max": round(p_max, 1),
+            }
+        if c.champion_key == "Garen":
+            cd = max(0.0, 8.0 - c.passive_ooc_timer)
+            active = (not c.is_dead) and c.passive_ooc_timer >= 8.0
+            healing = active and c.hp < (c.max_hp - 0.5)
+            return {
+                "state": "active" if healing else ("ready" if active else "cd"),
+                "cd": round(cd, 1),
+                "max": 8.0,
+            }
+        if c.champion_key == "Ambessa":
+            return {
+                "state": "ready" if c.ambessa_passive_charges > 0 else "idle",
+                "stacks": c.ambessa_passive_charges,
+                "max": 3,
+            }
+        if c.champion_key == "KSante":
+            return {
+                "state": "ready" if c.ksante_mark_rem > 0.0 else "idle",
+                "rem": round(c.ksante_mark_rem, 1),
+                "max": 4.0,
+            }
+        if c.champion_key == "Teemo":
+            st = "active" if c.teemo_passive_as_rem > 0.0 else ("ready" if c.in_bush else "idle")
+            return {
+                "state": st,
+                "rem": round(c.teemo_passive_as_rem, 1),
+                "max": 3.0,
+            }
+        return {"state": "idle"}
+
     def _snapshot_replay_frame(self, action_blue: int, action_red: int) -> None:
         self.replay_frames.append(
             {
@@ -102,6 +141,7 @@ class ObservationMixin:
                         "ranged": c.is_ranged(),
                         "aa_range": round(c.aa_range(), 4),
                         "aa_cd": round(c.aa_cd, 2),
+                        "passive": self._passive_snapshot(c),
                         "q_cd": round(c.q_cd, 1),
                         "w_cd": round(c.w_cd, 1),
                         "e_cd": round(c.e_cd, 1),

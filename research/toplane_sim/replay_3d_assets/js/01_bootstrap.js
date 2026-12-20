@@ -43,9 +43,21 @@ function ddChampImg(key) {
 const SPELL_ICON_OVERRIDES = {
   Teemo: { Q: "BlindingDart", W: "MoveQuick", E: "ToxicShot", R: "TeemoRCast" },
 };
+const PASSIVE_META = {
+  Garen: { name: "Perseverance (HP回復)", img: "Garen_Passive.png", kind: "regen" },
+  Aatrox: { name: "Deathbringer Stance (強化AA)", img: "Aatrox_Passive.png", kind: "aa" },
+  Ambessa: { name: "Drakehound's Step (強化AA)", img: "Icon_Ambessa_Passive.png", kind: "stacks" },
+  KSante: { name: "Dauntless Instinct (マーク)", img: "Icons_KSante_P.png", kind: "mark" },
+  Teemo: { name: "Guerrilla Warfare (ステルス/AS)", img: "TeemoPassive.png", kind: "buff" },
+};
 function ddSpellImg(key, letter) {
   const fname = (SPELL_ICON_OVERRIDES[key] && SPELL_ICON_OVERRIDES[key][letter]) || `${key}${letter}`;
   return `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/spell/${fname}.png`;
+}
+function ddPassiveImg(key) {
+  const meta = PASSIVE_META[key];
+  const fname = meta ? meta.img : `${key}_Passive.png`;
+  return `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/passive/${fname}`;
 }
 function ddItemImg(id) {
   return `https://ddragon.leagueoflegends.com/cdn/${DDRAGON_VER}/img/item/${id}.png`;

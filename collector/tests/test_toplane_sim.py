@@ -1823,7 +1823,7 @@ def test_aatrox_replay_q123_sweetspot_and_w_tether_vfx(tmp_path: Path) -> None:
     q_cases = [
         ("Q1", 0.545, 0.500, 0.056, 0.036, 0.056),
         ("Q2", 0.535, 0.500, 0.048, 0.028, 0.048),
-        ("Q3", 0.520, 0.500, 0.034, 0.0, 0.026),
+        ("Q3", 0.520, 0.500, 0.034, 0.0, 0.0125),
     ]
     for skill, a_pos, g_pos, exp_r, exp_min, exp_max in q_cases:
         aatrox.q_cd = 0.0
@@ -1837,6 +1837,9 @@ def test_aatrox_replay_q123_sweetspot_and_w_tether_vfx(tmp_path: Path) -> None:
         assert math.isclose(ev["sweet_min"], exp_min, abs_tol=1e-6)
         assert math.isclose(ev["sweet_max"], exp_max, abs_tol=1e-6)
         assert ev["sweet_spot"] is True
+        if skill == "Q3":
+            assert math.isclose(ev["q_center_offset"], 0.013, abs_tol=1e-6)
+            assert math.isclose(ev["q_radius"], 0.021, abs_tol=1e-6)
         eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.TRADE_Q))
         if skill == "Q1":
             assert eng.replay_frames[-1]["champs"][1]["q_stage"] == 1
@@ -1903,8 +1906,82 @@ def test_aatrox_replay_q123_sweetspot_and_w_tether_vfx(tmp_path: Path) -> None:
         "spawnAatroxWBreakVfx",
         "AATROX_Q_DEFAULTS",
         "CHAINED",
+        "PASSIVE_META",
+        "ddPassiveImg",
+        "computePassiveState",
+        "passiveAuraGroup",
+        "P強化AA",
+        "P回復中",
     ):
         assert marker in html_txt
+    assert "SOLO KILL" not in html_txt
+
+
+def test_replay_3d_passives_and_q3_outer_vs_sweetspot(tmp_path: Path) -> None:
+    eng = TopLaneSimEngine(
+        blue_champ="Garen",
+        red_champ="Aatrox",
+        blue_runes=RUNE_PRESETS["none"],
+        red_runes=RUNE_PRESETS["none"],
+        seed=705,
+        record_replay=True,
+    )
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    eng._grant_xp(garen, 2500)
+    eng._grant_xp(aatrox, 2500)
+
+    # 1. Aatrox Q3 outer non-sweetspot hit (dist 0.030 ahead -> 0.017 from center 0.013 -> > 0.0125, <= 0.021)
+    aatrox.aatrox_q_stage = 2
+    aatrox.q_cd = 0.0
+    aatrox.pos, garen.pos = 0.530, 0.500
+    aatrox.lat = garen.lat = 0.0
+    eng._cast_q(aatrox, garen)
+    q3_outer = next(e for e in reversed(eng._pending_events) if e.get("type") == "cast")
+    assert q3_outer["skill"] == "Q3"
+    assert q3_outer["hit"] is True and q3_outer["sweet_spot"] is False
+
+    # 2. Aatrox passive ready -> proc AA logs passive_proc=True and transitions frame passive state to cd
+    aatrox.aatrox_passive_cd = 0.0
+    garen.passive_ooc_timer = 9.0
+    garen.hp = garen.max_hp * 0.6
+    eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.HOLD_SPACE))
+    fr_before = eng.replay_frames[-1]
+    assert fr_before["champs"][1]["passive"]["state"] == "ready"
+    assert fr_before["champs"][0]["passive"]["state"] == "active"
+
+    aatrox.pos, garen.pos = 0.515, 0.500
+    aatrox.aa_cd = 0.0
+    eng._pending_events.clear()
+    eng._perform_aa(aatrox, garen, None, dt=0.25)
+    aa_ev = next(e for e in eng._pending_events if e.get("type") == "aa")
+    assert aa_ev["empowered"] is True and aa_ev.get("passive_proc") is True
+    eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.POKE_AA))
+    fr_after = eng.replay_frames[-1]
+    assert fr_after["champs"][1]["passive"]["state"] == "cd"
+    assert fr_after["champs"][1]["passive"]["cd"] >= 12.0
+    # Garen took champion damage -> Perseverance interrupted (on 8s OOC cooldown)
+    assert fr_after["champs"][0]["passive"]["state"] == "cd"
+    assert fr_after["champs"][0]["passive"]["cd"] >= 7.5
+
+    # Full-HP Garen with OOC >= 8s reports "ready" (not actively healing)
+    garen.passive_ooc_timer = 8.5
+    garen.hp = garen.max_hp
+    eng._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.HOLD_SPACE))
+    assert eng.replay_frames[-1]["champs"][0]["passive"]["state"] == "ready"
+
+    out_3d = tmp_path / "passives_3d.html"
+    render_replay_3d_html(
+        {
+            "meta": {"blue_champ": "Garen", "red_champ": "Aatrox", "sim_version": SIM_VERSION},
+            "action_names": [],
+            "items": {},
+            "frames": eng.replay_frames,
+        },
+        out_3d,
+    )
+    html_txt = out_3d.read_text(encoding="utf-8")
+    assert "SOLO KILL" not in html_txt
+    assert "PASSIVE AA" in html_txt
 
 
 

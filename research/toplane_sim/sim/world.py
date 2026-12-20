@@ -286,7 +286,7 @@ class WorldStepMixin:
                 return KSANTE_Q_RANGE, KSANTE_E_RANGE, KSANTE_Q_RANGE - 0.008
             if ch.champion_key == "Aatrox":
                 q_r = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_RANGE)[max(0, min(2, ch.aatrox_q_stage))]
-                stand = (0.045, 0.038, 0.022)[max(0, min(2, ch.aatrox_q_stage))]
+                stand = (0.045, 0.038, 0.016)[max(0, min(2, ch.aatrox_q_stage))]
                 return q_r, q_r + AATROX_E_DASH, stand
             if ch.champion_key == "Teemo":
                 return TEEMO_Q_RANGE, TEEMO_AA_RANGE, TEEMO_AA_RANGE * 0.88

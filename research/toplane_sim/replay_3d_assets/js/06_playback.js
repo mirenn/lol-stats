@@ -41,6 +41,8 @@ function updateTargetPanel(f) {
       ? `XP MAX (${xpInfo.xp})`
       : `XP ${xpInfo.cur}/${xpInfo.need} (Lv${c.lvl + 1}まで ${xpInfo.rem})`;
     const tags = [];
+    const pst = computePassiveState(c.key, c.passive, c.passive, 0);
+    if (pst.tagTxt) tags.push(pst.tagTxt);
     tags.push(aaCd > 0.05 ? `AA CD ${aaCd.toFixed(2)}s` : "AA READY");
     if (c.dead) tags.push(`DEAD (${Math.ceil(c.respawn)}s)`);
     if (aggroN > 0) tags.push(`MINION AGGRO ×${aggroN}`);
@@ -351,7 +353,11 @@ function triggerFrameEvents(fIdx) {
       if (ev.missed) {
         spawnFloatText(txW, 3.2, tzW, "MISS (BLIND)", "#c084fc", 11, 0.85);
       } else if (ev.empowered && tw && !ev.ranged) {
-        spawnRingVfx(tw.x, tw.z, 0xf97316, 2.0, 0.38);
+        const atkKey = f.champs && ev.side !== undefined && f.champs[ev.side] ? f.champs[ev.side].key : "";
+        spawnRingVfx(tw.x, tw.z, 0xf97316, ev.passive_proc ? 2.6 : 2.0, 0.42);
+        if (ev.passive_proc || atkKey === "Aatrox") {
+          spawnFloatText(tw.x, 3.6, tw.z, "PASSIVE AA", "#fdba74", 12, 0.9);
+        }
       }
     } else if (ev.type === "trap_detonate") {
       spawnRingVfx(wp.x, wp.z, 0xa855f7, 4.2, 0.85);
@@ -409,7 +415,6 @@ function triggerFrameEvents(fIdx) {
     } else if (ev.type === "bush_aggro_drop") {
       spawnFloatText(wp.x, 3.6, wp.z, "AGGRO DROP", "#4ade80", 13, 1.2);
     } else if (ev.type === "kill") {
-      spawnFloatText(wp.x, 4.2, wp.z, "SOLO KILL!", "#fde047", 19, 1.8);
       spawnRingVfx(wp.x, wp.z, ev.side === 0 ? 0x3b82f6 : 0xef4444, 6.0, 1.0);
     } else if (ev.type === "turret_shot") {
       const pFrom = laneToWorld(ev.from, ev.from_lat || 0.0);
@@ -615,6 +620,38 @@ function animate(now) {
     ch.shieldMesh.visible = !c0.dead && (c0.w_shield > 0 || c0.shield > 1);
     ch.spinGroup.visible = !c0.dead && c0.e_spin > 0;
     if (ch.spinGroup.visible) ch.spinGroup.rotation.y += dt * 13.0;
+    const pState = c0.passive ? c0.passive.state : "idle";
+    const showPassiveAura = !c0.dead && (
+      (c0.key === "Aatrox" && pState === "ready")
+      || (c0.key === "Garen" && pState === "active")
+      || (c0.key === "Ambessa" && (c0.passive?.stacks || 0) > 0)
+      || (c0.key === "KSante" && pState === "ready")
+      || (c0.key === "Teemo" && pState === "active")
+    );
+    if (ch.passiveAuraGroup) {
+      ch.passiveAuraGroup.visible = showPassiveAura;
+      if (showPassiveAura) {
+        const pulse = 0.5 + 0.5 * Math.sin(now * (c0.key === "Garen" ? 0.0045 : 0.0075));
+        ch.passiveRingMat.opacity = 0.48 + 0.38 * pulse;
+        ch.passiveHaloMat.opacity = (c0.key === "Garen" ? 0.18 : 0.14) + 0.16 * pulse;
+        ch.passiveAuraGroup.rotation.y += dt * (c0.key === "Garen" ? 0.9 : 1.6);
+      }
+    }
+    if (ch.aatroxBladeMat && ch.aatroxCoreMat) {
+      const aaReady = !c0.dead && pState === "ready";
+      if (aaReady) {
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.009);
+        ch.aatroxBladeMat.emissive.setHex(0xea580c);
+        ch.aatroxBladeMat.emissiveIntensity = 0.9 + 0.9 * pulse;
+        ch.aatroxCoreMat.emissive.setHex(0xfacc15);
+        ch.aatroxCoreMat.emissiveIntensity = 1.1 + 1.0 * pulse;
+      } else {
+        ch.aatroxBladeMat.emissive.setHex(0x450a0a);
+        ch.aatroxBladeMat.emissiveIntensity = 0.7;
+        ch.aatroxCoreMat.emissive.setHex(0x991b1b);
+        ch.aatroxCoreMat.emissiveIntensity = 0.9;
+      }
+    }
     if (ch.aaTimer > 0) ch.aaTimer = Math.max(0, ch.aaTimer - dt);
     if (ch.skillTimer > 0) ch.skillTimer = Math.max(0, ch.skillTimer - dt);
 
@@ -723,6 +760,11 @@ function animate(now) {
       if (c0.blind > 0) st.push(`<span style="color:#d8b4fe;">BLIND ${c0.blind.toFixed(1)}s</span>`);
       if (c0.poison > 0) st.push(`<span style="color:#86efac;">POISON</span>`);
       if (c0.silence > 0) st.push("<span>SILENCED</span>");
+      if (c0.key === "Aatrox" && c0.passive && c0.passive.state === "ready") {
+        st.push(`<span class="oh-passive-pill aa">P強化AA</span>`);
+      } else if (c0.key === "Garen" && c0.passive && c0.passive.state === "active") {
+        st.push(`<span class="oh-passive-pill regen">P回復中</span>`);
+      }
       if (c0.key === "Aatrox" && c0.q_stage > 0) st.push(`<span style="color:#fca5a5;">Q${c0.q_stage + 1} RDY</span>`);
       const opp0 = f0.champs[1 - side];
       if (opp0 && opp0.w_tether > 0) st.push(`<span style="color:#fb7185;">CHAINED ${opp0.w_tether.toFixed(1)}s</span>`);

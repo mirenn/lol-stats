@@ -489,11 +489,49 @@
     .skill-slot.aa-slot.on-cd {
       border-color: #334155;
     }
+    .skill-slot.aa-slot.aa-emp {
+      border-color: #fb923c;
+      box-shadow: 0 0 7px rgba(249, 115, 22, 0.85);
+    }
     .skill-slot.aa-slot svg {
       width: 17px;
       height: 17px;
       display: block;
     }
+    .skill-slot.passive-slot {
+      border-radius: 50%;
+      border-width: 1.5px;
+      border-color: #475569;
+    }
+    .skill-slot.passive-slot.passive-ready-aa {
+      border-color: #fb923c;
+      box-shadow: 0 0 8px rgba(249, 115, 22, 0.9);
+    }
+    .skill-slot.passive-slot.passive-active-regen {
+      border-color: #4ade80;
+      box-shadow: 0 0 8px rgba(74, 222, 128, 0.92);
+    }
+    .skill-slot.passive-slot.passive-ready-regen {
+      border-color: #22c55e;
+      box-shadow: 0 0 5px rgba(34, 197, 94, 0.65);
+    }
+    .skill-slot.passive-slot.passive-dim img {
+      filter: grayscale(0.65) brightness(0.72);
+    }
+    .skill-slot.passive-slot .p-badge {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 8.5px;
+      font-weight: 900;
+      color: #fef08a;
+      background: rgba(2, 6, 23, 0.42);
+      text-shadow: 0 1px 2px #000;
+    }
+    .skill-slot.passive-slot.passive-active-regen .p-badge { color: #86efac; }
+    .skill-slot.passive-slot .p-badge:empty { display: none; }
     .hud-runes { display: flex; gap: 3px; align-items: center; }
     .hud-rune-slot {
       position: relative;
@@ -538,7 +576,7 @@
     .overhead-bar {
       position: absolute;
       transform: translate(-50%, -100%);
-      width: 162px;
+      width: 184px;
       pointer-events: none;
       will-change: left, top;
     }
@@ -630,7 +668,7 @@
     .oh-skills {
       display: flex;
       justify-content: center;
-      gap: 3px;
+      gap: 2.5px;
       margin-top: 3px;
     }
     .oh-sk {
@@ -657,6 +695,35 @@
     .oh-sk.oh-aa.aa-firing {
       border-color: #fde047;
       box-shadow: 0 0 7px rgba(250, 204, 21, 0.95);
+    }
+    .oh-sk.oh-aa.aa-emp {
+      border-color: #fb923c;
+      box-shadow: 0 0 7px rgba(249, 115, 22, 0.9);
+    }
+    .oh-sk.oh-passive {
+      border-radius: 50%;
+      border-color: #475569;
+    }
+    .oh-sk.oh-passive.passive-ready-aa {
+      border-color: #fb923c;
+      box-shadow: 0 0 8px rgba(249, 115, 22, 0.95);
+    }
+    .oh-sk.oh-passive.passive-active-regen {
+      border-color: #4ade80;
+      box-shadow: 0 0 8px rgba(74, 222, 128, 0.95);
+    }
+    .oh-sk.oh-passive.passive-ready-regen {
+      border-color: #22c55e;
+      box-shadow: 0 0 5px rgba(34, 197, 94, 0.7);
+    }
+    .oh-sk.oh-passive.passive-dim img {
+      filter: grayscale(0.65) brightness(0.72);
+    }
+    .oh-sk.oh-passive .oh-sk-key {
+      left: 50%;
+      transform: translateX(-50%);
+      bottom: 0;
+      font-size: 6.5px;
     }
     .oh-sk img { width: 100%; height: 100%; display: block; }
     .oh-sk.on-cd { border-color: #334155; }
@@ -735,6 +802,25 @@
       border-radius: 3px;
       line-height: 13px;
       box-shadow: 0 0 5px rgba(250, 204, 21, 0.65);
+    }
+    .oh-passive-pill {
+      font-size: 8.5px;
+      font-weight: 900;
+      padding: 0 4px;
+      border-radius: 3px;
+      line-height: 13px;
+    }
+    .oh-passive-pill.aa {
+      background: rgba(154, 52, 18, 0.92);
+      border: 1px solid #fb923c;
+      color: #fef08a;
+      box-shadow: 0 0 5px rgba(249, 115, 22, 0.75);
+    }
+    .oh-passive-pill.regen {
+      background: rgba(20, 83, 45, 0.92);
+      border: 1px solid #4ade80;
+      color: #bbf7d0;
+      box-shadow: 0 0 5px rgba(74, 222, 128, 0.75);
     }
     .oh-rune-div {
       width: 1px;

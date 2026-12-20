@@ -258,7 +258,7 @@ keyEvents.forEach(item => {
   let col = "#e5e7eb";
   if (ev.type === "kill") {
     const who = ev.side === 0 ? REPLAY.meta.blue_champ : REPLAY.meta.red_champ;
-    desc = who + " SOLO KILL";
+    desc = who + " KILL";
     col = ev.side === 0 ? "#60a5fa" : "#f87171";
   } else if (ev.type === "plate") {
     const who = ev.side === 0 ? REPLAY.meta.blue_champ : REPLAY.meta.red_champ;
@@ -511,10 +511,6 @@ function drawFrame(idxFloat) {
       ctx.fillStyle = ev.first ? "#fde047" : "#d8b4fe";
       ctx.font = "bold 12px sans-serif";
       ctx.fillText(`Lv${ev.level}${ev.first ? " 先行!" : "!"}`, px, laneY - 62);
-    } else if (ev.type === "kill") {
-      const px = posToX(ev.pos);
-      ctx.fillStyle = "#facc15"; ctx.font = "bold 16px sans-serif";
-      ctx.fillText("SOLO KILL!", px, 45);
     }
   });
 

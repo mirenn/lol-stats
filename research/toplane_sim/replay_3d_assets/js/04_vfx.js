@@ -55,7 +55,7 @@ function spawnQ2SlamVfx(x, z, worldDir, duration = 0.6) {
 const AATROX_Q_DEFAULTS = {
   Q1: { range: 0.056, sweetMin: 0.036, sweetMax: 0.056 },
   Q2: { range: 0.048, sweetMin: 0.028, sweetMax: 0.048 },
-  Q3: { range: 0.034, sweetMin: 0.0, sweetMax: 0.026 },
+  Q3: { range: 0.034, centerOffset: 0.013, radius: 0.021, sweetMin: 0.0, sweetMax: 0.0125 },
 };
 const AATROX_W_RANGE_NORM = 0.058;
 const AATROX_W_BREAK_NORM = 0.036;
@@ -203,42 +203,55 @@ function spawnAatroxQVfx(x, z, worldYaw, stageKey, ev = {}) {
       flashMat.opacity = (isSweet ? 0.92 : 0.68) * Math.max(0.0, 1.0 - p / 0.36);
     };
   } else {
-    // Circular slam centered on caster with inner circle sweet spot (matches sim dist <= 0.034 / 0.026)
-    const outerRing = new THREE.Mesh(new THREE.RingGeometry(swMaxW, rangeW, 40), baseMat);
+    // Circular slam centered in front of caster with tight inner sweet spot (~60% radius, matching LoL 180/300)
+    const hasOffsetGeom = ev.q_radius !== undefined || ev.q_center_offset !== undefined;
+    const centerOffW = (hasOffsetGeom
+      ? (ev.q_center_offset !== undefined ? ev.q_center_offset : def.centerOffset)
+      : (ev.q_range !== undefined ? 0.0 : def.centerOffset)) * CURVE_LEN;
+    const outerR = (hasOffsetGeom
+      ? (ev.q_radius !== undefined ? ev.q_radius : def.radius)
+      : (ev.q_range !== undefined ? ev.q_range : def.radius)) * CURVE_LEN;
+    const sweetR = Math.min(outerR * 0.92, swMaxW);
+
+    const q3Grp = new THREE.Group();
+    q3Grp.position.set(centerOffW, 0, 0);
+    grp.add(q3Grp);
+
+    const outerRing = new THREE.Mesh(new THREE.RingGeometry(sweetR, outerR, 40), baseMat);
     outerRing.rotation.x = -Math.PI / 2;
     outerRing.position.y = 0.12;
-    grp.add(outerRing);
+    q3Grp.add(outerRing);
 
-    const sweetDisk = new THREE.Mesh(new THREE.CircleGeometry(swMaxW, 40), sweetMat);
+    const sweetDisk = new THREE.Mesh(new THREE.CircleGeometry(sweetR, 40), sweetMat);
     sweetDisk.rotation.x = -Math.PI / 2;
     sweetDisk.position.y = 0.14;
-    grp.add(sweetDisk);
+    q3Grp.add(sweetDisk);
 
-    const outerEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, rangeW - 0.14), rangeW, 44), baseEdgeMat);
+    const outerEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.08, outerR - 0.11), outerR, 44), baseEdgeMat);
     outerEdge.rotation.x = -Math.PI / 2;
     outerEdge.position.y = 0.155;
-    grp.add(outerEdge);
+    q3Grp.add(outerEdge);
 
-    const sweetEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.1, swMaxW - 0.18), swMaxW, 44), sweetEdgeMat);
+    const sweetEdge = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.08, sweetR - 0.12), sweetR, 44), sweetEdgeMat);
     sweetEdge.rotation.x = -Math.PI / 2;
     sweetEdge.position.y = 0.165;
-    grp.add(sweetEdge);
+    q3Grp.add(sweetEdge);
 
-    const shock = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.2, rangeW * 0.72), rangeW, 36), flashMat);
+    const shock = new THREE.Mesh(new THREE.RingGeometry(Math.max(0.15, outerR - 0.16), outerR, 36), flashMat);
     shock.rotation.x = -Math.PI / 2;
     shock.position.y = 0.22;
-    grp.add(shock);
+    q3Grp.add(shock);
 
     let pillar = null;
     if (isSweet) {
-      pillar = new THREE.Mesh(new THREE.CylinderGeometry(swMaxW * 0.18, swMaxW * 0.45, 3.2, 16, 1, true), flashMat);
-      pillar.position.y = 1.6;
-      grp.add(pillar);
+      pillar = new THREE.Mesh(new THREE.CylinderGeometry(sweetR * 0.18, sweetR * 0.45, 3.0, 16, 1, true), flashMat);
+      pillar.position.y = 1.5;
+      q3Grp.add(pillar);
     }
     animExtra = (p) => {
       const f = Math.min(1.0, p / 0.42);
-      shock.scale.setScalar(0.32 + f * 0.80);
-      if (pillar) pillar.scale.set(1.0 + f * 0.35, Math.max(0.1, 1.0 - f * 0.85), 1.0 + f * 0.35);
+      shock.scale.setScalar(0.35 + f * 0.65);
+      if (pillar) pillar.scale.set(1.0 + f * 0.30, Math.max(0.1, 1.0 - f * 0.85), 1.0 + f * 0.30);
       flashMat.opacity = (isSweet ? 0.90 : 0.65) * Math.max(0.0, 1.0 - p / 0.44);
     };
   }

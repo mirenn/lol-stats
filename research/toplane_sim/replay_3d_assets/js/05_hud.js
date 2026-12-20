@@ -31,6 +31,7 @@ const SKILL_FLASH_SEC = 0.6;
 const skillCastTimes = [0, 1].map(() => SKILL_KEYS.map(() => []));
 const aaEventTimes = [[], []];
 const aaResetTimes = [[], []];
+const passiveProcTimes = [[], []];
 {
   const prevCd = [0, 1].map(() => [0, 0, 0, 0]);
   const curMax = [0, 1].map(() => [0, 0, 0, 0]);
@@ -49,6 +50,10 @@ const aaResetTimes = [[], []];
       if (ev.side === undefined || ev.side === null) return;
       if (ev.type === "aa") {
         aaEventTimes[ev.side].push(f.t);
+        const ck = f.champs && f.champs[ev.side] ? f.champs[ev.side].key : "";
+        if (ev.passive_proc || (ev.empowered && (ck === "Aatrox" || ck === "Ambessa" || ck === "KSante"))) {
+          passiveProcTimes[ev.side].push(f.t);
+        }
       } else if (ev.type === "cast" && ev.skill) {
         const i = SKILL_KEYS.indexOf(String(ev.skill).charAt(0).toUpperCase());
         if (i >= 0) skillCastTimes[ev.side][i].push(f.t);
@@ -84,6 +89,21 @@ const metaRunes = REPLAY.meta?.runes || [
 const ohSkillEls = ohEls.map((el, side) => {
   const wrap = el.querySelector(".oh-skills");
   const champKey = frames.length ? frames[0].champs[side].key : "";
+  const pSlotEl = document.createElement("div");
+  pSlotEl.className = "oh-sk oh-passive";
+  pSlotEl.innerHTML = `
+    <img src="${ddPassiveImg(champKey)}" alt="P" />
+    <div class="oh-sk-sweep"></div>
+    <div class="oh-sk-num"></div>
+    <div class="oh-sk-key">P</div>
+    <div class="oh-sk-flash"></div>`;
+  wrap.appendChild(pSlotEl);
+  const passiveSlot = {
+    slot: pSlotEl,
+    sweep: pSlotEl.querySelector(".oh-sk-sweep"),
+    num: pSlotEl.querySelector(".oh-sk-num"),
+    flash: pSlotEl.querySelector(".oh-sk-flash"),
+  };
   const aaSlotEl = document.createElement("div");
   aaSlotEl.className = "oh-sk oh-aa";
   aaSlotEl.innerHTML = `
@@ -134,8 +154,110 @@ const ohSkillEls = ohEls.map((el, side) => {
   };
   if (ksMeta) ksEl = mkRuneSlot(ksMeta, false);
   if (secMeta) secEl = mkRuneSlot(secMeta, true);
-  return { aaSlot, slots, ksEl, secEl, rCfg };
+  return { passiveSlot, aaSlot, slots, ksEl, secEl, rCfg, champKey };
 });
+function computePassiveState(champKey, p0, p1, alpha) {
+  const meta = PASSIVE_META[champKey] || { name: "Passive", kind: "aa" };
+  if (!p0) {
+    return {
+      state: "idle", cls: "", dim: true, onCd: false, empAa: false,
+      frac: 0, numTxt: "", hudBadge: "", cdTxt: "", tagTxt: "",
+      tip: `${champKey} ${meta.name}`,
+    };
+  }
+  const ps = p0;
+  const ps1 = p1 || ps;
+  const st = ps.state || "idle";
+  let cls = "", dim = false, onCd = false, empAa = false;
+  let frac = 0, numTxt = "", hudBadge = "", cdTxt = "", tagTxt = "";
+
+  if (champKey === "Aatrox") {
+    const cdA = ps.cd || 0;
+    const cdB = ps1.cd !== undefined ? ps1.cd : cdA;
+    const cd = cdB <= cdA ? lerp(cdA, cdB, alpha) : cdA;
+    const maxCd = Math.max(1, ps.max || 22.0);
+    if (st === "ready" || cd <= 0.05) {
+      cls = "passive-ready-aa";
+      empAa = true;
+      hudBadge = "RDY";
+      tagTxt = "Passive AA READY";
+    } else {
+      onCd = true;
+      dim = true;
+      frac = Math.min(1, cd / maxCd);
+      numTxt = cd < 1 ? cd.toFixed(1) : String(Math.ceil(cd));
+      cdTxt = numTxt;
+      tagTxt = `Passive CD ${cd.toFixed(1)}s`;
+    }
+  } else if (champKey === "Garen") {
+    const cdA = ps.cd || 0;
+    const cdB = ps1.cd !== undefined ? ps1.cd : cdA;
+    const cd = cdB <= cdA ? lerp(cdA, cdB, alpha) : cdA;
+    const maxCd = Math.max(1, ps.max || 8.0);
+    if (st === "active") {
+      cls = "passive-active-regen";
+      numTxt = "ON";
+      hudBadge = "ON";
+      tagTxt = "Perseverance 回復中";
+    } else if (st === "ready" || cd <= 0.05) {
+      cls = "passive-ready-regen";
+      tagTxt = "Perseverance READY";
+    } else {
+      onCd = true;
+      dim = true;
+      frac = Math.min(1, cd / maxCd);
+      numTxt = cd < 1 ? cd.toFixed(1) : String(Math.ceil(cd));
+      cdTxt = numTxt;
+      tagTxt = `Perseverance CD ${cd.toFixed(1)}s`;
+    }
+  } else if (champKey === "Ambessa") {
+    const stacks = ps.stacks || 0;
+    if (stacks > 0) {
+      cls = "passive-ready-aa";
+      empAa = true;
+      numTxt = String(stacks);
+      hudBadge = `×${stacks}`;
+      tagTxt = `Passive 強化AA ×${stacks}`;
+    } else {
+      dim = true;
+      tagTxt = "Passive 0/3";
+    }
+  } else if (champKey === "KSante") {
+    const remA = ps.rem || 0;
+    const remB = ps1.rem !== undefined ? ps1.rem : remA;
+    const rem = remB <= remA ? lerp(remA, remB, alpha) : remA;
+    if (rem > 0.05) {
+      cls = "passive-ready-aa";
+      empAa = true;
+      numTxt = rem.toFixed(1);
+      hudBadge = rem.toFixed(1);
+      tagTxt = `Passive Mark ${rem.toFixed(1)}s`;
+    } else {
+      dim = true;
+      tagTxt = "Passive Mark OFF";
+    }
+  } else if (champKey === "Teemo") {
+    const remA = ps.rem || 0;
+    const remB = ps1.rem !== undefined ? ps1.rem : remA;
+    const rem = remB <= remA ? lerp(remA, remB, alpha) : remA;
+    if (st === "active" || rem > 0.05) {
+      cls = "passive-active-regen";
+      numTxt = rem.toFixed(1);
+      hudBadge = rem.toFixed(1);
+      tagTxt = `Passive AS ${rem.toFixed(1)}s`;
+    } else if (st === "ready") {
+      cls = "passive-ready-regen";
+      tagTxt = "Passive Bush Stealth";
+    } else {
+      dim = true;
+      tagTxt = "Passive IDLE";
+    }
+  } else {
+    dim = true;
+  }
+  const tip = `${champKey} ${meta.name}${tagTxt ? ` • ${tagTxt}` : ""}`;
+  return { state: st, cls, dim, onCd, empAa, frac, numTxt, hudBadge, cdTxt, tagTxt, tip };
+}
 function computeRuneState(rCfg, rState) {
   const rs = rState || {};
   const ks = rCfg.keystone || "none";
@@ -175,6 +297,17 @@ function computeRuneState(rCfg, rState) {
 }
 function updateOverheadSkills(side, c0, c1, alpha, tNow) {
   const pack = ohSkillEls[side];
+  const pst = computePassiveState(c0.key, c0.passive, c1.passive, alpha);
+  if (pack.passiveSlot) {
+    const ps = pack.passiveSlot;
+    ps.slot.className = `oh-sk oh-passive${pst.onCd ? " on-cd" : ""}${pst.dim ? " passive-dim" : ""}${pst.cls ? " " + pst.cls : ""}`;
+    ps.sweep.style.setProperty("--cdp", `${(pst.frac * 360).toFixed(1)}deg`);
+    ps.num.textContent = pst.numTxt;
+    const pSince = tNow - lastTimeAt(passiveProcTimes[side], tNow + 1e-6);
+    const pFl = pSince >= 0 && pSince < 0.55 ? 1 - pSince / 0.55 : 0;
+    ps.flash.style.opacity = pFl.toFixed(2);
+    ps.slot.style.transform = pFl > 0 ? `scale(${(1 + 0.25 * pFl).toFixed(3)})` : "";
+  }
   if (pack.aaSlot) {
     const aaA = c0.aa_cd || 0;
     const aaB = c1.aa_cd || 0;
@@ -188,6 +321,7 @@ function updateOverheadSkills(side, c0, c1, alpha, tNow) {
     const fl = Math.max(aaFl, rstFl);
     pack.aaSlot.slot.classList.toggle("on-cd", onAaCd);
     pack.aaSlot.slot.classList.toggle("aa-firing", aaFl > 0.15);
+    pack.aaSlot.slot.classList.toggle("aa-emp", pst.empAa);
     const frac = onAaCd && aaMax > 0 ? Math.min(1, aaCd / aaMax) : 0;
     pack.aaSlot.sweep.style.setProperty("--cdp", `${(frac * 360).toFixed(1)}deg`);
     pack.aaSlot.num.textContent = onAaCd ? aaCd.toFixed(1) : "";
@@ -372,7 +506,7 @@ frames.forEach((f, idx) => {
     let col = "#e2e8f0";
     if (ev.type === "kill") {
       const who = ev.side === 0 ? metaBlue : metaRed;
-      desc = `${who} SOLO KILL`;
+      desc = `${who} KILL`;
       col = ev.side === 0 ? "#60a5fa" : "#f87171";
     } else if (ev.type === "plate") {
       const who = ev.side === 0 ? metaBlue : metaRed;
@@ -426,13 +560,20 @@ function updateChampHud(domId, c, opp, actionIdx, isBlue) {
   const actName = c.dead ? `RESPAWN ${Math.ceil(c.respawn)}s` : (actionNames[actionIdx] || "IDLE");
   const hpColor = isBlue ? "#2563eb" : "#dc2626";
   const aaCd = c.aa_cd || 0;
+  const pst = computePassiveState(c.key, c.passive, c.passive, 0);
+  const passiveSlotHtml = `
+    <div class="skill-slot passive-slot${pst.dim ? " passive-dim" : ""}${pst.cls ? " " + pst.cls : ""}" title="${pst.tip}">
+      <img src="${ddPassiveImg(c.key)}" alt="P" />
+      ${pst.onCd ? `<div class="cd-mask">${pst.cdTxt}</div>` : (pst.hudBadge ? `<div class="p-badge">${pst.hudBadge}</div>` : "")}
+      <div class="key-tag">P</div>
+    </div>`;
   const aaSlotHtml = `
-    <div class="skill-slot aa-slot${aaCd > 0.05 ? " on-cd" : ""}" title="${c.key} AA (AS ${(c.as || 0.65).toFixed(2)}/s • CD ${aaCd > 0.05 ? aaCd.toFixed(2) + "s" : "READY"})">
+    <div class="skill-slot aa-slot${aaCd > 0.05 ? " on-cd" : ""}${pst.empAa ? " aa-emp" : ""}" title="${c.key} AA (AS ${(c.as || 0.65).toFixed(2)}/s • CD ${aaCd > 0.05 ? aaCd.toFixed(2) + "s" : "READY"}${pst.empAa ? " • パッシブ強化" : ""})">
       ${AA_SWORD_SVG}
       ${aaCd > 0.05 ? `<div class="cd-mask">${aaCd.toFixed(1)}</div>` : ""}
       <div class="key-tag">AA</div>
     </div>`;
-  const skillsHtml = aaSlotHtml + ["Q", "W", "E", "R"].map((sk) => {
+  const skillsHtml = passiveSlotHtml + aaSlotHtml + ["Q", "W", "E", "R"].map((sk) => {
     const cd = c[`${sk.toLowerCase()}_cd`] || 0;
     return `
       <div class="skill-slot" title="${c.key} ${sk}">

@@ -6,7 +6,10 @@ from .constants import (
     AATROX_E_DASH,
     AATROX_Q1_RANGE,
     AATROX_Q2_RANGE,
+    AATROX_Q3_CENTER_OFFSET,
+    AATROX_Q3_RADIUS,
     AATROX_Q3_RANGE,
+    AATROX_Q3_SWEET_RADIUS,
     AATROX_W_RANGE,
     KSANTE_Q_RANGE,
     LANE_WIDTH_NORM,
@@ -228,7 +231,7 @@ class ChampionKitsMixin:
         stage = max(0, min(2, c.aatrox_q_stage))
         q_ranges = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_RANGE)
         sweet_mins = (0.036, 0.028, 0.0)
-        sweet_maxs = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, 0.026)
+        sweet_maxs = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_SWEET_RADIUS)
         stage_mults = (1.0, 1.25, 1.50)
 
         q_range = q_ranges[stage]
@@ -259,7 +262,7 @@ class ChampionKitsMixin:
             dx = opp.pos - c.pos
             dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
             d_pre = math.hypot(dx, dy)
-            target_dist = (0.045, 0.038, 0.020)[stage]
+            target_dist = (0.045, 0.038, 0.015)[stage]
             step = max(-AATROX_E_DASH, min(AATROX_E_DASH, d_pre - target_dist))
             if d_pre > 1e-5:
                 c.pos = max(0.04, min(0.96, c.pos + (dx / d_pre) * step))
@@ -278,6 +281,12 @@ class ChampionKitsMixin:
         hit = False
         sweet_spot = False
         q1_aligned = True
+        q3_cx = c.pos
+        q3_clat = c.lat
+        if stage == 2:
+            # Q3 slams in a circle centered in front of Aatrox (LoL: 200u offset, 300u outer / 180u sweetspot = 60% radius)
+            q3_cx = c.pos + math.cos(c.facing) * AATROX_Q3_CENTER_OFFSET
+            q3_clat = c.lat + (math.sin(c.facing) * AATROX_Q3_CENTER_OFFSET) / (LANE_WIDTH_NORM * 0.5)
         if stage == 0 and not qe_used and not opp.is_dead and getattr(self, "_subtick_start_pos", None):
             dx = opp.pos - c.pos
             dy = (opp.lat - c.lat) * (LANE_WIDTH_NORM * 0.5)
@@ -286,28 +295,43 @@ class ChampionKitsMixin:
             fwd_proj = dx * cos_f + dy * sin_f
             perp_dist = abs(-dx * sin_f + dy * cos_f)
             q1_aligned = (-0.006 <= fwd_proj <= q_range) and (perp_dist <= 0.022)
-        if not opp.is_dead and dist <= q_range and q1_aligned:
-            hit = True
-            sweet_spot = sweet_mins[stage] <= dist <= sweet_maxs[stage]
-            raw = base_dmg * stage_mult * (1.50 if sweet_spot else 1.0)
-            dealt = self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
-            self._aatrox_vamp_heal(c, dealt)
-            self._apply_eclipse_proc(c, opp)
-            c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - (4.0 if sweet_spot else 2.0))
-            if sweet_spot:
-                ten = opp.tenacity_mult()
-                # Aatrox Q sweet-spot knockup is immune to Tenacity; brief follow-up slow is reduced
-                opp.suppress_rem = max(opp.suppress_rem, 0.25)
-                opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
+        if not opp.is_dead:
+            if stage == 2:
+                d_q3 = dist_2d(q3_cx, q3_clat, opp.pos, opp.lat)
+                in_hit = d_q3 <= AATROX_Q3_RADIUS
+                is_sweet = d_q3 <= AATROX_Q3_SWEET_RADIUS
+            else:
+                in_hit = dist <= q_range and q1_aligned
+                is_sweet = sweet_mins[stage] <= dist <= sweet_maxs[stage]
+            if in_hit:
+                hit = True
+                sweet_spot = is_sweet
+                raw = base_dmg * stage_mult * (1.50 if sweet_spot else 1.0)
+                dealt = self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
+                self._aatrox_vamp_heal(c, dealt)
+                self._apply_eclipse_proc(c, opp)
+                c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - (4.0 if sweet_spot else 2.0))
+                if sweet_spot:
+                    ten = opp.tenacity_mult()
+                    # Aatrox Q sweet-spot knockup is immune to Tenacity; brief follow-up slow is reduced
+                    opp.suppress_rem = max(opp.suppress_rem, 0.25)
+                    opp.slow_rem = max(opp.slow_rem, 0.35 * ten)
 
         minion_dmg = 0.55 * base_dmg * stage_mult
         for m in self.minions:
-            if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= q_range:
-                m.hp -= minion_dmg
-                if m.hp <= 0.0:
-                    self._award_minion_death(m, killer_side=c.side)
+            if m.side != c.side:
+                m_dist = (
+                    dist_2d(m.pos, m.lat, q3_cx, q3_clat)
+                    if stage == 2
+                    else dist_2d(m.pos, m.lat, c.pos, c.lat)
+                )
+                m_lim = AATROX_Q3_RADIUS if stage == 2 else q_range
+                if m_dist <= m_lim:
+                    m.hp -= minion_dmg
+                    if m.hp <= 0.0:
+                        self._award_minion_death(m, killer_side=c.side)
 
-        self._log_replay_event({
+        q_ev: dict[str, object] = {
             "type": "cast",
             "side": c.side,
             "skill": ("Q1", "Q2", "Q3")[stage],
@@ -322,7 +346,11 @@ class ChampionKitsMixin:
             "hit": hit,
             "sweet_spot": sweet_spot,
             "qe_combo": qe_used,
-        })
+        }
+        if stage == 2:
+            q_ev["q_center_offset"] = AATROX_Q3_CENTER_OFFSET
+            q_ev["q_radius"] = AATROX_Q3_RADIUS
+        self._log_replay_event(q_ev)
         if qe_used:
             self._log_replay_event({
                 "type": "dash",
@@ -395,7 +423,7 @@ class ChampionKitsMixin:
                 step = AATROX_E_DASH
                 c.pos = max(0.04, min(0.96, c.pos + dir_x * step))
             else:
-                target_dist = (0.045, 0.038, 0.020)[max(0, min(2, c.aatrox_q_stage))]
+                target_dist = (0.045, 0.038, 0.015)[max(0, min(2, c.aatrox_q_stage))]
                 delta = dist - target_dist
                 step = max(-AATROX_E_DASH, min(AATROX_E_DASH, delta))
                 if dist > 1e-5:

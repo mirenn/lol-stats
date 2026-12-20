@@ -697,6 +697,11 @@ class CombatMixin:
                     "tx": round(tx, 4),
                     "tlat": round(tlat, 3),
                     "empowered": emp,
+                    **(
+                        {"passive_proc": True}
+                        if (c.champion_key == "Aatrox" and aatrox_passive_bonus > 0.0)
+                        else {}
+                    ),
                     "ranged": c.is_ranged(),
                     "target": "champ",
                     "dmg": round(dealt, 1),
