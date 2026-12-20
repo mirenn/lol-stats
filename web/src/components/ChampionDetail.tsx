@@ -54,6 +54,8 @@ function getSmoothedMatchupWinRate(m: MatchupStat, baseWinRatePct: number): numb
   return ((m.wins + 10 * (baseWinRatePct / 100)) / (m.games + 10)) * 100;
 }
 
+const INITIAL_MATCHUP_LIMIT = 10;
+
 const COMP_FILTER_TABS: { key: CompFilterOption; label: string }[] = [
   { key: "all", label: "標準（全試合）" },
   { key: "heavy_ad", label: "対 AD偏重" },
@@ -75,6 +77,8 @@ export function ChampionDetail({
   onSelectOpponent,
 }: ChampionDetailProps) {
   const [matchupQuery, setMatchupQuery] = useState("");
+  const [showAllHardCounters, setShowAllHardCounters] = useState(false);
+  const [showAllEasyMatchups, setShowAllEasyMatchups] = useState(false);
   const [compFilter, setCompFilter] = useState<CompFilterOption>(
     initialCompBucket ?? "all"
   );
@@ -97,6 +101,8 @@ export function ChampionDetail({
 
   useEffect(() => {
     setMatchupQuery("");
+    setShowAllHardCounters(false);
+    setShowAllEasyMatchups(false);
     setCompFilter(initialCompBucket ?? "all");
   }, [detail.championId, activeRole, initialCompBucket]);
 
@@ -146,8 +152,8 @@ export function ChampionDetail({
 
     return {
       filteredMatchups: filtered.sort((a, b) => b.games - a.games),
-      hardCounters: byWorst.slice(0, 6),
-      easyMatchups: byBest.slice(0, 6),
+      hardCounters: byWorst,
+      easyMatchups: byBest,
     };
   }, [roleStats, assets.champions, matchupQuery]);
 
@@ -627,7 +633,7 @@ export function ChampionDetail({
                     一致する対面データがありません。
                   </p>
                 ) : (
-                  filteredMatchups.slice(0, 12).map((m) => (
+                  filteredMatchups.slice(0, 30).map((m) => (
                     <MatchupRow
                       key={m.opponentChampionId}
                       opponentId={m.opponentChampionId}
@@ -642,9 +648,16 @@ export function ChampionDetail({
             ) : (
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-rose-600">
-                    <ShieldAlert className="h-3.5 w-3.5" />
-                    要注意カウンター（不利対面）
+                  <div className="mb-2 flex items-center justify-between gap-1.5 text-xs font-semibold text-rose-600">
+                    <span className="flex items-center gap-1.5">
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      要注意カウンター（不利対面）
+                    </span>
+                    {hardCounters.length > 0 && (
+                      <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                        {hardCounters.length}体
+                      </span>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     {hardCounters.length === 0 ? (
@@ -652,24 +665,55 @@ export function ChampionDetail({
                         不利対面のデータはまだありません。
                       </p>
                     ) : (
-                      hardCounters.map((m) => (
-                        <MatchupRow
-                          key={m.opponentChampionId}
-                          opponentId={m.opponentChampionId}
-                          winRate={m.winRate}
-                          games={m.games}
-                          assets={assets}
-                          onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
-                        />
-                      ))
+                      <>
+                        {(showAllHardCounters
+                          ? hardCounters
+                          : hardCounters.slice(0, INITIAL_MATCHUP_LIMIT)
+                        ).map((m) => (
+                          <MatchupRow
+                            key={m.opponentChampionId}
+                            opponentId={m.opponentChampionId}
+                            winRate={m.winRate}
+                            games={m.games}
+                            assets={assets}
+                            onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                          />
+                        ))}
+                        {hardCounters.length > INITIAL_MATCHUP_LIMIT && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllHardCounters((prev) => !prev)}
+                            className="flex w-full items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900"
+                          >
+                            {showAllHardCounters ? (
+                              <>
+                                <ChevronUp className="h-3.5 w-3.5" />
+                                折りたたむ
+                              </>
+                            ) : (
+                              <>
+                                <ChevronDown className="h-3.5 w-3.5" />
+                                もっと見る（残り{hardCounters.length - INITIAL_MATCHUP_LIMIT}体）
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
 
                 <div>
-                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-blue-600">
-                    <Swords className="h-3.5 w-3.5" />
-                    有利対面
+                  <div className="mb-2 flex items-center justify-between gap-1.5 text-xs font-semibold text-blue-600">
+                    <span className="flex items-center gap-1.5">
+                      <Swords className="h-3.5 w-3.5" />
+                      有利対面
+                    </span>
+                    {easyMatchups.length > 0 && (
+                      <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                        {easyMatchups.length}体
+                      </span>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     {easyMatchups.length === 0 ? (
@@ -677,16 +721,40 @@ export function ChampionDetail({
                         有利対面のデータはまだありません。
                       </p>
                     ) : (
-                      easyMatchups.map((m) => (
-                        <MatchupRow
-                          key={m.opponentChampionId}
-                          opponentId={m.opponentChampionId}
-                          winRate={m.winRate}
-                          games={m.games}
-                          assets={assets}
-                          onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
-                        />
-                      ))
+                      <>
+                        {(showAllEasyMatchups
+                          ? easyMatchups
+                          : easyMatchups.slice(0, INITIAL_MATCHUP_LIMIT)
+                        ).map((m) => (
+                          <MatchupRow
+                            key={m.opponentChampionId}
+                            opponentId={m.opponentChampionId}
+                            winRate={m.winRate}
+                            games={m.games}
+                            assets={assets}
+                            onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                          />
+                        ))}
+                        {easyMatchups.length > INITIAL_MATCHUP_LIMIT && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllEasyMatchups((prev) => !prev)}
+                            className="flex w-full items-center justify-center gap-1 rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900"
+                          >
+                            {showAllEasyMatchups ? (
+                              <>
+                                <ChevronUp className="h-3.5 w-3.5" />
+                                折りたたむ
+                              </>
+                            ) : (
+                              <>
+                                <ChevronDown className="h-3.5 w-3.5" />
+                                もっと見る（残り{easyMatchups.length - INITIAL_MATCHUP_LIMIT}体）
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
