@@ -40,15 +40,17 @@ function buildStylizedChampion(champKey, side) {
   const isDarius = champKey === "Darius";
   const isFiora = champKey === "Fiora";
   const isSett = champKey === "Sett";
+  const isMorde = champKey === "Mordekaiser";
   if (isTeemo) rig.scale.setScalar(0.92);
   if (isDarius) rig.scale.setScalar(1.30);
   if (isSett) rig.scale.setScalar(1.28);
-  const primaryCol = isGaren ? 0x1d4ed8 : (isKSante ? 0x27272a : (isAatrox ? 0x7f1d1d : (isTeemo ? 0x15803d : (isCamille ? 0x334155 : (isDarius ? 0x1c1917 : (isFiora ? 0x312e81 : (isSett ? 0x7c2d12 : 0x991b1b)))))));
-  const trimCol = isGaren ? 0xd97706 : (isKSante ? 0xf59e0b : (isAatrox ? 0xdc2626 : (isTeemo ? 0x84cc16 : (isCamille ? 0x38bdf8 : (isDarius ? 0xb91c1c : (isFiora ? 0xe11d48 : (isSett ? 0xf59e0b : 0xd4af37)))))));
-  const armorMat = new THREE.MeshStandardMaterial({ color: primaryCol, roughness: 0.45, metalness: isTeemo ? 0.1 : (isCamille || isDarius || isFiora ? 0.55 : 0.35) });
+  if (isMorde) rig.scale.setScalar(1.34);
+  const primaryCol = isGaren ? 0x1d4ed8 : (isKSante ? 0x27272a : (isAatrox ? 0x7f1d1d : (isTeemo ? 0x15803d : (isCamille ? 0x334155 : (isDarius ? 0x1c1917 : (isFiora ? 0x312e81 : (isSett ? 0x7c2d12 : (isMorde ? 0x1e293b : 0x991b1b))))))));
+  const trimCol = isGaren ? 0xd97706 : (isKSante ? 0xf59e0b : (isAatrox ? 0xdc2626 : (isTeemo ? 0x84cc16 : (isCamille ? 0x38bdf8 : (isDarius ? 0xb91c1c : (isFiora ? 0xe11d48 : (isSett ? 0xf59e0b : (isMorde ? 0x14b8a6 : 0xd4af37))))))));
+  const armorMat = new THREE.MeshStandardMaterial({ color: primaryCol, roughness: 0.42, metalness: isTeemo ? 0.1 : (isCamille || isDarius || isFiora || isMorde ? 0.65 : 0.35) });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.6, metalness: 0.3 });
   const trimMat = new THREE.MeshStandardMaterial({ color: trimCol, roughness: 0.32, metalness: isTeemo ? 0.25 : 0.75 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: isGaren ? 0xeabf9f : (isKSante ? 0x6f432c : (isAatrox ? 0x991b1b : (isTeemo ? 0xd6b08a : (isCamille ? 0xe2e8f0 : (isDarius ? 0xd4a582 : (isFiora ? 0xf3d5c0 : (isSett ? 0xe6b89c : 0x9c6b4e))))))), roughness: 0.65 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: isGaren ? 0xeabf9f : (isKSante ? 0x6f432c : (isAatrox ? 0x991b1b : (isTeemo ? 0xd6b08a : (isCamille ? 0xe2e8f0 : (isDarius ? 0xd4a582 : (isFiora ? 0xf3d5c0 : (isSett ? 0xe6b89c : (isMorde ? 0x0f766e : 0x9c6b4e)))))))), roughness: 0.65 });
 
   const footRing = new THREE.Mesh(
     new THREE.RingGeometry(0.95, 1.16, 28),
@@ -140,6 +142,7 @@ function buildStylizedChampion(champKey, side) {
   let dariusAxeMat = null;
   let fioraRapierMat = null;
   let settKnuckleMat = null;
+  let mordeMaceMat = null;
 
   if (isGaren) {
     const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.45, 8), trimMat);
@@ -309,6 +312,32 @@ function buildStylizedChampion(champKey, side) {
     collar.rotation.x = Math.PI / 2;
     collar.position.set(0, 1.56, -0.02);
     rig.add(collar);
+  } else if (isMorde) {
+    // Mordekaiser: Nightfall giant iron mace + spectral teal core + horned crown
+    mordeMaceMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      emissive: 0x14b8a6,
+      emissiveIntensity: 0.55,
+      metalness: 0.88,
+      roughness: 0.25,
+    });
+    const maceGroup = new THREE.Group();
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.35, 8), darkMat);
+    shaft.rotation.z = -Math.PI / 2;
+    shaft.position.set(1.05, 0, 0);
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.58, 0.58), mordeMaceMat);
+    head.position.set(2.15, 0, 0);
+    head.castShadow = true;
+    maceGroup.add(shaft, head);
+    weaponPivot.add(maceGroup);
+    const hornGeo = new THREE.ConeGeometry(0.08, 0.42, 6);
+    const hornL = new THREE.Mesh(hornGeo, trimMat);
+    hornL.position.set(0.22, 2.15, 0.05);
+    hornL.rotation.z = -0.35;
+    const hornR = new THREE.Mesh(hornGeo, trimMat);
+    hornR.position.set(-0.22, 2.15, 0.05);
+    hornR.rotation.z = 0.35;
+    rig.add(hornL, hornR);
   } else {
     const makeBlade = () => {
       const g = new THREE.Group();
@@ -354,7 +383,7 @@ function buildStylizedChampion(champKey, side) {
   root.add(spinGroup);
 
   // Champion Passive 3D Aura (Aatrox Deathbringer Stance ready / Garen Perseverance active regen / etc.)
-  const passiveAuraCol = isGaren ? 0x22c55e : (isAatrox ? 0xf97316 : (isKSante ? 0x2dd4bf : (isTeemo ? 0x84cc16 : (isCamille ? 0x38bdf8 : (isDarius ? 0xef4444 : (isFiora ? 0xfbbf24 : (isSett ? 0xf59e0b : 0xf59e0b)))))));
+  const passiveAuraCol = isGaren ? 0x22c55e : (isAatrox ? 0xf97316 : (isKSante ? 0x2dd4bf : (isTeemo ? 0x84cc16 : (isCamille ? 0x38bdf8 : (isDarius ? 0xef4444 : (isFiora ? 0xfbbf24 : (isSett ? 0xf59e0b : (isMorde ? 0x14b8a6 : 0xf59e0b))))))));
   const passiveAuraGroup = new THREE.Group();
   const passiveRingMat = new THREE.MeshBasicMaterial({
     color: passiveAuraCol,
@@ -406,6 +435,7 @@ function buildStylizedChampion(champKey, side) {
     dariusAxeMat,
     fioraRapierMat,
     settKnuckleMat,
+    mordeMaceMat,
     footRing,
     aaRangeRing,
     aaRangeMat,

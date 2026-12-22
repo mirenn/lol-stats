@@ -213,7 +213,8 @@ class CombatMixin:
             dmg *= physical_damage_multiplier(target.total_armor(), armor_pen_pct)
         elif damage_type == "magic":
             mpen = self.champs[attacker_side].magic_pen_flat() if attacker_side is not None else 0.0
-            eff_mr = max(0.0, target.total_mr() - mpen)
+            mpen_pct = self.champs[attacker_side].magic_pen_pct() if attacker_side is not None else 0.0
+            eff_mr = max(0.0, target.total_mr() * (1.0 - mpen_pct) - mpen)
             dmg *= 100.0 / (100.0 + eff_mr)
 
         if damage_type != "true":
@@ -348,8 +349,15 @@ class CombatMixin:
         if target.champion_key == "Sett" and dmg > 0.0:
             target.sett_grit = min(target.max_hp * 0.50, target.sett_grit + dmg)
             target.sett_grit_decay_delay = 4.0
+        if target.champion_key == "Mordekaiser" and dmg > 0.0 and target.morde_w_recast_rem <= 0.0:
+            target.morde_w_store = min(target.max_hp * 0.30, target.morde_w_store + dmg * 0.075)
+            target.morde_w_decay_delay = 4.0
         if attacker_side is not None:
-            self.champs[attacker_side].damage_dealt += dmg
+            att_c = self.champs[attacker_side]
+            att_c.damage_dealt += dmg
+            if att_c.champion_key == "Mordekaiser" and dmg > 0.0 and att_c.morde_w_recast_rem <= 0.0:
+                att_c.morde_w_store = min(att_c.max_hp * 0.30, att_c.morde_w_store + dmg * 0.45)
+                att_c.morde_w_decay_delay = 4.0
 
         if dmg >= 15.0 and not from_minion:
             self._log_replay_event({
@@ -452,6 +460,26 @@ class CombatMixin:
         victim.sett_q_ms_rem = 0.0
         victim.sett_w_cast_rem = 0.0
         victim.sett_w_stored_grit = 0.0
+        victim.morde_p_stacks = 0
+        victim.morde_p_stack_rem = 0.0
+        victim.morde_p_active_rem = 0.0
+        victim.morde_q_cast_rem = 0.0
+        victim.morde_w_store = 0.0
+        victim.morde_w_recast_rem = 0.0
+        victim.morde_e_cast_rem = 0.0
+        victim.morde_r_rem = 0.0
+        victim.morde_r_stat_rem = 0.0
+        victim.morde_stolen_hp = 0.0
+        victim.morde_stolen_ad = 0.0
+        victim.morde_stolen_ap = 0.0
+        victim.morde_stolen_armor = 0.0
+        victim.morde_stolen_mr = 0.0
+        victim.morde_r_debuff_rem = 0.0
+        victim.morde_lost_hp = 0.0
+        victim.morde_lost_ad = 0.0
+        victim.morde_lost_ap = 0.0
+        victim.morde_lost_armor = 0.0
+        victim.morde_lost_mr = 0.0
         victim.spellblade_ready = False
         victim.spellblade_cd = 0.0
         victim.blind_rem = 0.0
@@ -463,6 +491,11 @@ class CombatMixin:
         victim.max_hp = victim.computed_max_hp()
         victim.deaths += 1
         victim.respawn_timer = 12.0 + 2.5 * victim.level
+        if killer_side is not None:
+            kc = self.champs[killer_side]
+            if kc.champion_key == "Mordekaiser" and kc.morde_r_rem > 0.0:
+                kc.morde_r_rem = 0.0
+                kc.morde_r_stat_rem = max(kc.morde_r_stat_rem, victim.respawn_timer)
         victim.pos = BLUE_FOUNTAIN_POS if victim.side == 0 else RED_FOUNTAIN_POS
         victim.lat = 0.0
         victim.in_bush = False
@@ -683,6 +716,7 @@ class CombatMixin:
             or c.darius_q_cast_rem > 0.0
             or c.fiora_w_parry_rem > 0.0
             or c.sett_w_cast_rem > 0.0
+            or c.morde_q_cast_rem > 0.0
         ):
             return
         base_range = c.aa_range()
@@ -957,6 +991,11 @@ class CombatMixin:
                 if lifesteal > 0.0:
                     heal = dealt * lifesteal * (0.6 if c.grievous_rem > 0.0 else 1.0)
                     c.hp = min(c.max_hp, c.hp + heal)
+                if c.champion_key == "Mordekaiser" and not target_champ.is_dead:
+                    morde_onhit = 0.40 * c.total_ap()
+                    if morde_onhit > 0.0:
+                        self._deal_damage_to_champ(c.side, target_champ, morde_onhit, damage_type="magic", trigger_runes=False)
+                    self._add_morde_passive_stack(c, target_champ)
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                 if c.champion_key == "Sett":
                     c.sett_right_punch = not c.sett_right_punch

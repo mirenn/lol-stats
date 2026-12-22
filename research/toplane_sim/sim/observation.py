@@ -126,6 +126,12 @@ class ObservationMixin:
                 "max": round(max_g, 1),
                 "right": c.sett_right_punch,
             }
+        if c.champion_key == "Mordekaiser":
+            return {
+                "state": "active" if c.morde_p_active_rem > 0.0 else ("ready" if c.morde_p_stacks > 0 else "idle"),
+                "stacks": c.morde_p_stacks,
+                "rem": round(c.morde_p_active_rem, 1),
+            }
         return {"state": "idle"}
 
     def _snapshot_replay_frame(self, action_blue: int, action_red: int) -> None:
@@ -292,6 +298,24 @@ class ObservationMixin:
                                 "sett_w_facing": round(c.sett_w_facing, 3),
                             }
                             if c.champion_key == "Sett"
+                            else {}
+                        ),
+                        **(
+                            {
+                                "morde_p_stacks": c.morde_p_stacks,
+                                "morde_p_active": round(c.morde_p_active_rem, 2),
+                                "morde_q_cast": round(c.morde_q_cast_rem, 2),
+                                "morde_q_facing": round(c.morde_q_facing, 3),
+                                "morde_w_store": round(c.morde_w_store, 1),
+                                "morde_w_max": round(c.max_hp * 0.30, 1),
+                                "morde_w_recast": round(c.morde_w_recast_rem, 2),
+                                "morde_e_cast": round(c.morde_e_cast_rem, 2),
+                                "morde_e_facing": round(c.morde_e_facing, 3),
+                                "morde_r_rem": round(c.morde_r_rem, 2),
+                                "morde_r_cx": round(c.morde_r_center_pos, 4),
+                                "morde_r_clat": round(c.morde_r_center_lat, 3),
+                            }
+                            if c.champion_key == "Mordekaiser"
                             else {}
                         ),
                         "ranged": c.is_ranged(),

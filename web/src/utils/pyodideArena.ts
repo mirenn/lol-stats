@@ -78,6 +78,18 @@ export interface ArenaChampFrame {
   sett_q_charges?: number;
   sett_w_cast?: number;
   sett_w_facing?: number;
+  morde_p_stacks?: number;
+  morde_p_active?: number;
+  morde_q_cast?: number;
+  morde_q_facing?: number;
+  morde_w_store?: number;
+  morde_w_max?: number;
+  morde_w_recast?: number;
+  morde_e_cast?: number;
+  morde_e_facing?: number;
+  morde_r_rem?: number;
+  morde_r_cx?: number;
+  morde_r_clat?: number;
   items: number[];
 }
 

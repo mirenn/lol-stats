@@ -54,6 +54,7 @@ const PASSIVE_META = {
   Darius: { name: "Hemorrhage (大出血 / ノクサスの力)", img: "Darius_Icon_Hemorrhage.png", kind: "stacks" },
   Fiora: { name: "Duelist's Dance (急所バイタル)", img: "Fiora_P.png", kind: "mark" },
   Sett: { name: "Pit Grit (左右2連パンチ / 失HP回復)", img: "Sett_P.png", kind: "regen" },
+  Mordekaiser: { name: "Darkness Rise (3ヒット継続範囲魔法ダメージ)", img: "MordekaiserPassive.png", kind: "stacks" },
 };
 function ddSpellImg(key, letter) {
   const fname = (SPELL_ICON_OVERRIDES[key] && SPELL_ICON_OVERRIDES[key][letter]) || `${key}${letter}`;

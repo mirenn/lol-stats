@@ -37,6 +37,7 @@ from .sim.constants import (
     GAREN_Q_RANGE,
     GAREN_R_RANGE,
     LANE_WIDTH_NORM,
+    MORDE_R_RANGE,
     SETT_R_RANGE,
     SIM_VERSION,
     TEEMO_R_RANGE,
@@ -544,7 +545,7 @@ class LiveMatchSession:
                 if cmd == "cast_e" and c.champion_key == "Aatrox":
                     self._cast_human_e(c, opp, aim_pos, aim_lat)
                 continue
-            if c.aatrox_w_cast_rem > 0.0 or c.camille_r_untargetable_rem > 0.0 or c.fiora_w_parry_rem > 0.0 or c.sett_w_cast_rem > 0.0:
+            if c.aatrox_w_cast_rem > 0.0 or c.camille_r_untargetable_rem > 0.0 or c.fiora_w_parry_rem > 0.0 or c.sett_w_cast_rem > 0.0 or c.morde_q_cast_rem > 0.0:
                 continue
             if c.camille_e_wall_rem > 0.0:
                 # Perched on wall: only E2 Wall Dive can be cast
@@ -572,6 +573,7 @@ class LiveMatchSession:
             or c.camille_e_wall_rem > 0.0
             or c.fiora_w_parry_rem > 0.0
             or c.sett_w_cast_rem > 0.0
+            or c.morde_q_cast_rem > 0.0
         ):
             return
 
@@ -591,7 +593,7 @@ class LiveMatchSession:
                         else (
                             FIORA_R_RANGE
                             if c.champion_key == "Fiora"
-                            else (SETT_R_RANGE if c.champion_key == "Sett" else GAREN_R_RANGE)
+                            else (SETT_R_RANGE if c.champion_key == "Sett" else (MORDE_R_RANGE if c.champion_key == "Mordekaiser" else GAREN_R_RANGE))
                         )
                     )
                 )
@@ -699,6 +701,7 @@ class LiveMatchSession:
             or (c.champion_key == "Darius" and c.darius_q_cast_rem > 0.0)
             or (c.champion_key == "Fiora" and c.fiora_w_parry_rem > 0.0)
             or (c.champion_key == "Sett" and c.sett_w_cast_rem > 0.0)
+            or (c.champion_key == "Mordekaiser" and c.morde_q_cast_rem > 0.0)
         ):
             return
         eng._face_target(c, enemy_turret.pos, enemy_turret.lat)
@@ -814,6 +817,10 @@ class LiveMatchSession:
             # Instant self-buff + AA reset, no target needed
             eng._cast_q(c, opp)
             return
+        if c.champion_key == "Mordekaiser":
+            eng._face_target(c, aim_pos, aim_lat)
+            eng._start_morde_q_cast(c, opp, facing=c.facing)
+            return
         eng._face_target(c, aim_pos, aim_lat)
         eng._cast_q(c, opp)
 
@@ -860,6 +867,10 @@ class LiveMatchSession:
             eng._face_target(c, aim_pos, aim_lat)
             eng._cast_e_sett(c, opp, facing=c.facing)
             return
+        if c.champion_key == "Mordekaiser":
+            eng._face_target(c, aim_pos, aim_lat)
+            eng._start_morde_e_cast(c, opp, facing=c.facing)
+            return
         eng._face_target(c, aim_pos, aim_lat)
         eng._cast_e(c, opp)
 
@@ -867,7 +878,7 @@ class LiveMatchSession:
         eng = self.engine
         if c.r_rank <= 0 or c.r_cd > 0.0 or c.silence_rem > 0.0:
             return
-        if c.champion_key in ("Garen", "Camille", "Darius", "Fiora", "Sett"):
+        if c.champion_key in ("Garen", "Camille", "Darius", "Fiora", "Sett", "Mordekaiser"):
             r_reach = (
                 CAMILLE_R_RANGE
                 if c.champion_key == "Camille"
@@ -877,7 +888,7 @@ class LiveMatchSession:
                     else (
                         FIORA_R_RANGE
                         if c.champion_key == "Fiora"
-                        else (SETT_R_RANGE if c.champion_key == "Sett" else GAREN_R_RANGE)
+                        else (SETT_R_RANGE if c.champion_key == "Sett" else (MORDE_R_RANGE if c.champion_key == "Mordekaiser" else GAREN_R_RANGE))
                     )
                 )
             )

@@ -938,6 +938,21 @@ function applyLiveFrameEvents(f) {
       } else if (castChamp === "Sett" && ev.skill === "R") {
         spawnSettRSlamVfx(tw.x, tw.z);
         spawnFloatText(tw.x, 4.7, tw.z, "THE SHOW STOPPER!!", "#fb923c", 15, 1.2);
+      } else if (castChamp === "Mordekaiser" && ev.skill === "Q") {
+        spawnMordeQSlamVfx(wp.x, wp.z, wYaw, Boolean(ev.isolated));
+        if (ev.hit && ev.isolated) spawnFloatText(tw.x, 4.2, tw.z, `ISOLATED Q! (${Math.round(ev.dmg || 0)})`, "#5eead4", 14, 1.05);
+      } else if (castChamp === "Mordekaiser" && ev.skill === "W") {
+        spawnRingVfx(wp.x, wp.z, 0x2dd4bf, 2.8, 0.45);
+      } else if (castChamp === "Mordekaiser" && ev.skill === "W_recast") {
+        spawnRingVfx(wp.x, wp.z, 0x34d399, 2.6, 0.42);
+        spawnFloatText(wp.x, 3.8, wp.z, `+${Math.round(ev.healed || 0)} HP`, "#34d399", 13, 0.95);
+      } else if (castChamp === "Mordekaiser" && ev.skill === "E") {
+        spawnMordeEGraspVfx(wp.x, wp.z, wYaw);
+        if (ev.hit) spawnFloatText(tw.x, 4.0, tw.z, "DEATH'S GRASP!", "#2dd4bf", 13, 0.95);
+      } else if (castChamp === "Mordekaiser" && ev.skill === "R") {
+        const rcp = laneToWorld(ev.cx || ev.pos, ev.clat || 0);
+        spawnMordeRRealmVfx(rcp.x, rcp.z);
+        spawnFloatText(tw.x, 4.7, tw.z, "REALM OF DEATH!!", "#5eead4", 15, 1.25);
       } else if (ev.skill === "Q" || ev.skill === "Q1") {
         if (castChamp === "Teemo") {
           spawnAaDartVfx(wp.x, wp.z, tw.x, tw.z, 0xc084fc, 0.24, 0.28);
@@ -1462,6 +1477,18 @@ function animate(now) {
         ch.settKnuckleMat.emissiveIntensity = 0.4;
       }
     }
+    if (ch.mordeMaceMat) {
+      if ((c1.morde_r_rem || 0) > 0) {
+        ch.mordeMaceMat.emissive.setHex(0x5eead4);
+        ch.mordeMaceMat.emissiveIntensity = 2.0;
+      } else if ((c1.morde_p_active || 0) > 0 || (c1.morde_q_cast || 0) > 0) {
+        ch.mordeMaceMat.emissive.setHex(0x2dd4bf);
+        ch.mordeMaceMat.emissiveIntensity = 1.4;
+      } else {
+        ch.mordeMaceMat.emissive.setHex(0x14b8a6);
+        ch.mordeMaceMat.emissiveIntensity = 0.55;
+      }
+    }
 
     if (ch.aaTimer > 0) ch.aaTimer = Math.max(0, ch.aaTimer - dt);
     if (ch.skillTimer > 0) ch.skillTimer = Math.max(0, ch.skillTimer - dt);
@@ -1495,6 +1522,7 @@ function animate(now) {
     const owp = laneToWorld(oppC1.pos, oppC1.lat || 0);
     updateFioraVisuals(side, c1, oppC1, wp.x, wp.z, owp.x, owp.z, now, fogHiddenForHuman);
     updateSettVisuals(side, c1, wp.x, wp.z, now, fogHiddenForHuman);
+    updateMordeVisuals(side, c1, wp.x, wp.z, now, fogHiddenForHuman);
 
     if (ch.mixer) {
       ch.mixer.update(dt);

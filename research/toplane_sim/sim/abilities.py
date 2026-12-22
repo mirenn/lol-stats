@@ -98,6 +98,9 @@ class AbilitiesMixin:
         if c.champion_key == "Sett":
             self._cast_q_sett(c)
             return
+        if c.champion_key == "Mordekaiser":
+            self._start_morde_q_cast(c, opp)
+            return
         if c.champion_key == "Garen":
             if c.resource < c.kit.q_cost:
                 return
@@ -213,6 +216,9 @@ class AbilitiesMixin:
         if c.champion_key == "Sett":
             self._start_sett_w_cast(c, self.champs[1 - c.side])
             return
+        if c.champion_key == "Mordekaiser":
+            self._cast_w_mordekaiser(c)
+            return
         if c.resource < c.kit.w_cost:
             return
         c.resource -= c.kit.w_cost
@@ -263,6 +269,9 @@ class AbilitiesMixin:
             return
         if c.champion_key == "Sett":
             self._cast_e_sett(c, opp)
+            return
+        if c.champion_key == "Mordekaiser":
+            self._start_morde_e_cast(c, opp)
             return
         if c.resource < c.kit.e_cost:
             return
@@ -370,6 +379,8 @@ class AbilitiesMixin:
             self._cast_r_fiora(c, opp)
         elif c.champion_key == "Sett":
             self._cast_r_sett(c, opp)
+        elif c.champion_key == "Mordekaiser":
+            self._cast_r_mordekaiser(c, opp)
         else:
             if dist > R_AMBESSA_RANGE:
                 return

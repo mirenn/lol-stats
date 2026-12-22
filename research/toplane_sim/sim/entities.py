@@ -225,6 +225,31 @@ class ChampionState:
     sett_w_cast_rem: float = 0.0
     sett_w_facing: float = 0.0
     sett_w_stored_grit: float = 0.0
+    morde_p_stacks: int = 0
+    morde_p_stack_rem: float = 0.0
+    morde_p_active_rem: float = 0.0
+    morde_q_cast_rem: float = 0.0
+    morde_q_facing: float = 0.0
+    morde_w_store: float = 0.0
+    morde_w_decay_delay: float = 0.0
+    morde_w_recast_rem: float = 0.0
+    morde_e_cast_rem: float = 0.0
+    morde_e_facing: float = 0.0
+    morde_r_rem: float = 0.0
+    morde_r_center_pos: float = 0.5
+    morde_r_center_lat: float = 0.0
+    morde_r_stat_rem: float = 0.0
+    morde_stolen_hp: float = 0.0
+    morde_stolen_ad: float = 0.0
+    morde_stolen_ap: float = 0.0
+    morde_stolen_armor: float = 0.0
+    morde_stolen_mr: float = 0.0
+    morde_r_debuff_rem: float = 0.0
+    morde_lost_hp: float = 0.0
+    morde_lost_ad: float = 0.0
+    morde_lost_ap: float = 0.0
+    morde_lost_armor: float = 0.0
+    morde_lost_mr: float = 0.0
     spellblade_ready: bool = False
     spellblade_cd: float = 0.0
     iceborn_cd: float = 0.0
@@ -308,21 +333,30 @@ class ChampionState:
 
     def total_ap(self) -> float:
         ap = sum(ITEMS[iid].ap for iid in self.items if iid in ITEMS)
-        if self.champion_key == "Teemo":
+        if self.champion_key in ("Teemo", "Mordekaiser"):
             if self.runes.shard_offense == "adaptive":
                 ap += 9.0
             if self.runes.shard_flex == "adaptive":
                 ap += 9.0
             if self.conq_stacks > 0:
                 ap += (1.8 + 0.2 * (self.level - 1)) * self.conq_stacks
+        if self.morde_r_stat_rem > 0.0:
+            ap += self.morde_stolen_ap
+        if self.morde_r_debuff_rem > 0.0:
+            ap = max(0.0, ap - self.morde_lost_ap)
         return ap
 
     def magic_pen_flat(self) -> float:
         return sum(ITEMS[iid].magic_pen_flat for iid in self.items if iid in ITEMS)
 
+    def magic_pen_pct(self) -> float:
+        if self.champion_key == "Mordekaiser" and self.e_rank > 0:
+            return 0.05 + 0.025 * (self.e_rank - 1)
+        return 0.0
+
     def bonus_ad(self) -> float:
         ad = sum(ITEMS[iid].ad for iid in self.items if iid in ITEMS)
-        if self.champion_key != "Teemo":
+        if self.champion_key not in ("Teemo", "Mordekaiser"):
             if self.runes.shard_offense == "adaptive":
                 ad += 5.4
             if self.runes.shard_flex == "adaptive":
@@ -342,6 +376,10 @@ class ChampionState:
         ad = self.base_ad() + self.bonus_ad()
         if self.champion_key == "Aatrox" and self.aatrox_r_rem > 0.0:
             ad *= 1.0 + 0.20 + 0.10 * max(0, self.r_rank - 1)
+        if self.morde_r_stat_rem > 0.0:
+            ad += self.morde_stolen_ad
+        if self.morde_r_debuff_rem > 0.0:
+            ad = max(1.0, ad - self.morde_lost_ad)
         return ad
 
     def bonus_hp(self) -> float:
@@ -358,7 +396,11 @@ class ChampionState:
     def computed_max_hp(self) -> float:
         raw_max = lol_stat_at_level(self.stats.hp, self.stats.hp_per_level, self.level) + self.bonus_hp()
         if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
-            return raw_max * 0.65
+            raw_max *= 0.65
+        if self.morde_r_stat_rem > 0.0:
+            raw_max += self.morde_stolen_hp
+        if self.morde_r_debuff_rem > 0.0:
+            raw_max = max(100.0, raw_max - self.morde_lost_hp)
         return raw_max
 
     def garen_w_resists(self) -> float:
@@ -391,6 +433,10 @@ class ChampionState:
     def total_armor(self) -> float:
         base = lol_stat_at_level(self.stats.armor, self.stats.armor_per_level, self.level)
         total = base + self.bonus_armor()
+        if self.morde_r_stat_rem > 0.0:
+            total += self.morde_stolen_armor
+        if self.morde_r_debuff_rem > 0.0:
+            total = max(0.0, total - self.morde_lost_armor)
         if self.armor_shred_rem > 0.0:
             total *= 0.75
         if self.cleaver_shred_rem > 0.0:
@@ -399,7 +445,12 @@ class ChampionState:
 
     def total_mr(self) -> float:
         base = lol_stat_at_level(self.stats.mr, self.stats.mr_per_level, self.level)
-        return base + self.bonus_mr()
+        total = base + self.bonus_mr()
+        if self.morde_r_stat_rem > 0.0:
+            total += self.morde_stolen_mr
+        if self.morde_r_debuff_rem > 0.0:
+            total = max(0.0, total - self.morde_lost_mr)
+        return total
 
     def ability_haste(self) -> float:
         ah = sum(ITEMS[iid].ability_haste for iid in self.items if iid in ITEMS)
@@ -454,6 +505,8 @@ class ChampionState:
             ms *= 1.0 + 0.20 + 0.10 * self.r_rank
         if self.champion_key == "Sett" and self.sett_q_ms_rem > 0.0:
             ms *= 1.30
+        if self.champion_key == "Mordekaiser" and self.morde_p_active_rem > 0.0:
+            ms *= 1.0 + (0.09 if self.level >= 11 else (0.06 if self.level >= 6 else 0.03))
         if self.pr_active_rem > 0.0:
             ms *= 1.0 + (0.25 + 0.012 * (self.level - 1))
         if self.slow_rem > 0.0:

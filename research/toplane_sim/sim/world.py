@@ -38,6 +38,10 @@ from .constants import (
     LANE_WIDTH_NORM,
     MELEE_RANGE,
     MINION_AGGRO_RANGE,
+    MORDE_E_RANGE,
+    MORDE_P_RADIUS,
+    MORDE_Q_RANGE,
+    MORDE_R_RADIUS,
     RED_TURRET_POS,
     SETT_E_RANGE,
     SETT_W_RANGE,
@@ -106,6 +110,7 @@ class WorldStepMixin:
             or c.camille_r_untargetable_rem > 0.0
             or c.fiora_w_parry_rem > 0.0
             or c.sett_w_cast_rem > 0.0
+            or c.morde_q_cast_rem > 0.0
         ):
             return
 
@@ -314,6 +319,7 @@ class WorldStepMixin:
                         or (c.champion_key == "Darius" and c.darius_q_cast_rem > 0.0)
                         or (c.champion_key == "Fiora" and c.fiora_w_parry_rem > 0.0)
                         or (c.champion_key == "Sett" and c.sett_w_cast_rem > 0.0)
+                        or (c.champion_key == "Mordekaiser" and c.morde_q_cast_rem > 0.0)
                     )
                     if can_aa_turret and dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= c.aa_range() + 0.02 and c.aa_cd <= 0.0:
                         garen_q_active = c.champion_key == "Garen" and c.garen_q_buff_rem > 0.0
@@ -383,6 +389,8 @@ class WorldStepMixin:
                 return FIORA_Q_DASH + FIORA_Q_STRIKE_RANGE * 0.85, FIORA_E_RANGE, MELEE_RANGE * 0.85
             if ch.champion_key == "Sett":
                 return MELEE_RANGE * 1.1, SETT_E_RANGE, MELEE_RANGE * 0.85
+            if ch.champion_key == "Mordekaiser":
+                return MORDE_Q_RANGE, MORDE_E_RANGE, MELEE_RANGE * 0.90
             return GAREN_Q_RANGE, GAREN_E_RANGE, MELEE_RANGE * 0.9
 
         if action == Action.POKE_AA:
@@ -1231,6 +1239,76 @@ class WorldStepMixin:
             c.sett_grit_decay_delay = max(0.0, c.sett_grit_decay_delay - dt)
         elif c.sett_grit > 0.0:
             c.sett_grit = max(0.0, c.sett_grit - (c.max_hp * 0.50) * 0.30 * dt)
+
+        # Mordekaiser timers (P Darkness Rise aura, Q/E delays, W shield/decay, R Realm & stolen stats)
+        if c.morde_q_cast_rem > 0.0:
+            c.morde_q_cast_rem = max(0.0, c.morde_q_cast_rem - dt)
+            if c.morde_q_cast_rem <= 0.0 and not c.is_dead:
+                self._resolve_morde_q_impact(c, opp)
+        if c.morde_e_cast_rem > 0.0:
+            c.morde_e_cast_rem = max(0.0, c.morde_e_cast_rem - dt)
+            if c.morde_e_cast_rem <= 0.0 and not c.is_dead:
+                self._resolve_morde_e_impact(c, opp)
+        if c.morde_p_stack_rem > 0.0:
+            c.morde_p_stack_rem = max(0.0, c.morde_p_stack_rem - dt)
+            if c.morde_p_stack_rem <= 0.0:
+                c.morde_p_stacks = 0
+        if c.morde_p_active_rem > 0.0:
+            c.morde_p_active_rem = max(0.0, c.morde_p_active_rem - dt)
+            if not c.is_dead:
+                pct_max = 0.01 + 0.04 * (min(18, max(1, c.level)) - 1) / 17.0
+                base_dps = 5.0 + 0.30 * c.total_ap()
+                if not opp.is_dead and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= MORDE_P_RADIUS:
+                    aura_dmg = (base_dps + pct_max * opp.max_hp) * dt
+                    self._deal_damage_to_champ(c.side, opp, aura_dmg, damage_type="magic", trigger_runes=False, is_dot=True)
+                for m in self.minions:
+                    if m.side != c.side and m.hp > 0.0 and dist_2d(c.pos, c.lat, m.pos, m.lat) <= MORDE_P_RADIUS:
+                        m.hp -= base_dps * dt
+                        if m.hp <= 0.0:
+                            self._award_minion_death(m, killer_side=c.side)
+        if c.morde_w_recast_rem > 0.0:
+            c.morde_w_recast_rem = max(0.0, c.morde_w_recast_rem - dt)
+            if c.morde_w_recast_rem <= 0.0 or c.shield <= 0.0:
+                c.morde_w_recast_rem = 0.0
+                if c.w_rank > 0 and c.w_cd <= 0.0:
+                    c.w_cd = c.kit.w_cd[c.w_rank - 1] * c.cdr_mult()
+        if c.morde_w_decay_delay > 0.0:
+            c.morde_w_decay_delay = max(0.0, c.morde_w_decay_delay - dt)
+        elif c.morde_w_store > 0.0:
+            c.morde_w_store = max(0.0, c.morde_w_store - c.max_hp * 0.008 * dt)
+        if c.morde_r_rem > 0.0:
+            c.morde_r_rem = max(0.0, c.morde_r_rem - dt)
+            if c.is_dead or opp.is_dead:
+                c.morde_r_rem = 0.0
+            elif c.morde_r_rem > 0.0:
+                half_w = LANE_WIDTH_NORM * 0.5
+                for unit in (c, opp):
+                    dx_r = unit.pos - c.morde_r_center_pos
+                    dy_r = (unit.lat - c.morde_r_center_lat) * half_w
+                    d_r = math.hypot(dx_r, dy_r)
+                    if d_r > MORDE_R_RADIUS:
+                        sc_r = MORDE_R_RADIUS / max(1e-6, d_r)
+                        unit.pos = max(0.03, min(0.97, c.morde_r_center_pos + dx_r * sc_r))
+                        unit.lat = max(-0.95, min(0.95, c.morde_r_center_lat + (dy_r * sc_r) / half_w))
+        if c.morde_r_stat_rem > 0.0:
+            c.morde_r_stat_rem = max(0.0, c.morde_r_stat_rem - dt)
+            if c.morde_r_stat_rem <= 0.0:
+                c.morde_stolen_hp = 0.0
+                c.morde_stolen_ad = 0.0
+                c.morde_stolen_ap = 0.0
+                c.morde_stolen_armor = 0.0
+                c.morde_stolen_mr = 0.0
+                c.max_hp = c.computed_max_hp()
+                c.hp = min(c.hp, c.max_hp)
+        if c.morde_r_debuff_rem > 0.0:
+            c.morde_r_debuff_rem = max(0.0, c.morde_r_debuff_rem - dt)
+            if c.morde_r_debuff_rem <= 0.0:
+                c.morde_lost_hp = 0.0
+                c.morde_lost_ad = 0.0
+                c.morde_lost_ap = 0.0
+                c.morde_lost_armor = 0.0
+                c.morde_lost_mr = 0.0
+                c.max_hp = c.computed_max_hp()
 
         # Recall / TP channels
         if c.recall_channel > 0.0:

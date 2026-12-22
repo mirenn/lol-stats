@@ -20,7 +20,7 @@ import {
   type ArenaLivePacket,
 } from "../utils/pyodideArena";
 
-const CHAMPS = ["Garen", "Ambessa", "Aatrox", "KSante", "Teemo", "Camille", "Darius", "Fiora", "Sett"] as const;
+const CHAMPS = ["Garen", "Ambessa", "Aatrox", "KSante", "Teemo", "Camille", "Darius", "Fiora", "Sett", "Mordekaiser"] as const;
 
 const TOP_BUSHES: Array<[number, number, number, number]> = [
   [0.405, 0.455, -1.0, -0.58],
@@ -575,6 +575,42 @@ export function BrowserArenaView({
           ctx.fillRect(0, -wHalf, wLen, wHalf * 2);
           ctx.fillStyle = "rgba(254, 240, 138, 0.62)";
           ctx.fillRect(0, -tHalf, wLen, tHalf * 2);
+          ctx.restore();
+        }
+      }
+
+      // Mordekaiser P Darkness Rise aura, Q telegraph, R Realm of Death arena
+      if (c.key === "Mordekaiser") {
+        if ((c.morde_r_rem ?? 0) > 0 && c.morde_r_cx !== undefined) {
+          const rp = toCanvas(c.morde_r_cx, c.morde_r_clat ?? 0, viewStart, viewEnd);
+          const rr = 0.085 * scaleX;
+          ctx.beginPath();
+          ctx.arc(rp.x, rp.y, rr, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(15, 118, 110, 0.14)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(45, 212, 191, 0.85)";
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        }
+        if ((c.morde_p_active ?? 0) > 0) {
+          const pr = 0.036 * scaleX;
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, pr, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(20, 184, 166, 0.14)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(45, 212, 191, 0.78)";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+        if ((c.morde_q_cast ?? 0) > 0) {
+          const qAng = c.morde_q_facing ?? c.facing ?? 0;
+          const qLen = 0.0625 * scaleX;
+          const qHalf = 0.017 * scaleX;
+          ctx.save();
+          ctx.translate(pt.x, pt.y);
+          ctx.rotate(qAng);
+          ctx.fillStyle = "rgba(45, 212, 191, 0.34)";
+          ctx.fillRect(0, -qHalf, qLen, qHalf * 2);
           ctx.restore();
         }
       }

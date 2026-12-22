@@ -888,6 +888,7 @@ function animate(now) {
     updateDariusQWindup(side, f0.champs[side], cwPos.x, cwPos.z, now, false);
     updateFioraVisuals(side, f0.champs[side], f0.champs[1 - side], cwPos.x, cwPos.z, owPos.x, owPos.z, now, false);
     updateSettVisuals(side, f0.champs[side], cwPos.x, cwPos.z, now, false);
+    updateMordeVisuals(side, f0.champs[side], cwPos.x, cwPos.z, now, false);
     updateCamilleRZone(side, f0.champs[side], now);
   });
 

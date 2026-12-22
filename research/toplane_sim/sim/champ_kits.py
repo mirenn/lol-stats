@@ -51,6 +51,17 @@ from .constants import (
     KSANTE_Q_RANGE,
     LANE_WIDTH_NORM,
     MELEE_RANGE,
+    MORDE_E_DELAY,
+    MORDE_E_HALF_WIDTH,
+    MORDE_E_PULL,
+    MORDE_E_RANGE,
+    MORDE_P_RADIUS,
+    MORDE_Q_CAST_TIME,
+    MORDE_Q_HALF_WIDTH,
+    MORDE_Q_RANGE,
+    MORDE_R_DURATION,
+    MORDE_R_RADIUS,
+    MORDE_R_RANGE,
     R_KSANTE_RANGE,
     SETT_E_HALF_WIDTH,
     SETT_E_RANGE,
@@ -1953,5 +1964,268 @@ class ChampionKitsMixin:
             "tx": round(slam_pos, 4),
             "tlat": round(slam_lat, 3),
             "dmg": round(dealt, 1),
+            "hit": True,
+        })
+
+    # ------------------------------------------------------------------ #
+    # Mordekaiser Authentic LoL Kit (P Darkness Rise, Q, W, E, R)        #
+    # ------------------------------------------------------------------ #
+    def _add_morde_passive_stack(self, c: ChampionState, opp: ChampionState) -> None:
+        if c.champion_key != "Mordekaiser" or c.is_dead:
+            return
+        if c.morde_p_active_rem > 0.0:
+            c.morde_p_active_rem = 4.0
+            return
+        c.morde_p_stacks = min(3, c.morde_p_stacks + 1)
+        c.morde_p_stack_rem = 4.0
+        if c.morde_p_stacks >= 3:
+            c.morde_p_stacks = 0
+            c.morde_p_stack_rem = 0.0
+            c.morde_p_active_rem = 4.0
+            self._log_replay_event({
+                "type": "passive_proc",
+                "side": c.side,
+                "champ": "Mordekaiser",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+            })
+
+    def _start_morde_q_cast(self, c: ChampionState, opp: ChampionState, *, facing: float | None = None) -> None:
+        if c.q_rank <= 0 or c.q_cd > 0.0 or c.morde_q_cast_rem > 0.0 or c.silence_rem > 0.0:
+            return
+        c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+        self._trigger_spellblade(c)
+        if facing is not None:
+            c.facing = facing
+        elif not opp.is_dead:
+            self._face_target(c, opp.pos, opp.lat)
+        c.morde_q_facing = c.facing
+        c.morde_q_cast_rem = MORDE_Q_CAST_TIME
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "Q_cast",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "facing": round(c.morde_q_facing, 3),
+            "q_range": MORDE_Q_RANGE,
+        })
+
+    def _resolve_morde_q_impact(self, c: ChampionState, opp: ChampionState) -> None:
+        aim_dir = c.morde_q_facing
+        half_w = LANE_WIDTH_NORM * 0.5
+        cos_f = math.cos(aim_dir)
+        sin_f = math.sin(aim_dir)
+        base_q = 75.0 + 20.0 * max(0, c.q_rank - 1) + 5.0 * c.level + 0.70 * c.total_ap()
+        iso_mult = 1.40 + 0.05 * max(0, c.q_rank - 1)
+
+        champ_hit = False
+        if not opp.is_dead:
+            dx = opp.pos - c.pos
+            dy = (opp.lat - c.lat) * half_w
+            fwd_proj = dx * cos_f + dy * sin_f
+            perp_dist = abs(-dx * sin_f + dy * cos_f)
+            if -0.006 <= fwd_proj <= MORDE_Q_RANGE and perp_dist <= MORDE_Q_HALF_WIDTH:
+                champ_hit = True
+
+        hit_minions = []
+        for m in self.minions:
+            if m.side != c.side and m.hp > 0.0:
+                dx = m.pos - c.pos
+                dy = (m.lat - c.lat) * half_w
+                fwd_proj = dx * cos_f + dy * sin_f
+                perp_dist = abs(-dx * sin_f + dy * cos_f)
+                if -0.006 <= fwd_proj <= MORDE_Q_RANGE and perp_dist <= MORDE_Q_HALF_WIDTH:
+                    hit_minions.append(m)
+
+        total_hits = (1 if champ_hit else 0) + len(hit_minions)
+        isolated = total_hits == 1
+        dmg_raw = base_q * (iso_mult if isolated else 1.0)
+
+        dealt = 0.0
+        if champ_hit and not opp.is_dead:
+            dealt = self._deal_damage_to_champ(c.side, opp, dmg_raw, damage_type="magic")
+            self._add_morde_passive_stack(c, opp)
+        for m in hit_minions:
+            m.hp -= dmg_raw
+            if m.hp <= 0.0:
+                self._award_minion_death(m, killer_side=c.side)
+
+        tx = max(0.03, min(0.97, c.pos + cos_f * MORDE_Q_RANGE))
+        tlat = max(-0.95, min(0.95, c.lat + (sin_f * MORDE_Q_RANGE) / half_w))
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "Q",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "tx": round(opp.pos if champ_hit else tx, 4),
+            "tlat": round(opp.lat if champ_hit else tlat, 3),
+            "facing": round(aim_dir, 3),
+            "hit": champ_hit or bool(hit_minions),
+            "isolated": isolated,
+            "dmg": round(dealt, 1),
+        })
+
+    def _cast_w_mordekaiser(self, c: ChampionState) -> None:
+        if c.w_rank <= 0 or c.silence_rem > 0.0:
+            return
+        # Recast: consume remaining shield to heal 40/42.5/45/47.5/50% of remaining shield
+        if c.morde_w_recast_rem > 0.0 and c.shield > 0.0:
+            heal_ratio = 0.40 + 0.025 * max(0, c.w_rank - 1)
+            rem_shield = c.shield
+            gw_mult = 0.60 if c.grievous_rem > 0.0 else 1.0
+            healed = min(c.max_hp - c.hp, rem_shield * heal_ratio * gw_mult)
+            c.hp += healed
+            c.shield = 0.0
+            c.w_shield_rem = 0.0
+            c.morde_w_recast_rem = 0.0
+            c.w_cd = c.kit.w_cd[c.w_rank - 1] * c.cdr_mult()
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "W_recast",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+                "healed": round(healed, 1),
+            })
+            return
+        if c.w_cd > 0.0:
+            return
+        shield_val = max(c.max_hp * 0.05, c.morde_w_store)
+        c.morde_w_store = 0.0
+        c.shield = max(c.shield, shield_val)
+        c.w_shield_rem = 4.0
+        c.morde_w_recast_rem = 4.0
+        self._trigger_spellblade(c)
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "W",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "shield": round(shield_val, 1),
+        })
+
+    def _start_morde_e_cast(self, c: ChampionState, opp: ChampionState, *, facing: float | None = None) -> None:
+        if c.e_rank <= 0 or c.e_cd > 0.0 or c.morde_e_cast_rem > 0.0 or c.silence_rem > 0.0:
+            return
+        c.e_cd = c.kit.e_cd[c.e_rank - 1] * c.cdr_mult()
+        self._trigger_spellblade(c)
+        if facing is not None:
+            c.facing = facing
+        elif not opp.is_dead:
+            self._face_target(c, opp.pos, opp.lat)
+        c.morde_e_facing = c.facing
+        c.morde_e_cast_rem = MORDE_E_DELAY
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "E_cast",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "facing": round(c.morde_e_facing, 3),
+            "e_range": MORDE_E_RANGE,
+        })
+
+    def _resolve_morde_e_impact(self, c: ChampionState, opp: ChampionState) -> None:
+        aim_dir = c.morde_e_facing
+        half_w = LANE_WIDTH_NORM * 0.5
+        cos_f = math.cos(aim_dir)
+        sin_f = math.sin(aim_dir)
+        e_raw = 70.0 + 15.0 * max(0, c.e_rank - 1) + 0.60 * c.total_ap()
+
+        champ_hit = False
+        dealt = 0.0
+        if not opp.is_dead:
+            dx = opp.pos - c.pos
+            dy = (opp.lat - c.lat) * half_w
+            fwd_proj = dx * cos_f + dy * sin_f
+            perp_dist = abs(-dx * sin_f + dy * cos_f)
+            if 0.0 <= fwd_proj <= MORDE_E_RANGE and perp_dist <= MORDE_E_HALF_WIDTH:
+                champ_hit = True
+                opp.pos = max(0.03, min(0.97, opp.pos - cos_f * MORDE_E_PULL))
+                opp.lat = max(-0.95, min(0.95, opp.lat - (sin_f * MORDE_E_PULL) / half_w))
+                opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
+                opp.recall_channel = 0.0
+                dealt = self._deal_damage_to_champ(c.side, opp, e_raw, damage_type="magic")
+                self._add_morde_passive_stack(c, opp)
+
+        for m in self.minions:
+            if m.side != c.side and m.hp > 0.0:
+                dx = m.pos - c.pos
+                dy = (m.lat - c.lat) * half_w
+                fwd_proj = dx * cos_f + dy * sin_f
+                perp_dist = abs(-dx * sin_f + dy * cos_f)
+                if 0.0 <= fwd_proj <= MORDE_E_RANGE and perp_dist <= MORDE_E_HALF_WIDTH:
+                    m.pos = max(0.05, min(0.95, m.pos - cos_f * MORDE_E_PULL))
+                    m.lat = max(-0.55, min(0.55, m.lat - (sin_f * MORDE_E_PULL) / half_w))
+                    m.hp -= e_raw
+                    if m.hp <= 0.0:
+                        self._award_minion_death(m, killer_side=c.side)
+
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "E",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "facing": round(aim_dir, 3),
+            "hit": champ_hit,
+            "dmg": round(dealt, 1),
+        })
+
+    def _cast_r_mordekaiser(self, c: ChampionState, opp: ChampionState) -> None:
+        if c.r_rank <= 0 or c.r_cd > 0.0 or c.silence_rem > 0.0 or opp.is_dead:
+            return
+        if not self._can_see(c, opp) or dist_2d(c.pos, c.lat, opp.pos, opp.lat) > MORDE_R_RANGE:
+            return
+        c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
+        self._trigger_spellblade(c)
+        self._face_target(c, opp.pos, opp.lat)
+
+        # Official LoL: steal 10% of target's core stats for 7.0s (kept until respawn if killed in Realm)
+        steal_hp = opp.computed_max_hp() * 0.10
+        steal_ad = opp.total_ad() * 0.10
+        steal_ap = opp.total_ap() * 0.10
+        steal_armor = opp.total_armor() * 0.10
+        steal_mr = opp.total_mr() * 0.10
+
+        c.morde_stolen_hp = steal_hp
+        c.morde_stolen_ad = steal_ad
+        c.morde_stolen_ap = steal_ap
+        c.morde_stolen_armor = steal_armor
+        c.morde_stolen_mr = steal_mr
+        c.morde_r_stat_rem = MORDE_R_DURATION
+        c.morde_r_rem = MORDE_R_DURATION
+        c.morde_r_center_pos = max(0.08, min(0.92, (c.pos + opp.pos) * 0.5))
+        c.morde_r_center_lat = max(-0.70, min(0.70, (c.lat + opp.lat) * 0.5))
+
+        opp.morde_lost_hp = steal_hp
+        opp.morde_lost_ad = steal_ad
+        opp.morde_lost_ap = steal_ap
+        opp.morde_lost_armor = steal_armor
+        opp.morde_lost_mr = steal_mr
+        opp.morde_r_debuff_rem = MORDE_R_DURATION
+
+        c.max_hp = c.computed_max_hp()
+        c.hp = min(c.max_hp, c.hp + steal_hp)
+        opp.max_hp = opp.computed_max_hp()
+        opp.hp = min(opp.max_hp, opp.hp)
+
+        opp.slow_rem = max(opp.slow_rem, 0.5 * opp.tenacity_mult())
+        self._add_morde_passive_stack(c, opp)
+        self._try_cast_ignite(c, opp)
+        self._log_replay_event({
+            "type": "cast",
+            "side": c.side,
+            "skill": "R",
+            "pos": round(c.pos, 4),
+            "lat": round(c.lat, 3),
+            "tx": round(opp.pos, 4),
+            "tlat": round(opp.lat, 3),
+            "cx": round(c.morde_r_center_pos, 4),
+            "clat": round(c.morde_r_center_lat, 3),
+            "steal_hp": round(steal_hp, 1),
             "hit": True,
         })

@@ -120,6 +120,7 @@ DEFAULT_RUNES: dict[str, RuneConfig] = {
     "Darius": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
     "Fiora": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
     "Sett": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
+    "Mordekaiser": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
 }
 
 RUNE_PRESETS: dict[str, RuneConfig] = {
@@ -143,6 +144,8 @@ RUNE_PRESETS: dict[str, RuneConfig] = {
     "fiora_grasp": RuneConfig("grasp", "second_wind", "attack_speed", "adaptive", "flat_hp"),
     "sett_conqueror": DEFAULT_RUNES["Sett"],
     "sett_grasp": RuneConfig("grasp", "second_wind", "attack_speed", "adaptive", "flat_hp"),
+    "mordekaiser_conqueror": DEFAULT_RUNES["Mordekaiser"],
+    "mordekaiser_grasp": RuneConfig("grasp", "second_wind", "attack_speed", "adaptive", "flat_hp"),
     "none": RuneConfig("none", "none", "adaptive", "adaptive", "flat_hp"),
 }
 
@@ -157,6 +160,7 @@ CHAMPION_SLOT_ID: dict[str, int] = {
     "Darius": 6,
     "Fiora": 7,
     "Sett": 8,
+    "Mordekaiser": 9,
 }
 
 
@@ -350,6 +354,27 @@ DEFAULT_CHAMPION_STATS: dict[str, ChampionBaseStats] = {
         max_resource=0.0,
         resource_regen_per_sec=0.0,
     ),
+    "Mordekaiser": ChampionBaseStats(
+        champion_id=82,
+        key="Mordekaiser",
+        hp=645.0,
+        hp_per_level=104.0,
+        hp_regen_5=5.0,
+        hp_regen_per_level=0.75,
+        ad=61.0,
+        ad_per_level=4.0,
+        attack_speed=0.625,
+        attack_speed_per_level=1.0,
+        armor=37.0,
+        armor_per_level=4.2,
+        mr=32.0,
+        mr_per_level=2.05,
+        move_speed=335.0,
+        attack_range=175.0,
+        resource_type="None",
+        max_resource=0.0,
+        resource_regen_per_sec=0.0,
+    ),
 }
 
 CHAMPION_KITS: dict[str, ChampionKit] = {
@@ -460,6 +485,18 @@ CHAMPION_KITS: dict[str, ChampionKit] = {
         r_cd=(120.0, 100.0, 80.0),
         r_cost=0.0,
         default_skill_order=("E", "W", "Q", "W", "W", "R", "W", "Q", "W", "Q", "R"),
+    ),
+    "Mordekaiser": ChampionKit(
+        key="Mordekaiser",
+        q_cd=(8.0, 7.0, 6.0, 5.0, 4.0),
+        q_cost=0.0,
+        w_cd=(12.0, 11.0, 10.0, 9.0, 8.0),
+        w_cost=0.0,
+        e_cd=(18.0, 16.0, 14.0, 12.0, 10.0),
+        e_cost=0.0,
+        r_cd=(140.0, 120.0, 100.0),
+        r_cost=0.0,
+        default_skill_order=("Q", "E", "W", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
     ),
 }
 
@@ -727,6 +764,11 @@ SETT_BUILD_PATHS: dict[str, tuple[int, ...]] = {
     "aggressive": (1036, 1028, 3044, 6631, 3071, 3047),
 }
 
+MORDEKAISER_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (1001, 1052, 1028, 1026, 6653, 3047, 3115, 3742),
+    "aggressive": (1052, 1026, 3020, 6653, 3115, 4401),
+}
+
 CHAMPION_BUILD_PATHS: dict[str, dict[str, tuple[int, ...]]] = {
     "Garen": GAREN_BUILD_PATHS,
     "Ambessa": AMBESSA_BUILD_PATHS,
@@ -737,6 +779,7 @@ CHAMPION_BUILD_PATHS: dict[str, dict[str, tuple[int, ...]]] = {
     "Darius": DARIUS_BUILD_PATHS,
     "Fiora": FIORA_BUILD_PATHS,
     "Sett": SETT_BUILD_PATHS,
+    "Mordekaiser": MORDEKAISER_BUILD_PATHS,
 }
 
 BOOTS_UPGRADE_IDS: frozenset[int] = frozenset({3047, 3111, 3020})
@@ -796,6 +839,12 @@ CHAMPION_SHOP_BRANCHES: dict[str, dict[str, tuple[int, ...]]] = {
         "armor": (1029, 1001, 3047, 1031, 3742),
         "mr": (1033, 1001, 3111, 1028, 3211, 4401),
         "antiheal": (3076, 3123, 3075),
+    },
+    "Mordekaiser": {
+        "offense": (1001, 1052, 1028, 1026, 6653, 3115),
+        "armor": (1029, 1001, 3047, 1031, 3742),
+        "mr": (1033, 1001, 3111, 1028, 3211, 4401),
+        "antiheal": (3076, 3075),
     },
 }
 

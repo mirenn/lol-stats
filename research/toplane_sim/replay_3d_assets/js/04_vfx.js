@@ -1994,3 +1994,190 @@ function spawnSettRSlamVfx(tx, tz) {
   spawnShockwave(tx, tz, 0xf97316, 6.2, 0.55);
   spawnShockwave(tx, tz, 0xfef08a, 3.6, 0.40);
 }
+
+// =========================================================================
+// Mordekaiser Authentic 3D VFX (P Darkness Rise, Q Mace, E Grasp, R Realm)
+// =========================================================================
+const MORDE_P_RADIUS_NORM = 0.0360;
+const MORDE_Q_RANGE_NORM = 0.0625;
+const MORDE_Q_HALF_W_NORM = 0.0170;
+const MORDE_E_RANGE_NORM = 0.0720;
+const MORDE_R_RADIUS_NORM = 0.0850;
+
+const mordeVfxObjs = [null, null];
+function getOrCreateMordeVfxObj(side) {
+  if (mordeVfxObjs[side]) return mordeVfxObjs[side];
+  const pR = MORDE_P_RADIUS_NORM * CURVE_LEN;
+  const pMat = new THREE.MeshBasicMaterial({
+    color: 0x14b8a6,
+    transparent: true,
+    opacity: 0.34,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const pRing = new THREE.Mesh(new THREE.RingGeometry(pR * 0.72, pR, 40), pMat);
+  pRing.rotation.x = -Math.PI / 2;
+  pRing.position.y = 0.12;
+  pRing.visible = false;
+  scene.add(pRing);
+
+  const qLen = MORDE_Q_RANGE_NORM * CURVE_LEN;
+  const qW = MORDE_Q_HALF_W_NORM * 2 * CURVE_LEN;
+  const qMat = new THREE.MeshBasicMaterial({
+    color: 0x2dd4bf,
+    transparent: true,
+    opacity: 0.40,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const qGroup = new THREE.Group();
+  const qMesh = new THREE.Mesh(new THREE.PlaneGeometry(qLen, qW), qMat);
+  qMesh.rotation.x = -Math.PI / 2;
+  qMesh.position.set(qLen * 0.5, 0.16, 0);
+  qGroup.add(qMesh);
+  qGroup.visible = false;
+  scene.add(qGroup);
+
+  const eLen = MORDE_E_RANGE_NORM * CURVE_LEN;
+  const eMat = new THREE.MeshBasicMaterial({
+    color: 0x0d9488,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const eGroup = new THREE.Group();
+  const eMesh = new THREE.Mesh(new THREE.PlaneGeometry(eLen, 2.2), eMat);
+  eMesh.rotation.x = -Math.PI / 2;
+  eMesh.position.set(eLen * 0.5, 0.14, 0);
+  eGroup.add(eMesh);
+  eGroup.visible = false;
+  scene.add(eGroup);
+
+  const rR = MORDE_R_RADIUS_NORM * CURVE_LEN;
+  const rMat = new THREE.MeshBasicMaterial({
+    color: 0x0f766e,
+    transparent: true,
+    opacity: 0.58,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const rRing = new THREE.Mesh(new THREE.RingGeometry(rR - 0.65, rR, 56), rMat);
+  rRing.rotation.x = -Math.PI / 2;
+  rRing.position.y = 0.20;
+  rRing.visible = false;
+  scene.add(rRing);
+
+  const obj = { pRing, pMat, qGroup, qMat, eGroup, eMat, rRing, rMat };
+  mordeVfxObjs[side] = obj;
+  return obj;
+}
+
+function updateMordeVisuals(side, c, wx, wz, now, hidden) {
+  const isMorde = c && c.key === "Mordekaiser";
+  if (!isMorde) {
+    if (mordeVfxObjs[side]) {
+      mordeVfxObjs[side].pRing.visible = false;
+      mordeVfxObjs[side].qGroup.visible = false;
+      mordeVfxObjs[side].eGroup.visible = false;
+      mordeVfxObjs[side].rRing.visible = false;
+    }
+    return;
+  }
+  const obj = getOrCreateMordeVfxObj(side);
+  const pulse = 0.5 + 0.5 * Math.sin(now * 0.014);
+
+  if (!hidden && !c.dead && (c.morde_p_active || 0) > 0) {
+    obj.pRing.visible = true;
+    obj.pRing.position.set(wx, 0.12, wz);
+    obj.pRing.rotation.z = now * 0.003;
+    obj.pMat.opacity = 0.26 + 0.16 * pulse;
+  } else {
+    obj.pRing.visible = false;
+  }
+
+  if (!hidden && !c.dead && (c.morde_q_cast || 0) > 0) {
+    const wYaw = simFacingToWorldYaw(c.pos || 0.5, c.morde_q_facing || c.facing || 0);
+    obj.qGroup.visible = true;
+    obj.qGroup.position.set(wx, 0, wz);
+    obj.qGroup.rotation.y = wYaw;
+    obj.qMat.opacity = 0.34 + 0.24 * pulse;
+  } else {
+    obj.qGroup.visible = false;
+  }
+
+  if (!hidden && !c.dead && (c.morde_e_cast || 0) > 0) {
+    const wYaw = simFacingToWorldYaw(c.pos || 0.5, c.morde_e_facing || c.facing || 0);
+    obj.eGroup.visible = true;
+    obj.eGroup.position.set(wx, 0, wz);
+    obj.eGroup.rotation.y = wYaw;
+    obj.eMat.opacity = 0.36 + 0.22 * pulse;
+  } else {
+    obj.eGroup.visible = false;
+  }
+
+  if ((c.morde_r_rem || 0) > 0) {
+    const rp = laneToWorld(c.morde_r_cx || c.pos, c.morde_r_clat || 0);
+    obj.rRing.visible = true;
+    obj.rRing.position.set(rp.x, 0.20, rp.z);
+    obj.rMat.opacity = 0.45 + 0.22 * pulse;
+  } else {
+    obj.rRing.visible = false;
+  }
+}
+
+function spawnMordeQSlamVfx(wx, wz, worldYaw, isolated) {
+  const len = MORDE_Q_RANGE_NORM * CURVE_LEN;
+  const mat = new THREE.MeshBasicMaterial({
+    color: isolated ? 0x5eead4 : 0x14b8a6,
+    transparent: true,
+    opacity: 0.92,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(len, isolated ? 2.5 : 1.9), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.rotation.z = worldYaw;
+  mesh.position.set(wx + Math.cos(worldYaw) * (len * 0.5), 0.32, wz - Math.sin(worldYaw) * (len * 0.5));
+  scene.add(mesh);
+  activeVfx.push({
+    mesh,
+    age: 0,
+    dur: 0.36,
+    update(dt, p) {
+      this.mesh.material.opacity = 0.92 * (1 - p);
+    },
+  });
+  if (isolated) {
+    spawnShockwave(wx + Math.cos(worldYaw) * (len * 0.7), wz - Math.sin(worldYaw) * (len * 0.7), 0x5eead4, 4.2, 0.38);
+  }
+}
+
+function spawnMordeEGraspVfx(wx, wz, worldYaw) {
+  const len = MORDE_E_RANGE_NORM * CURVE_LEN;
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x2dd4bf,
+    transparent: true,
+    opacity: 0.84,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(len, 2.3), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.rotation.z = worldYaw;
+  mesh.position.set(wx + Math.cos(worldYaw) * (len * 0.5), 0.28, wz - Math.sin(worldYaw) * (len * 0.5));
+  scene.add(mesh);
+  activeVfx.push({
+    mesh,
+    age: 0,
+    dur: 0.32,
+    update(dt, p) {
+      this.mesh.material.opacity = 0.84 * (1 - p);
+    },
+  });
+}
+
+function spawnMordeRRealmVfx(cx, cz) {
+  spawnShockwave(cx, cz, 0x0f766e, 8.0, 0.65);
+  spawnShockwave(cx, cz, 0x5eead4, 4.6, 0.45);
+}
