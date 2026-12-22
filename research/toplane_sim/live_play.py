@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from .champions import ITEMS
+from .coach import CoachRecorder, EvalFn
 from .replay_3d import _ASSETS_DIR as _REPLAY_3D_ASSETS_DIR
 from .replay_3d import render_replay_3d_html
 from .sim.constants import (
@@ -27,9 +28,16 @@ from .sim.constants import (
     AATROX_W_RANGE,
     ACTION_NAMES,
     Action,
+    CAMILLE_Q2_CHARGE_TIME,
+    CAMILLE_Q2_WINDOW,
+    CAMILLE_R_RADIUS,
+    CAMILLE_R_RANGE,
+    DARIUS_R_RANGE,
+    FIORA_R_RANGE,
     GAREN_Q_RANGE,
     GAREN_R_RANGE,
     LANE_WIDTH_NORM,
+    SETT_R_RANGE,
     SIM_VERSION,
     TEEMO_R_RANGE,
     TOP_BUSHES,
@@ -78,6 +86,7 @@ class LiveMatchSession:
         ai_label: str = "AI",
         sub_dt: float = 0.08,
         save_dir: Path | None = None,
+        coach_eval_fn: EvalFn | None = None,
     ) -> None:
         self.engine = engine
         self.ai_policy = ai_policy
@@ -87,6 +96,11 @@ class LiveMatchSession:
         self.ai_label = ai_label
         self.sub_dt = float(sub_dt)
         self.save_dir = save_dir
+        self.coach_eval_fn = coach_eval_fn
+        self._coach_recorder: CoachRecorder | None = None
+        self._coach_autosaved_path: Path | None = None
+        self._last_human_action: int = int(Action.HOLD_SPACE)
+        self._last_human_action_t: float = -999.0
         self.lock = threading.RLock()
 
         self.control = HumanControlState()
@@ -97,6 +111,7 @@ class LiveMatchSession:
         self._ticks_since_ai = 0
         self._ticks_per_ai = max(1, int(round(self.engine.decision_dt / max(0.02, self.sub_dt))))
         self._tick_seq = 0
+        self._stream_gen = 0
         self._latest_packet: dict[str, Any] = {}
         self._condition = threading.Condition(self.lock)
         self._stop_event = threading.Event()
@@ -122,6 +137,20 @@ class LiveMatchSession:
             self.control = HumanControlState()
             self.terminated = False
             self.ai_action = int(Action.HOLD_SPACE)
+            self._last_human_action = int(Action.HOLD_SPACE)
+            self._last_human_action_t = -999.0
+            self._coach_autosaved_path = None
+            self._coach_recorder = (
+                CoachRecorder(
+                    self.coach_eval_fn,
+                    human_side=self.human_side,
+                    human_label=self.human_label,
+                    ai_label=self.ai_label,
+                    sample_interval_sec=0.8,
+                )
+                if self.coach_eval_fn is not None
+                else None
+            )
             self._ticks_since_ai = self._ticks_per_ai  # Query AI on first tick
             self._tick_seq += 1
             self.engine._snapshot_replay_frame(int(Action.HOLD_SPACE), int(Action.HOLD_SPACE))
@@ -167,10 +196,27 @@ class LiveMatchSession:
         with self.lock:
             return dict(self._latest_packet)
 
-    def wait_next_packet(self, last_seq: int, timeout: float = 1.0) -> tuple[int, dict[str, Any] | None]:
+    def register_stream_client(self) -> int:
         with self._condition:
-            if self._tick_seq <= last_seq:
+            self._stream_gen += 1
+            self._condition.notify_all()
+            return self._stream_gen
+
+    def is_stream_current(self, gen: int) -> bool:
+        with self.lock:
+            return gen == self._stream_gen
+
+    def wait_next_packet(
+        self,
+        last_seq: int,
+        timeout: float = 1.0,
+        stream_gen: int | None = None,
+    ) -> tuple[int, dict[str, Any] | None]:
+        with self._condition:
+            if self._tick_seq <= last_seq and (stream_gen is None or stream_gen == self._stream_gen):
                 self._condition.wait(timeout=timeout)
+            if stream_gen is not None and stream_gen != self._stream_gen:
+                return self._tick_seq, None
             if self._tick_seq > last_seq:
                 return self._tick_seq, dict(self._latest_packet)
             return self._tick_seq, None
@@ -254,6 +300,7 @@ class LiveMatchSession:
                 self.control.mode = "ward"
                 self.control.target_bush_idx = b_idx
                 self.control.pending_skill = None
+                self._record_human_intent(int(Action.WARD_BUSH))
                 if c.recall_channel > 0.0:
                     c.recall_channel = 0.0
             elif cmd == "recall":
@@ -261,6 +308,7 @@ class LiveMatchSession:
                 self.control.pending_skill = None
                 if not c.is_dead and not c.at_fountain() and c.recall_channel <= 0.0 and c.tp_channel <= 0.0:
                     c.recall_channel = 8.0
+                    self._record_human_intent(int(Action.RECALL))
             elif cmd == "level_up":
                 sk = str(payload.get("skill") or "").strip().upper()
                 ok = self.engine.level_up_skill(c, sk)
@@ -277,7 +325,45 @@ class LiveMatchSession:
                     "ranks": [c.q_rank, c.w_rank, c.e_rank, c.r_rank],
                     "skill_points": c.unspent_skill_points,
                 }
-            elif cmd in ("cast_q", "cast_w", "cast_e", "cast_r", "summoner", "shop"):
+            elif cmd == "shop":
+                branch = str(payload.get("branch") or "")
+                bought: list[int] = []
+                if (c.at_fountain() or c.is_dead) and branch in ("offense", "armor", "mr", "antiheal"):
+                    bought = self.engine._buy_from_branch(c, branch)
+                if bought:
+                    shop_map = {
+                        "offense": int(Action.SHOP_OFFENSE),
+                        "armor": int(Action.SHOP_ARMOR),
+                        "mr": int(Action.SHOP_MR),
+                        "antiheal": int(Action.SHOP_ANTIHEAL),
+                    }
+                    if branch in shop_map:
+                        self._record_human_intent(shop_map[branch])
+                    if self.engine.replay_frames:
+                        hu_fr = self.engine.replay_frames[-1]["champs"][self.human_side]
+                        hu_fr["items"] = list(c.items)
+                        hu_fr["cur_gold"] = int(round(c.current_gold))
+                        hu_fr["max_hp"] = round(c.max_hp, 1)
+                        if not c.is_dead:
+                            hu_fr["hp"] = round(c.hp, 1)
+                    self._tick_seq += 1
+                    self._latest_packet = self._make_live_packet(self.engine.replay_frames[-1])
+                    self._condition.notify_all()
+                return {
+                    "ok": bool(bought),
+                    "items": list(c.items),
+                    "cur_gold": int(round(c.current_gold)),
+                }
+            elif cmd in ("cast_q", "cast_w", "cast_e", "cast_r", "summoner"):
+                cmd_act_map = {
+                    "cast_q": int(Action.TRADE_Q),
+                    "cast_w": int(Action.DEFENSIVE_W),
+                    "cast_e": int(Action.EXTENDED_E),
+                    "cast_r": int(Action.ALL_IN_R),
+                    "summoner": int(Action.TELEPORT_LANE),
+                }
+                if cmd in cmd_act_map:
+                    self._record_human_intent(cmd_act_map[cmd])
                 if len(self.control.command_queue) < 8:
                     self.control.command_queue.append({
                         "cmd": cmd,
@@ -289,6 +375,43 @@ class LiveMatchSession:
                 return {"ok": False, "reason": f"unknown_cmd:{cmd}"}
             return {"ok": True}
 
+    def _record_human_intent(self, action: int) -> None:
+        self._last_human_action = int(action)
+        self._last_human_action_t = float(self.engine.t)
+
+    def _infer_human_action(self) -> int:
+        eng = self.engine
+        c = eng.champs[self.human_side]
+        if eng.t - self._last_human_action_t <= 0.9:
+            return self._last_human_action
+        if c.recall_channel > 0.0:
+            return int(Action.RECALL)
+        if c.tp_channel > 0.0:
+            return int(Action.TELEPORT_LANE)
+        mode = self.control.mode
+        if mode == "attack_champ":
+            return int(Action.POKE_AA)
+        if mode == "ward":
+            return int(Action.WARD_BUSH)
+        if mode in ("attack_minion", "attack_turret", "attack_move"):
+            low_enemy = any(
+                m.hp > 0.0 and m.side != self.human_side and m.hp <= c.total_ad() * 1.45
+                for m in eng.minions
+            )
+            return int(Action.LAST_HIT) if low_enemy else int(Action.PUSH_WAVE)
+        if mode == "move":
+            if c.in_bush:
+                return int(Action.BUSH_STEP)
+            dx = self.control.target_pos - c.pos
+            dy = abs(self.control.target_lat - c.lat)
+            retreating = (dx < -0.015) if self.human_side == 0 else (dx > 0.015)
+            if retreating:
+                return int(Action.RETREAT)
+            if dy > 0.35 and abs(dx) < 0.025:
+                return int(Action.SIDESTEP)
+            return int(Action.HOLD_SPACE)
+        return int(Action.HOLD_SPACE)
+
     def step_tick(self) -> dict[str, Any]:
         with self.lock:
             eng = self.engine
@@ -299,6 +422,7 @@ class LiveMatchSession:
                 eng._spawn_wave()
                 eng.next_wave_time += 30.0
 
+            human_act = self._infer_human_action()
             # Query AI policy at exact decision_dt cadence (0.4s) so frame_stack matches training
             self._ticks_since_ai += 1
             if self._ticks_since_ai >= self._ticks_per_ai:
@@ -308,6 +432,8 @@ class LiveMatchSession:
                 obs_ai = eng.get_observation(self.ai_side)
                 mask_ai = eng.get_action_mask(self.ai_side)
                 self.ai_action = int(self.ai_policy(obs_ai, mask_ai, eng, self.ai_side))
+                if self._coach_recorder is not None:
+                    self._coach_recorder.record_step(eng, human_act)
 
             eng._subtick_start_pos = [(ch.pos, ch.lat) for ch in eng.champs]
             hu_c = eng.champs[self.human_side]
@@ -331,8 +457,8 @@ class LiveMatchSession:
                 eng._record_minute_snapshot(curr_minute)
                 eng._last_snapshot_minute = curr_minute
 
-            act_b = int(Action.HOLD_SPACE) if self.human_side == 0 else self.ai_action
-            act_r = self.ai_action if self.human_side == 0 else int(Action.HOLD_SPACE)
+            act_b = human_act if self.human_side == 0 else self.ai_action
+            act_r = self.ai_action if self.human_side == 0 else human_act
             eng._snapshot_replay_frame(act_b, act_r)
 
             self.terminated = (
@@ -340,6 +466,11 @@ class LiveMatchSession:
                 or eng.turrets[0].hp <= 0.0
                 or eng.turrets[1].hp <= 0.0
             )
+            if self.terminated and self._coach_recorder is not None and self._coach_autosaved_path is None:
+                saved_coach = self.save_coaching_report()
+                if saved_coach is not None:
+                    self._coach_autosaved_path = saved_coach
+                    print(f"[Coach] Match finished! Coaching report auto-saved -> {saved_coach}")
             self._tick_seq += 1
             self._latest_packet = self._make_live_packet(eng.replay_frames[-1])
             self._condition.notify_all()
@@ -366,6 +497,15 @@ class LiveMatchSession:
         c.pos, c.lat = eng._resolve_minion_block(c, old_pos, old_lat, next_pos, next_lat)
         c.pos = max(0.03, min(0.97, c.pos))
         c.lat = max(-0.95, min(0.95, c.lat))
+        opp_c = eng.champs[1 - c.side]
+        if opp_c.camille_r_zone_rem > 0.0:
+            dx_z = c.pos - opp_c.camille_r_zone_pos
+            dy_z = (c.lat - opp_c.camille_r_zone_lat) * (LANE_WIDTH_NORM * 0.5)
+            d_z = math.hypot(dx_z, dy_z)
+            if d_z > CAMILLE_R_RADIUS:
+                sc_z = CAMILLE_R_RADIUS / max(1e-6, d_z)
+                c.pos = max(0.03, min(0.97, opp_c.camille_r_zone_pos + dx_z * sc_z))
+                c.lat = max(-0.95, min(0.95, opp_c.camille_r_zone_lat + (dy_z * sc_z) / (LANE_WIDTH_NORM * 0.5)))
         act_dx = c.pos - old_pos
         act_dy = (c.lat - old_lat) * (LANE_WIDTH_NORM * 0.5)
         if math.hypot(act_dx, act_dy) > 1e-6:
@@ -389,7 +529,7 @@ class LiveMatchSession:
             aim_lat = float(item["lat"])
             if cmd == "shop":
                 branch = item.get("branch", "")
-                if c.at_fountain() and branch in ("offense", "armor", "mr", "antiheal"):
+                if (c.at_fountain() or c.is_dead) and branch in ("offense", "armor", "mr", "antiheal"):
                     eng._buy_from_branch(c, branch)
                 continue
             if c.tp_channel > 0.0:
@@ -404,7 +544,12 @@ class LiveMatchSession:
                 if cmd == "cast_e" and c.champion_key == "Aatrox":
                     self._cast_human_e(c, opp, aim_pos, aim_lat)
                 continue
-            if c.aatrox_w_cast_rem > 0.0:
+            if c.aatrox_w_cast_rem > 0.0 or c.camille_r_untargetable_rem > 0.0 or c.fiora_w_parry_rem > 0.0 or c.sett_w_cast_rem > 0.0:
+                continue
+            if c.camille_e_wall_rem > 0.0:
+                # Perched on wall: only E2 Wall Dive can be cast
+                if cmd == "cast_e" and c.champion_key == "Camille":
+                    self._cast_human_e(c, opp, aim_pos, aim_lat)
                 continue
             if c.recall_channel > 0.0:
                 c.recall_channel = 0.0
@@ -417,17 +562,40 @@ class LiveMatchSession:
             elif cmd == "cast_r":
                 self._cast_human_r(c, opp, aim_pos, aim_lat)
 
-        if c.tp_channel > 0.0 or c.recall_channel > 0.0 or c.suppress_rem > 0.0 or c.aatrox_q_cast_rem > 0.0 or c.aatrox_w_cast_rem > 0.0:
+        if (
+            c.tp_channel > 0.0
+            or c.recall_channel > 0.0
+            or c.suppress_rem > 0.0
+            or c.aatrox_q_cast_rem > 0.0
+            or c.aatrox_w_cast_rem > 0.0
+            or c.camille_r_untargetable_rem > 0.0
+            or c.camille_e_wall_rem > 0.0
+            or c.fiora_w_parry_rem > 0.0
+            or c.sett_w_cast_rem > 0.0
+        ):
             return
 
-        # Pending Garen R approach cast
+        # Pending targeted R approach cast (Garen R / Camille R / Darius R)
         if self.control.pending_skill is not None:
             self.control.pending_skill_timer = max(0.0, self.control.pending_skill_timer - dt)
             if self.control.pending_skill_timer <= 0.0 or opp.is_dead or not eng._can_see(c, opp):
                 self.control.pending_skill = None
             else:
                 d_opp = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
-                if d_opp <= GAREN_R_RANGE:
+                r_reach = (
+                    CAMILLE_R_RANGE
+                    if c.champion_key == "Camille"
+                    else (
+                        DARIUS_R_RANGE
+                        if c.champion_key == "Darius"
+                        else (
+                            FIORA_R_RANGE
+                            if c.champion_key == "Fiora"
+                            else (SETT_R_RANGE if c.champion_key == "Sett" else GAREN_R_RANGE)
+                        )
+                    )
+                )
+                if d_opp <= r_reach:
                     sk = self.control.pending_skill
                     self.control.pending_skill = None
                     if sk == "R":
@@ -459,21 +627,22 @@ class LiveMatchSession:
                 self.control.mode = "idle"
                 self.control.target_minion_uid = None
                 return
-            if dist_2d(c.pos, c.lat, target_m.pos, target_m.lat) <= c.aa_range():
+            m_reach = c.aa_range() + 0.008
+            if dist_2d(c.pos, c.lat, target_m.pos, target_m.lat) <= m_reach:
                 eng._perform_aa(c, None, target_m, dt)
                 if target_m.hp <= 0.0:
                     self.control.mode = "idle"
                     self.control.target_minion_uid = None
             else:
                 self._move_human_toward(c, target_m.pos, target_m.lat, dt)
-                if dist_2d(c.pos, c.lat, target_m.pos, target_m.lat) <= c.aa_range():
+                if dist_2d(c.pos, c.lat, target_m.pos, target_m.lat) <= m_reach:
                     eng._perform_aa(c, None, target_m, dt)
         elif mode == "attack_turret":
             enemy_turret = eng.turrets[1 - c.side]
             if enemy_turret.hp <= 0.0:
                 self.control.mode = "idle"
                 return
-            t_range = c.aa_range() + 0.015
+            t_range = c.aa_range() + 0.02
             if dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= t_range:
                 self._perform_turret_aa(c, enemy_turret)
             else:
@@ -522,15 +691,62 @@ class LiveMatchSession:
 
     def _perform_turret_aa(self, c: ChampionState, enemy_turret: Any) -> None:
         eng = self.engine
-        if c.aa_cd > 0.0 or c.suppress_rem > 0.0 or c.e_spin_rem > 0.0:
+        if (
+            c.aa_cd > 0.0
+            or c.suppress_rem > 0.0
+            or c.e_spin_rem > 0.0
+            or (c.champion_key == "Camille" and (c.camille_w_cast_rem > 0.0 or c.camille_e_wall_rem > 0.0))
+            or (c.champion_key == "Darius" and c.darius_q_cast_rem > 0.0)
+            or (c.champion_key == "Fiora" and c.fiora_w_parry_rem > 0.0)
+            or (c.champion_key == "Sett" and c.sett_w_cast_rem > 0.0)
+        ):
             return
         eng._face_target(c, enemy_turret.pos, enemy_turret.lat)
         garen_q_active = c.champion_key == "Garen" and c.garen_q_buff_rem > 0.0
+        camille_q1_active = c.champion_key == "Camille" and c.camille_q1_buff_rem > 0.0
+        camille_q2_active = c.champion_key == "Camille" and c.camille_q2_buff_rem > 0.0
+        darius_w_active = c.champion_key == "Darius" and c.darius_w_buff_rem > 0.0
+        fiora_e1 = c.champion_key == "Fiora" and c.fiora_e_charges == 2 and c.fiora_e_buff_rem > 0.0
+        fiora_e2 = c.champion_key == "Fiora" and c.fiora_e_charges == 1 and c.fiora_e_buff_rem > 0.0
         if garen_q_active:
             c.garen_q_buff_rem = 0.0
-        t_raw = (30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()) if garen_q_active else c.total_ad()
-        t_dmg = t_raw * 0.65
-        eng._damage_turret(enemy_turret, t_dmg, c)
+        if garen_q_active:
+            t_raw = 30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()
+        elif darius_w_active:
+            c.darius_w_buff_rem = 0.0
+            c.w_cd = c.kit.w_cd[max(0, c.w_rank - 1)] * c.cdr_mult()
+            t_raw = (1.40 + 0.05 * max(0, c.w_rank - 1)) * c.total_ad()
+        elif fiora_e1:
+            c.fiora_e_charges = 1
+            t_raw = c.total_ad()
+        elif fiora_e2:
+            c.fiora_e_charges = 0
+            c.fiora_e_buff_rem = 0.0
+            c.e_cd = c.kit.e_cd[max(0, c.e_rank - 1)] * c.cdr_mult()
+            t_raw = (1.60 + 0.10 * max(0, c.e_rank - 1)) * c.total_ad()
+        else:
+            t_raw = c.total_ad()
+        if camille_q1_active:
+            c.camille_q1_buff_rem = 0.0
+            c.camille_q2_window_rem = CAMILLE_Q2_WINDOW
+            c.camille_q2_elapsed = 0.0
+            c.camille_q_ms_rem = 1.0
+            t_raw += (0.20 + 0.05 * max(0, c.q_rank - 1)) * c.total_ad()
+        elif camille_q2_active:
+            c.camille_q2_buff_rem = 0.0
+            charged = c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME
+            c.camille_q2_window_rem = 0.0
+            c.camille_q2_elapsed = 0.0
+            c.camille_q_ms_rem = 1.0
+            c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
+            q2_ratio = (0.40 + 0.10 * max(0, c.q_rank - 1)) if charged else (0.20 + 0.05 * max(0, c.q_rank - 1))
+            t_raw += q2_ratio * c.total_ad()
+        if c.spellblade_ready:
+            c.spellblade_ready = False
+            sb_mult = 2.0 if c.has_item(3078) else 1.0
+            t_raw += sb_mult * c.base_ad()
+        t_dmg = t_raw * 0.75
+        dealt = eng._damage_turret(enemy_turret, t_dmg, c)
         c.aa_cd = 1.0 / max(0.5, c.attack_speed())
         c.last_aa_target = "turret"
         eng._log_replay_event({
@@ -540,12 +756,13 @@ class LiveMatchSession:
             "lat": round(c.lat, 3),
             "tx": round(enemy_turret.pos, 4),
             "tlat": round(enemy_turret.lat, 3),
-            "empowered": garen_q_active,
+            "empowered": garen_q_active or camille_q1_active or camille_q2_active,
             **({"garen_q": True} if garen_q_active else {}),
+            **({"camille_q": 2 if camille_q2_active else 1} if (camille_q1_active or camille_q2_active) else {}),
             "ranged": c.is_ranged(),
             "target": "turret",
             "missed": False,
-            "dmg": round(t_dmg, 1),
+            "dmg": round(dealt, 1),
         })
 
     def _try_attack_move_target(self, c: ChampionState, opp: ChampionState, dt: float) -> bool:
@@ -557,10 +774,10 @@ class LiveMatchSession:
         if not opp.is_dead and eng._can_see(c, opp) and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= aa_r:
             candidates.append((dist_2d(cx, clat, opp.pos, opp.lat), "champ", opp))
         for m in eng.minions:
-            if m.side != c.side and m.hp > 0.0 and dist_2d(c.pos, c.lat, m.pos, m.lat) <= aa_r:
+            if m.side != c.side and m.hp > 0.0 and dist_2d(c.pos, c.lat, m.pos, m.lat) <= aa_r + 0.008:
                 candidates.append((dist_2d(cx, clat, m.pos, m.lat), "minion", m))
         enemy_turret = eng.turrets[1 - c.side]
-        if enemy_turret.hp > 0.0 and dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= aa_r + 0.015:
+        if enemy_turret.hp > 0.0 and dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= aa_r + 0.02:
             candidates.append((dist_2d(cx, clat, enemy_turret.pos, enemy_turret.lat) + 0.05, "turret", enemy_turret))
         if not candidates:
             return False
@@ -590,8 +807,11 @@ class LiveMatchSession:
         if c.champion_key == "Aatrox":
             self._cast_aatrox_q_aimed(c, opp, aim_pos, aim_lat)
             return
-        if c.champion_key == "Garen":
-            # Authentic LoL Garen Q: instant self-buff (slow cleanse + MS boost + AA reset + empowered next AA), no target needed
+        if c.champion_key == "Fiora":
+            eng._cast_q_fiora(c, opp, aim_pos=aim_pos, aim_lat=aim_lat)
+            return
+        if c.champion_key in ("Garen", "Camille", "Sett"):
+            # Instant self-buff + AA reset, no target needed
             eng._cast_q(c, opp)
             return
         eng._face_target(c, aim_pos, aim_lat)
@@ -604,6 +824,18 @@ class LiveMatchSession:
         if c.champion_key == "Aatrox":
             self._cast_aatrox_w_aimed(c, opp, aim_pos, aim_lat)
             return
+        if c.champion_key == "Camille":
+            eng._face_target(c, aim_pos, aim_lat)
+            eng._start_camille_w_cast(c, opp, facing=c.facing)
+            return
+        if c.champion_key == "Fiora":
+            eng._face_target(c, aim_pos, aim_lat)
+            eng._start_fiora_w_parry(c, opp, facing=c.facing)
+            return
+        if c.champion_key == "Sett":
+            eng._face_target(c, aim_pos, aim_lat)
+            eng._start_sett_w_cast(c, opp, facing=c.facing)
+            return
         eng._face_target(c, aim_pos, aim_lat)
         eng._cast_w(c)
 
@@ -614,6 +846,20 @@ class LiveMatchSession:
         if c.champion_key == "Aatrox":
             self._cast_aatrox_e_aimed(c, aim_pos, aim_lat)
             return
+        if c.champion_key == "Camille":
+            if c.camille_e_wall_rem > 0.0:
+                eng._cast_camille_e2(c, opp, aim_pos=aim_pos, aim_lat=aim_lat)
+            else:
+                eng._cast_camille_e1(c, opp, aim_pos=aim_pos, aim_lat=aim_lat)
+            return
+        if c.champion_key == "Darius":
+            eng._face_target(c, aim_pos, aim_lat)
+            eng._cast_e_darius(c, opp, facing=c.facing)
+            return
+        if c.champion_key == "Sett":
+            eng._face_target(c, aim_pos, aim_lat)
+            eng._cast_e_sett(c, opp, facing=c.facing)
+            return
         eng._face_target(c, aim_pos, aim_lat)
         eng._cast_e(c, opp)
 
@@ -621,8 +867,21 @@ class LiveMatchSession:
         eng = self.engine
         if c.r_rank <= 0 or c.r_cd > 0.0 or c.silence_rem > 0.0:
             return
-        if c.champion_key == "Garen":
-            if (not opp.is_dead) and eng._can_see(c, opp) and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= GAREN_R_RANGE:
+        if c.champion_key in ("Garen", "Camille", "Darius", "Fiora", "Sett"):
+            r_reach = (
+                CAMILLE_R_RANGE
+                if c.champion_key == "Camille"
+                else (
+                    DARIUS_R_RANGE
+                    if c.champion_key == "Darius"
+                    else (
+                        FIORA_R_RANGE
+                        if c.champion_key == "Fiora"
+                        else (SETT_R_RANGE if c.champion_key == "Sett" else GAREN_R_RANGE)
+                    )
+                )
+            )
+            if (not opp.is_dead) and eng._can_see(c, opp) and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= r_reach:
                 eng._cast_r(c, opp)
             elif not opp.is_dead and eng._can_see(c, opp):
                 self.control.pending_skill = "R"
@@ -744,7 +1003,7 @@ class LiveMatchSession:
                 opts.append({
                     "branch": branch,
                     "label": label,
-                    "can_buy": c.at_fountain(),
+                    "can_buy": c.at_fountain() or c.is_dead,
                     "item_id": tid,
                     "item_name": ITEMS[tid].name,
                     "cost": int(eff_cost),
@@ -774,6 +1033,7 @@ class LiveMatchSession:
                 "tick_ms": int(round((self.sub_dt / max(0.25, self.speed_mult)) * 1000)),
                 "mode": self.control.mode,
                 "at_fountain": c.at_fountain(),
+                "can_shop": c.at_fountain() or c.is_dead,
                 "shop": self._shop_options(),
                 "skill_points": c.unspent_skill_points,
                 "can_level": {
@@ -830,6 +1090,18 @@ class LiveMatchSession:
         payload = self.build_replay_payload()
         title = f"{payload['meta']['blue_label']} vs {payload['meta']['red_label']} (Live Replay)"
         return render_replay_3d_html(payload, out_path, title=title)
+
+    def save_coaching_report(self, output_dir: Path | None = None) -> Path | None:
+        with self.lock:
+            if self._coach_recorder is None or len(self._coach_recorder.steps) == 0:
+                return None
+            target_dir = output_dir or self.save_dir or (Path.cwd() / "outputs" / "live_replays")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            b_key = self.engine.blue_champ_key.lower()
+            r_key = self.engine.red_champ_key.lower()
+            out_path = target_dir / f"coaching_{b_key}_vs_{r_key}_{stamp}.json"
+            return self._coach_recorder.save_report(self.engine, out_path)
 
 
 def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
@@ -932,6 +1204,7 @@ def create_live_play_server(
                 return
 
             if clean == "/api/stream":
+                stream_gen = session.register_stream_client()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
@@ -944,7 +1217,15 @@ def create_live_play_server(
                     self.wfile.write(f"data: {json.dumps(pkt, ensure_ascii=False, separators=(',', ':'))}\n\n".encode("utf-8"))
                     self.wfile.flush()
                     while not session._stop_event.is_set():
-                        seq, next_pkt = session.wait_next_packet(last_seq, timeout=1.0)
+                        if not session.is_stream_current(stream_gen):
+                            self.wfile.write(b"event: superseded\ndata: {}\n\n")
+                            self.wfile.flush()
+                            return
+                        seq, next_pkt = session.wait_next_packet(last_seq, timeout=1.0, stream_gen=stream_gen)
+                        if not session.is_stream_current(stream_gen):
+                            self.wfile.write(b"event: superseded\ndata: {}\n\n")
+                            self.wfile.flush()
+                            return
                         if next_pkt is not None:
                             last_seq = seq
                             chunk = f"data: {json.dumps(next_pkt, ensure_ascii=False, separators=(',', ':'))}\n\n".encode("utf-8")
@@ -989,7 +1270,17 @@ def create_live_play_server(
 
             if clean == "/api/save_replay":
                 saved = session.save_replay_html()
-                self._send_json(200, {"ok": True, "path": str(saved), "name": saved.name})
+                coach_saved = session.save_coaching_report()
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "path": str(saved),
+                        "name": saved.name,
+                        "coach_path": str(coach_saved) if coach_saved else None,
+                        "coach_name": coach_saved.name if coach_saved else None,
+                    },
+                )
                 return
 
             self.send_error(404)

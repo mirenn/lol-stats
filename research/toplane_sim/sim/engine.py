@@ -272,8 +272,8 @@ class TopLaneSimEngine(
         self.wave_index += 1
         is_cannon = (self.wave_index % 3) == 0
         hp_scale = max(0, self.wave_index - 1)
-        melee_lats = (-0.28, 0.0, 0.28)
-        caster_lats = (-0.34, 0.0, 0.34)
+        melee_lats = (-0.32, 0.0, 0.32)
+        caster_lats = (-0.36, 0.0, 0.36)
         for side in (0, 1):
             base_pos = 0.08 if side == 0 else 0.92
             step_dir = 1.0 if side == 0 else -1.0
@@ -283,7 +283,7 @@ class TopLaneSimEngine(
                         uid=self.next_minion_uid,
                         side=side,
                         kind="melee",
-                        pos=base_pos - step_dir * 0.004 * m_idx,
+                        pos=base_pos - step_dir * (0.002 if m_idx != 1 else 0.0),
                         lat=melee_lats[m_idx],
                         hp=477.0 + 15.0 * hp_scale,
                         max_hp=477.0 + 15.0 * hp_scale,
@@ -300,7 +300,7 @@ class TopLaneSimEngine(
                         uid=self.next_minion_uid,
                         side=side,
                         kind="caster",
-                        pos=base_pos - step_dir * (0.022 + 0.004 * c_idx),
+                        pos=base_pos - step_dir * (0.024 + (0.002 if c_idx != 1 else 0.0)),
                         lat=caster_lats[c_idx],
                         hp=296.0 + 10.0 * hp_scale,
                         max_hp=296.0 + 10.0 * hp_scale,

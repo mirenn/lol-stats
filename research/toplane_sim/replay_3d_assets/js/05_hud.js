@@ -252,6 +252,29 @@ function computePassiveState(champKey, p0, p1, alpha) {
       dim = true;
       tagTxt = "Passive IDLE";
     }
+  } else if (champKey === "Camille") {
+    const cdA = ps.cd || 0;
+    const cdB = ps1.cd !== undefined ? ps1.cd : cdA;
+    const cd = cdB <= cdA ? lerp(cdA, cdB, alpha) : cdA;
+    const remA = ps.rem || 0;
+    const remB = ps1.rem !== undefined ? ps1.rem : remA;
+    const rem = remB <= remA ? lerp(remA, remB, alpha) : remA;
+    const maxCd = ps.max_cd || 14;
+    if (st === "active" || rem > 0.05) {
+      cls = "passive-active-regen";
+      numTxt = rem.toFixed(1);
+      hudBadge = ps.shield_type === "magic" ? "AP" : "AD";
+      tagTxt = `Adaptive Shield (${ps.shield_type === "magic" ? "魔法" : "物理"}) ${rem.toFixed(1)}s`;
+    } else if (cd > 0.05) {
+      onCd = true;
+      dim = true;
+      frac = Math.max(0, Math.min(1, cd / maxCd));
+      cdTxt = cd >= 10 ? Math.ceil(cd).toString() : cd.toFixed(1);
+      tagTxt = `Passive CD ${cd.toFixed(1)}s`;
+    } else {
+      cls = "passive-ready-aa";
+      tagTxt = "Adaptive Shield READY";
+    }
   } else {
     dim = true;
   }
@@ -548,7 +571,7 @@ frames.forEach((f, idx) => {
 });
 document.getElementById("ev-count").textContent = String(evCount);
 
-function updateChampHud(domId, c, opp, actionIdx, isBlue) {
+function updateChampHud(domId, c, opp, actionIdx, isBlue, skillUpOpts = null) {
   const el = document.getElementById(domId);
   const side = isBlue ? 0 : 1;
   const rCfg = metaRunes[side] || {};
@@ -573,16 +596,30 @@ function updateChampHud(domId, c, opp, actionIdx, isBlue) {
       ${aaCd > 0.05 ? `<div class="cd-mask">${aaCd.toFixed(1)}</div>` : ""}
       <div class="key-tag">AA</div>
     </div>`;
+  const skillPts = skillUpOpts ? Number(skillUpOpts.skillPoints || 0) : 0;
+  const canLevel = (skillUpOpts && skillUpOpts.canLevel) ? skillUpOpts.canLevel : null;
   const skillsHtml = passiveSlotHtml + aaSlotHtml + ["Q", "W", "E", "R"].map((sk, idx) => {
     const cd = c[`${sk.toLowerCase()}_cd`] || 0;
     const rank = c.ranks ? (c.ranks[idx] || 0) : 1;
+    const maxRank = sk === "R" ? 3 : 5;
     const locked = rank <= 0;
-    const tip = locked ? `${c.key} ${sk} (未習得)` : `${c.key} ${sk} (Rank ${rank})`;
+    const canUp = skillPts > 0 && Boolean(canLevel && canLevel[sk]);
+    const tip = locked ? `${c.key} ${sk} (未習得)` : `${c.key} ${sk} (Rank ${rank}/${maxRank})`;
+    const pipsHtml = Array.from({ length: maxRank }, (_, i) =>
+      `<span class="skill-pip${i < rank ? " filled" : ""}"></span>`
+    ).join("");
+    const lvlUpBtnHtml = canUp
+      ? `<button type="button" class="skill-lvlup-btn" data-skill="${sk}" title="${sk} をレベルアップ (${rank}→${rank + 1}) [Ctrl+${sk} / Shift+${sk}]"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2L13.8 8.4H10.1V13.8H5.9V8.4H2.2L8 2.2Z" fill="currentColor"/></svg></button>`
+      : "";
     return `
-      <div class="skill-slot${locked ? " locked" : ""}" title="${tip}">
-        <img src="${ddSpellImg(c.key, sk)}" alt="${sk}" />
-        ${locked ? `<div class="lock-mask"></div>` : (cd > 0.1 ? `<div class="cd-mask">${Math.ceil(cd)}</div>` : "")}
-        <div class="key-tag">${sk}</div>
+      <div class="skill-col${canUp ? " can-level" : ""}">
+        ${lvlUpBtnHtml}
+        <div class="skill-slot${locked ? " locked" : ""}${canUp ? " can-level" : ""}" title="${tip}">
+          <img src="${ddSpellImg(c.key, sk)}" alt="${sk}" />
+          ${locked ? `<div class="lock-mask"></div>` : (cd > 0.1 ? `<div class="cd-mask">${Math.ceil(cd)}</div>` : "")}
+          <div class="key-tag">${sk}</div>
+        </div>
+        <div class="skill-pips${sk === "R" ? " ult-pips" : ""}">${pipsHtml}</div>
       </div>`;
   }).join("");
   const ksMeta = RUNE_META[rCfg.keystone];

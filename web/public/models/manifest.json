@@ -1,0 +1,62 @@
+{
+  "generated_at": "2026-12-20T11:24:27.176759+00:00",
+  "source_dir": "gce_v3_universal_rebal_r2",
+  "sim_version": "v3",
+  "models": [
+    {
+      "id": "garen_v3",
+      "champion": "Garen",
+      "file": "garen_v3.json",
+      "size_kb": 774.4,
+      "obs_dim": 312,
+      "frame_stack": 3,
+      "num_actions": 19,
+      "dtype": "float16",
+      "sim_version": "v3"
+    },
+    {
+      "id": "aatrox_v3",
+      "champion": "Aatrox",
+      "file": "aatrox_v3.json",
+      "size_kb": 774.4,
+      "obs_dim": 312,
+      "frame_stack": 3,
+      "num_actions": 19,
+      "dtype": "float16",
+      "sim_version": "v3"
+    },
+    {
+      "id": "ambessa_v3",
+      "champion": "Ambessa",
+      "file": "ambessa_v3.json",
+      "size_kb": 774.5,
+      "obs_dim": 312,
+      "frame_stack": 3,
+      "num_actions": 19,
+      "dtype": "float16",
+      "sim_version": "v3"
+    },
+    {
+      "id": "ksante_v3",
+      "champion": "KSante",
+      "file": "ksante_v3.json",
+      "size_kb": 774.4,
+      "obs_dim": 312,
+      "frame_stack": 3,
+      "num_actions": 19,
+      "dtype": "float16",
+      "sim_version": "v3"
+    },
+    {
+      "id": "teemo_v3",
+      "champion": "Teemo",
+      "file": "teemo_v3.json",
+      "size_kb": 774.4,
+      "obs_dim": 312,
+      "frame_stack": 3,
+      "num_actions": 19,
+      "dtype": "float16",
+      "sim_version": "v3"
+    }
+  ]
+}

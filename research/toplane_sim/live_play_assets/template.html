@@ -38,8 +38,9 @@ __STYLE_CSS__
     <div class="panel-box cam-panel">
       <div class="cam-title" id="match-title">__TITLE__</div>
       <div class="btn-row">
-        <button class="cam-btn active" id="btn-cam-lock" data-cam="lock">Cam Lock (Y)</button>
-        <button class="cam-btn" data-cam="auto">Auto Duel</button>
+        <button class="cam-btn active" id="btn-cam-free" data-cam="free">Free (Y)</button>
+        <button class="cam-btn" id="btn-cam-lock" data-cam="lock">Lock (Y)</button>
+        <button class="cam-btn" data-cam="auto">Auto</button>
         <button class="cam-btn" data-cam="overview">Overview</button>
       </div>
       <div class="btn-row" style="margin-top:4px;">
@@ -58,11 +59,13 @@ __STYLE_CSS__
       <div id="live-save-status" class="live-save-status"></div>
       <div class="live-key-guide collapsed" id="live-key-guide">
         <div><kbd>右クリック</kbd> 移動 / 敵をクリックでAA</div>
+        <div><kbd>左クリック</kbd> 対象のステータス確認（<kbd>Esc</kbd>で閉じる）</div>
+        <div><kbd>画面端</kbd> / <kbd>ミニマップ</kbd> / <kbd>中ドラッグ</kbd> カメラ移動</div>
+        <div><kbd>Y</kbd> 視点ロック切替 &nbsp;<kbd>Space</kbd> 自キャラ中央</div>
         <div><kbd>Q</kbd><kbd>W</kbd><kbd>E</kbd><kbd>R</kbd> スキル（カーソル方向）</div>
         <div><kbd>Shift/Ctrl+QWER</kbd> スキル上げ（または <kbd>+</kbd>）</div>
         <div><kbd>A</kbd> アタックムーブ &nbsp;<kbd>S</kbd> 停止</div>
-        <div><kbd>D/F</kbd> サモナー &nbsp;<kbd>4</kbd> ワード &nbsp;<kbd>B</kbd> リコール</div>
-        <div><kbd>Space</kbd> 自キャラ中央 &nbsp;<kbd>P</kbd> 一時停止</div>
+        <div><kbd>D/F</kbd> サモナー &nbsp;<kbd>4</kbd> ワード &nbsp;<kbd>B</kbd> リコール &nbsp;<kbd>P</kbd> 一時停止</div>
       </div>
     </div>
 
@@ -151,12 +154,8 @@ __STYLE_CSS__
     </div>
   </div>
 
-  <!-- Bottom Compact Player HUD + Skill Level-Up + Fountain Shop -->
+  <!-- Bottom Compact Player HUD + Fountain/Death Shop -->
   <div class="bottom-dock" id="bottom-dock">
-    <div id="skill-up-bar" class="skill-up-bar" style="display:none;">
-      <span class="skill-up-title">SKILL UP <span id="skill-up-pts" class="skill-up-pts">+1</span></span>
-      <div id="skill-up-buttons" class="skill-up-buttons"></div>
-    </div>
     <div id="shop-bar" class="shop-bar" style="display:none;">
       <span class="shop-title">SHOP <span id="shop-gold" class="shop-gold">500g</span></span>
       <div id="shop-buttons" class="shop-buttons"></div>

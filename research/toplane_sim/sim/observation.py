@@ -83,6 +83,49 @@ class ObservationMixin:
                 "rem": round(c.teemo_passive_as_rem, 1),
                 "max": 3.0,
             }
+        if c.champion_key == "Camille":
+            p_max = 8.0 if c.level >= 13 else (11.0 if c.level >= 7 else 14.0)
+            if c.camille_passive_shield > 0.0 and c.camille_passive_shield_rem > 0.0:
+                return {
+                    "state": "active",
+                    "rem": round(c.camille_passive_shield_rem, 1),
+                    "shield_type": c.camille_passive_shield_type,
+                    "max": 2.0,
+                }
+            return {
+                "state": "ready" if c.camille_passive_cd <= 0.0 else "cd",
+                "cd": round(c.camille_passive_cd, 1),
+                "max": p_max,
+            }
+        if c.champion_key == "Darius":
+            if c.darius_noxian_might_rem > 0.0:
+                return {
+                    "state": "active",
+                    "rem": round(c.darius_noxian_might_rem, 1),
+                    "max": 5.0,
+                }
+            return {"state": "idle"}
+        if c.champion_key == "Fiora":
+            if c.fiora_r_rem > 0.0:
+                return {
+                    "state": "active",
+                    "rem": round(c.fiora_r_rem, 1),
+                    "max": 8.0,
+                    "r_vitals": c.fiora_r_vitals_mask,
+                }
+            if c.fiora_ms_rem > 0.0:
+                return {"state": "active", "rem": round(c.fiora_ms_rem, 1), "max": 1.75}
+            if c.fiora_vital_dir >= 0:
+                return {"state": "ready" if c.fiora_vital_arm_rem <= 0.0 else "cd", "vital_dir": c.fiora_vital_dir}
+            return {"state": "idle"}
+        if c.champion_key == "Sett":
+            max_g = max(1.0, c.max_hp * 0.50)
+            return {
+                "state": "active" if c.sett_grit >= max_g * 0.50 else ("ready" if c.sett_right_punch else "idle"),
+                "grit": round(c.sett_grit, 1),
+                "max": round(max_g, 1),
+                "right": c.sett_right_punch,
+            }
         return {"state": "idle"}
 
     def _snapshot_replay_frame(self, action_blue: int, action_red: int) -> None:
@@ -103,7 +146,7 @@ class ObservationMixin:
                         "ward_cd": round(c.ward_cd, 1),
                         "hp": round(c.hp, 1),
                         "max_hp": round(c.max_hp, 1),
-                        "shield": round(c.shield, 1),
+                        "shield": round(c.shield + c.camille_passive_shield, 1),
                         "res": round(c.resource, 1),
                         "max_res": round(c.max_resource, 1),
                         "lvl": c.level,
@@ -175,6 +218,80 @@ class ObservationMixin:
                                 "q_ms": round(c.garen_q_ms_rem, 2),
                             }
                             if c.champion_key == "Garen"
+                            else {}
+                        ),
+                        **(
+                            {
+                                "q1_buff": round(c.camille_q1_buff_rem, 2),
+                                "q2_win": round(c.camille_q2_window_rem, 2),
+                                "q2_elapsed": round(c.camille_q2_elapsed, 2),
+                                "q2_buff": round(c.camille_q2_buff_rem, 2),
+                                "w_cast": round(c.camille_w_cast_rem, 2),
+                                "w_cast_facing": round(c.camille_w_cast_facing, 3),
+                                "e_wall": round(c.camille_e_wall_rem, 2),
+                                "e_as": round(c.camille_e_as_rem, 2),
+                                "r_untargetable": round(c.camille_r_untargetable_rem, 2),
+                                "r_zone": round(c.camille_r_zone_rem, 2),
+                                "r_zone_pos": round(c.camille_r_zone_pos, 4),
+                                "r_zone_lat": round(c.camille_r_zone_lat, 3),
+                                "p_shield_type": c.camille_passive_shield_type,
+                            }
+                            if c.champion_key == "Camille"
+                            else {}
+                        ),
+                        **(
+                            {
+                                "darius_q_cast": round(c.darius_q_cast_rem, 2),
+                                "darius_w_buff": round(c.darius_w_buff_rem, 2),
+                                "darius_might": round(c.darius_noxian_might_rem, 2),
+                            }
+                            if c.champion_key == "Darius"
+                            else {}
+                        ),
+                        **(
+                            {
+                                "bleed_stacks": c.darius_bleed_stacks,
+                                "bleed_rem": round(c.darius_bleed_rem, 2),
+                            }
+                            if c.darius_bleed_stacks > 0 and c.darius_bleed_rem > 0.0
+                            else {}
+                        ),
+                        **(
+                            {
+                                "fiora_w_parry": round(c.fiora_w_parry_rem, 2),
+                                "fiora_w_facing": round(c.fiora_w_facing, 3),
+                                "fiora_e_charges": c.fiora_e_charges,
+                                "fiora_r_rem": round(c.fiora_r_rem, 2),
+                                "fiora_r_heal_zone": round(c.fiora_r_heal_zone_rem, 2),
+                                "fiora_r_heal_pos": round(c.fiora_r_heal_pos, 4),
+                                "fiora_r_heal_lat": round(c.fiora_r_heal_lat, 3),
+                            }
+                            if c.champion_key == "Fiora"
+                            else {}
+                        ),
+                        **(
+                            {
+                                "fiora_vital_dir": self.champs[1 - c.side].fiora_vital_dir,
+                                "fiora_vital_armed": self.champs[1 - c.side].fiora_vital_arm_rem <= 0.0,
+                                "fiora_r_vitals": self.champs[1 - c.side].fiora_r_vitals_mask,
+                            }
+                            if self.champs[1 - c.side].champion_key == "Fiora"
+                            and (
+                                self.champs[1 - c.side].fiora_vital_dir >= 0
+                                or self.champs[1 - c.side].fiora_r_vitals_mask > 0
+                            )
+                            else {}
+                        ),
+                        **(
+                            {
+                                "sett_grit": round(c.sett_grit, 1),
+                                "sett_max_grit": round(c.max_hp * 0.50, 1),
+                                "sett_right_punch": c.sett_right_punch,
+                                "sett_q_charges": c.sett_q_charges,
+                                "sett_w_cast": round(c.sett_w_cast_rem, 2),
+                                "sett_w_facing": round(c.sett_w_facing, 3),
+                            }
+                            if c.champion_key == "Sett"
                             else {}
                         ),
                         "ranged": c.is_ranged(),
@@ -289,10 +406,15 @@ class ObservationMixin:
         at_fountain = c.at_fountain()
         has_energy_q = (
             (c.champion_key == "Ambessa" and c.ambessa_q2_window > 0.0)
+            or (c.champion_key == "Camille" and c.camille_q2_window_rem > 0.0)
             or (c.resource >= c.kit.q_cost)
         )
-        has_energy_w = c.resource >= c.kit.w_cost
-        has_energy_e = c.resource >= c.kit.e_cost
+        w_req = (50.0 + 5.0 * max(0, c.w_rank - 1)) if c.champion_key == "Camille" else c.kit.w_cost
+        has_energy_w = c.resource >= w_req
+        has_energy_e = (
+            (c.champion_key == "Camille" and c.camille_e_wall_rem > 0.0)
+            or (c.resource >= c.kit.e_cost)
+        )
 
         mask = [True] * NUM_ACTIONS
         mask[Action.TRADE_Q] = (
@@ -469,7 +591,7 @@ class ObservationMixin:
         obs: list[float] = [
             _clip((self.t - 60.0) / 780.0, 0.0, 1.0),
             _clip(c.hp / max(1.0, c.max_hp), 0.0, 1.0),
-            _clip(c.shield / max(1.0, c.max_hp), 0.0, 1.0),
+            _clip((c.shield + c.camille_passive_shield) / max(1.0, c.max_hp), 0.0, 1.0),
             1.0 if c.max_resource <= 0.0 else _clip(c.resource / c.max_resource, 0.0, 1.0),
             _clip(s_self, 0.0, 1.0),
             _clip(c.level / 11.0, 0.0, 1.0),
@@ -489,7 +611,7 @@ class ObservationMixin:
             1.0 if c.w_shield_rem > 0.0 else 0.0,
             1.0 if c.e_spin_rem > 0.0 else 0.0,
             _clip(opp.hp / max(1.0, opp.max_hp), 0.0, 1.0),
-            _clip(opp.shield / max(1.0, opp.max_hp), 0.0, 1.0),
+            _clip((opp.shield + opp.camille_passive_shield) / max(1.0, opp.max_hp), 0.0, 1.0),
             1.0 if opp.max_resource <= 0.0 else _clip(opp.resource / opp.max_resource, 0.0, 1.0),
             _clip(s_opp, 0.0, 1.0),
             _clip(opp.level / 11.0, 0.0, 1.0),
@@ -520,6 +642,8 @@ class ObservationMixin:
                 or (c.champion_key == "KSante" and (c.ksante_mark_rem > 0.0 or c.ksante_q_stacks >= 2 or c.ksante_all_out_rem > 0.0))
                 or (c.champion_key == "Aatrox" and (c.aatrox_passive_cd <= 0.0 or c.aatrox_q_stage >= 2 or c.aatrox_r_rem > 0.0))
                 or (c.champion_key == "Teemo" and (c.teemo_passive_as_rem > 0.0 or (c.q_rank > 0 and c.q_cd <= 0.0)))
+                or (c.champion_key == "Camille" and (c.camille_passive_cd <= 0.0 or c.camille_q2_elapsed >= 1.5 or c.camille_r_zone_rem > 0.0))
+                or (c.champion_key == "Darius" and (c.darius_noxian_might_rem > 0.0 or opp.darius_bleed_stacks >= 3))
             )
             else 0.0,
             1.0 if c.champion_key == "Garen" else 0.0,
@@ -527,8 +651,8 @@ class ObservationMixin:
             _clip(opp.lat, -1.0, 1.0),
             1.0 if c.in_bush else 0.0,
             1.0 if opp.in_bush else 0.0,
-            1.0 if (opp.e_spin_rem > 0.0 or opp.ksante_all_out_rem > 0.0 or opp.aatrox_r_rem > 0.0 or opp.aatrox_q_stage >= 2 or opp.aatrox_q_cast_rem > 0.0) else 0.0,
-            1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0 or opp.aatrox_w_tether_rem > 0.0 or opp.teemo_w_active_rem > 0.0) else 0.0,
+            1.0 if (opp.e_spin_rem > 0.0 or opp.ksante_all_out_rem > 0.0 or opp.aatrox_r_rem > 0.0 or opp.aatrox_q_stage >= 2 or opp.aatrox_q_cast_rem > 0.0 or opp.camille_e_as_rem > 0.0 or opp.camille_r_zone_rem > 0.0 or opp.darius_noxian_might_rem > 0.0 or opp.darius_q_cast_rem > 0.0) else 0.0,
+            1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0 or opp.aatrox_w_tether_rem > 0.0 or opp.teemo_w_active_rem > 0.0 or opp.camille_passive_shield_rem > 0.0 or opp.camille_w_cast_rem > 0.0 or opp.darius_w_buff_rem > 0.0) else 0.0,
             (
                 1.0
                 if (opp.runes.secondary_defense == "bone_plating" and opp.bp_cd <= 0.0 and opp.bp_active_rem <= 0.0)

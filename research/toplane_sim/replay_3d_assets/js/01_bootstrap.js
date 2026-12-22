@@ -42,6 +42,7 @@ function ddChampImg(key) {
 }
 const SPELL_ICON_OVERRIDES = {
   Teemo: { Q: "BlindingDart", W: "MoveQuick", E: "ToxicShot", R: "TeemoRCast" },
+  Darius: { Q: "DariusCleave", W: "DariusNoxianTacticsONH", E: "DariusAxeGrabCone", R: "DariusExecute" },
 };
 const PASSIVE_META = {
   Garen: { name: "Perseverance (HP回復)", img: "Garen_Passive.png", kind: "regen" },
@@ -49,6 +50,10 @@ const PASSIVE_META = {
   Ambessa: { name: "Drakehound's Step (強化AA)", img: "Icon_Ambessa_Passive.png", kind: "stacks" },
   KSante: { name: "Dauntless Instinct (マーク)", img: "Icons_KSante_P.png", kind: "mark" },
   Teemo: { name: "Guerrilla Warfare (ステルス/AS)", img: "TeemoPassive.png", kind: "buff" },
+  Camille: { name: "Adaptive Defenses (物理/魔法シールド)", img: "Camille_Passive.png", kind: "shield" },
+  Darius: { name: "Hemorrhage (大出血 / ノクサスの力)", img: "Darius_Icon_Hemorrhage.png", kind: "stacks" },
+  Fiora: { name: "Duelist's Dance (急所バイタル)", img: "Fiora_P.png", kind: "mark" },
+  Sett: { name: "Pit Grit (左右2連パンチ / 失HP回復)", img: "Sett_P.png", kind: "regen" },
 };
 function ddSpellImg(key, letter) {
   const fname = (SPELL_ICON_OVERRIDES[key] && SPELL_ICON_OVERRIDES[key][letter]) || `${key}${letter}`;

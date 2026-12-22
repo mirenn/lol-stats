@@ -116,6 +116,10 @@ DEFAULT_RUNES: dict[str, RuneConfig] = {
     "KSante": RuneConfig("grasp", "second_wind", "attack_speed", "scaling_hp", "scaling_hp"),
     "Aatrox": RuneConfig("conqueror", "bone_plating", "adaptive", "adaptive", "flat_hp"),
     "Teemo": RuneConfig("grasp", "second_wind", "attack_speed", "adaptive", "flat_hp"),
+    "Camille": RuneConfig("grasp", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
+    "Darius": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
+    "Fiora": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
+    "Sett": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
 }
 
 RUNE_PRESETS: dict[str, RuneConfig] = {
@@ -131,6 +135,14 @@ RUNE_PRESETS: dict[str, RuneConfig] = {
     "aatrox_grasp": RuneConfig("grasp", "second_wind", "adaptive", "scaling_hp", "flat_hp"),
     "teemo_grasp": DEFAULT_RUNES["Teemo"],
     "teemo_electrocute": RuneConfig("electrocute", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
+    "camille_grasp": DEFAULT_RUNES["Camille"],
+    "camille_conqueror": RuneConfig("conqueror", "bone_plating", "attack_speed", "adaptive", "flat_hp"),
+    "darius_conqueror": DEFAULT_RUNES["Darius"],
+    "darius_phase_rush": RuneConfig("phase_rush", "second_wind", "attack_speed", "move_speed", "flat_hp"),
+    "fiora_conqueror": DEFAULT_RUNES["Fiora"],
+    "fiora_grasp": RuneConfig("grasp", "second_wind", "attack_speed", "adaptive", "flat_hp"),
+    "sett_conqueror": DEFAULT_RUNES["Sett"],
+    "sett_grasp": RuneConfig("grasp", "second_wind", "attack_speed", "adaptive", "flat_hp"),
     "none": RuneConfig("none", "none", "adaptive", "adaptive", "flat_hp"),
 }
 
@@ -141,6 +153,10 @@ CHAMPION_SLOT_ID: dict[str, int] = {
     "KSante": 2,
     "Aatrox": 3,
     "Teemo": 4,
+    "Camille": 5,
+    "Darius": 6,
+    "Fiora": 7,
+    "Sett": 8,
 }
 
 
@@ -250,6 +266,90 @@ DEFAULT_CHAMPION_STATS: dict[str, ChampionBaseStats] = {
         max_resource=334.0,
         resource_regen_per_sec=1.92,
     ),
+    "Camille": ChampionBaseStats(
+        champion_id=164,
+        key="Camille",
+        hp=650.0,
+        hp_per_level=99.0,
+        hp_regen_5=8.5,
+        hp_regen_per_level=0.8,
+        ad=68.0,
+        ad_per_level=3.8,
+        attack_speed=0.644,
+        attack_speed_per_level=2.5,
+        armor=35.0,
+        armor_per_level=4.5,
+        mr=32.0,
+        mr_per_level=2.05,
+        move_speed=340.0,
+        attack_range=125.0,
+        resource_type="Mana",
+        max_resource=375.0,
+        resource_regen_per_sec=1.64,
+    ),
+    "Darius": ChampionBaseStats(
+        champion_id=122,
+        key="Darius",
+        hp=652.0,
+        hp_per_level=114.0,
+        hp_regen_5=10.0,
+        hp_regen_per_level=0.95,
+        ad=64.0,
+        ad_per_level=5.0,
+        attack_speed=0.625,
+        attack_speed_per_level=1.0,
+        armor=39.0,
+        armor_per_level=5.2,
+        mr=32.0,
+        mr_per_level=2.05,
+        move_speed=340.0,
+        attack_range=175.0,
+        resource_type="Mana",
+        max_resource=263.0,
+        resource_regen_per_sec=1.32,
+    ),
+    "Fiora": ChampionBaseStats(
+        champion_id=114,
+        key="Fiora",
+        hp=620.0,
+        hp_per_level=99.0,
+        hp_regen_5=8.5,
+        hp_regen_per_level=0.55,
+        ad=66.0,
+        ad_per_level=3.3,
+        attack_speed=0.690,
+        attack_speed_per_level=3.2,
+        armor=33.0,
+        armor_per_level=4.7,
+        mr=32.0,
+        mr_per_level=2.05,
+        move_speed=345.0,
+        attack_range=150.0,
+        resource_type="Mana",
+        max_resource=300.0,
+        resource_regen_per_sec=1.60,
+    ),
+    "Sett": ChampionBaseStats(
+        champion_id=875,
+        key="Sett",
+        hp=670.0,
+        hp_per_level=114.0,
+        hp_regen_5=7.0,
+        hp_regen_per_level=0.5,
+        ad=60.0,
+        ad_per_level=4.0,
+        attack_speed=0.625,
+        attack_speed_per_level=1.75,
+        armor=33.0,
+        armor_per_level=5.2,
+        mr=28.0,
+        mr_per_level=2.05,
+        move_speed=340.0,
+        attack_range=125.0,
+        resource_type="None",
+        max_resource=0.0,
+        resource_regen_per_sec=0.0,
+    ),
 }
 
 CHAMPION_KITS: dict[str, ChampionKit] = {
@@ -312,6 +412,54 @@ CHAMPION_KITS: dict[str, ChampionKit] = {
         r_cd=(30.0, 25.0, 20.0),
         r_cost=75.0,
         default_skill_order=("E", "Q", "W", "E", "E", "R", "E", "Q", "E", "Q", "R"),
+    ),
+    "Camille": ChampionKit(
+        key="Camille",
+        q_cd=(9.0, 8.0, 7.0, 6.0, 5.0),
+        q_cost=25.0,
+        w_cd=(12.0, 11.5, 11.0, 10.5, 10.0),
+        w_cost=50.0,
+        e_cd=(16.0, 15.0, 14.0, 13.0, 12.0),
+        e_cost=70.0,
+        r_cd=(140.0, 115.0, 90.0),
+        r_cost=100.0,
+        default_skill_order=("Q", "W", "E", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
+    ),
+    "Darius": ChampionKit(
+        key="Darius",
+        q_cd=(9.0, 8.0, 7.0, 6.0, 5.0),
+        q_cost=30.0,
+        w_cd=(5.0, 5.0, 5.0, 5.0, 5.0),
+        w_cost=40.0,
+        e_cd=(24.0, 21.5, 19.0, 16.5, 14.0),
+        e_cost=70.0,
+        r_cd=(120.0, 100.0, 80.0),
+        r_cost=100.0,
+        default_skill_order=("W", "Q", "E", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
+    ),
+    "Fiora": ChampionKit(
+        key="Fiora",
+        q_cd=(13.0, 11.25, 9.5, 7.75, 6.0),
+        q_cost=20.0,
+        w_cd=(24.0, 22.0, 20.0, 18.0, 16.0),
+        w_cost=50.0,
+        e_cd=(11.0, 10.0, 9.0, 8.0, 7.0),
+        e_cost=40.0,
+        r_cd=(110.0, 90.0, 70.0),
+        r_cost=100.0,
+        default_skill_order=("Q", "W", "E", "Q", "Q", "R", "Q", "E", "Q", "E", "R"),
+    ),
+    "Sett": ChampionKit(
+        key="Sett",
+        q_cd=(9.0, 8.0, 7.0, 6.0, 5.0),
+        q_cost=0.0,
+        w_cd=(18.0, 16.5, 15.0, 13.5, 12.0),
+        w_cost=0.0,
+        e_cd=(16.0, 14.5, 13.0, 11.5, 10.0),
+        e_cost=0.0,
+        r_cd=(120.0, 100.0, 80.0),
+        r_cost=0.0,
+        default_skill_order=("E", "W", "Q", "W", "W", "R", "W", "Q", "W", "Q", "R"),
     ),
 }
 
@@ -504,6 +652,32 @@ ITEMS: dict[int, ItemSpec] = {
         hp=300.0,
         replaces=(3147, 1052, 1028),
     ),
+    3057: ItemSpec(
+        3057,
+        "Sheen",
+        cost=900,
+        ability_haste=10.0,
+    ),
+    3078: ItemSpec(
+        3078,
+        "Trinity Force",
+        cost=3333,
+        ad=36.0,
+        hp=333.0,
+        attack_speed_pct=30.0,
+        ability_haste=15.0,
+        move_speed=20.0,
+        replaces=(3057, 3044, 1036, 1028),
+    ),
+    3074: ItemSpec(
+        3074,
+        "Ravenous Hydra",
+        cost=3300,
+        ad=65.0,
+        ability_haste=15.0,
+        lifesteal=0.12,
+        replaces=(3133, 1036),
+    ),
 }
 
 GAREN_BUILD_PATHS: dict[str, tuple[int, ...]] = {
@@ -533,12 +707,36 @@ TEEMO_BUILD_PATHS: dict[str, tuple[int, ...]] = {
     "aggressive": (1052, 1043, 3115, 3020, 6653),
 }
 
+CAMILLE_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (3057, 1001, 3044, 3078, 3047, 3074),
+    "aggressive": (3057, 3044, 3078, 1001, 3074, 6610),
+}
+
+DARIUS_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (1001, 3044, 6631, 3047, 3742, 3071),
+    "aggressive": (3057, 1001, 3044, 3078, 3047, 3742),
+}
+
+FIORA_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (1036, 3133, 1001, 3074, 3047, 3078, 6692),
+    "aggressive": (1036, 3133, 3074, 3057, 3044, 3078, 3047),
+}
+
+SETT_BUILD_PATHS: dict[str, tuple[int, ...]] = {
+    "standard": (1001, 1028, 3044, 6631, 3047, 3071, 3742),
+    "aggressive": (1036, 1028, 3044, 6631, 3071, 3047),
+}
+
 CHAMPION_BUILD_PATHS: dict[str, dict[str, tuple[int, ...]]] = {
     "Garen": GAREN_BUILD_PATHS,
     "Ambessa": AMBESSA_BUILD_PATHS,
     "KSante": KSANTE_BUILD_PATHS,
     "Aatrox": AATROX_BUILD_PATHS,
     "Teemo": TEEMO_BUILD_PATHS,
+    "Camille": CAMILLE_BUILD_PATHS,
+    "Darius": DARIUS_BUILD_PATHS,
+    "Fiora": FIORA_BUILD_PATHS,
+    "Sett": SETT_BUILD_PATHS,
 }
 
 BOOTS_UPGRADE_IDS: frozenset[int] = frozenset({3047, 3111, 3020})
@@ -574,6 +772,30 @@ CHAMPION_SHOP_BRANCHES: dict[str, dict[str, tuple[int, ...]]] = {
         "armor": (1029, 1001, 3047, 1031),
         "mr": (1033, 1001, 3111, 3211, 4401),
         "antiheal": (3076, 3123),
+    },
+    "Camille": {
+        "offense": (3057, 1001, 1036, 3044, 3078, 3074),
+        "armor": (1029, 1001, 3047, 1031, 3742),
+        "mr": (1033, 1001, 3111, 1028, 3211, 4401),
+        "antiheal": (3123, 3076, 3075),
+    },
+    "Darius": {
+        "offense": (1001, 1036, 1028, 3044, 6631, 3078, 3071),
+        "armor": (1029, 1001, 3047, 1031, 3742),
+        "mr": (1033, 1001, 3111, 1028, 3211, 4401),
+        "antiheal": (3076, 3123, 3075),
+    },
+    "Fiora": {
+        "offense": (1036, 1001, 3133, 3074, 3057, 3044, 3078, 6692),
+        "armor": (1029, 1001, 3047, 1031, 3742),
+        "mr": (1033, 1001, 3111, 1028, 3211, 4401),
+        "antiheal": (3123, 3076, 3075),
+    },
+    "Sett": {
+        "offense": (1001, 1028, 1036, 3044, 6631, 3071),
+        "armor": (1029, 1001, 3047, 1031, 3742),
+        "mr": (1033, 1001, 3111, 1028, 3211, 4401),
+        "antiheal": (3076, 3123, 3075),
     },
 }
 

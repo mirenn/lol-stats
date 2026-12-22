@@ -1,8 +1,9 @@
 import { useState } from "react";
-import { BarChart3, Swords, Users } from "lucide-react";
+import { BarChart3, GraduationCap, Swords, Users } from "lucide-react";
 import { BotDuoView } from "./components/BotDuoView";
 import { ChampionDetail } from "./components/ChampionDetail";
 import { ChampionTable } from "./components/ChampionTable";
+import { CoachReviewView } from "./components/CoachReviewView";
 import { DraftAdvisorView } from "./components/DraftAdvisorView";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
@@ -13,7 +14,7 @@ import { useFavorites } from "./hooks/useFavorites";
 import { useStatsData } from "./hooks/useStatsData";
 import type { CompBucket, Role } from "./types/stats";
 
-type MainTab = "tier" | "duos" | "draft";
+type MainTab = "tier" | "duos" | "draft" | "coach";
 
 export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
@@ -158,6 +159,18 @@ export default function App() {
                   <Swords className="h-3.5 w-3.5" />
                   ドラフト・対構成相談
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setMainTab("coach")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    mainTab === "coach"
+                      ? "bg-blue-600 text-white shadow-xs"
+                      : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                  }`}
+                >
+                  <GraduationCap className="h-3.5 w-3.5" />
+                  対戦・振り返り
+                </button>
               </nav>
 
               {summary && (
@@ -217,6 +230,8 @@ export default function App() {
                 }
               />
             )}
+
+            {mainTab === "coach" && <CoachReviewView />}
           </div>
         )}
       </main>

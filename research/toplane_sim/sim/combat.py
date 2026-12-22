@@ -12,6 +12,8 @@ from .constants import (
     AMBESSA_W_RANGE,
     BLUE_FOUNTAIN_POS,
     BUSH_REVEAL_DURATION,
+    CAMILLE_Q2_CHARGE_TIME,
+    CAMILLE_Q2_WINDOW,
     LANE_WIDTH_NORM,
     MINION_AGGRO_RANGE,
     MINION_BODY_RADIUS,
@@ -190,12 +192,20 @@ class CombatMixin:
         *,
         damage_type: str = "physical",
         is_aa: bool = False,
+        is_targeted: bool = False,
         armor_pen_pct: float = 0.0,
         from_turret: bool = False,
         from_minion: bool = False,
         trigger_runes: bool = True,
+        is_dot: bool = False,
     ) -> float:
         if target.is_dead or raw_amount <= 0.0:
+            return 0.0
+        # Official LoL: Untargetability (Camille R leap) dodges new incoming hits; active DoTs still tick
+        if target.camille_r_untargetable_rem > 0.0 and not is_dot:
+            return 0.0
+        # Official LoL: Fiora Riposte (W) blocks all non-turret incoming damage (including True Damage)
+        if target.champion_key == "Fiora" and target.fiora_w_parry_rem > 0.0 and not from_turret:
             return 0.0
 
         dmg = raw_amount
@@ -206,13 +216,14 @@ class CombatMixin:
             eff_mr = max(0.0, target.total_mr() - mpen)
             dmg *= 100.0 / (100.0 + eff_mr)
 
-        if is_aa:
-            dmg *= target.aa_mitigation_mult()
-        if target.w_dr_rem > 0.0:
-            dmg *= 0.60 if target.champion_key == "KSante" else 0.70
+        if damage_type != "true":
+            if is_aa:
+                dmg *= target.aa_mitigation_mult()
+            if target.w_dr_rem > 0.0:
+                dmg *= 0.60 if target.champion_key == "KSante" else 0.70
 
         if attacker_side is not None and not from_minion and not from_turret and trigger_runes:
-            if target.bp_active_rem > 0.0 and target.bp_procs_rem > 0:
+            if damage_type != "true" and target.bp_active_rem > 0.0 and target.bp_procs_rem > 0:
                 dmg = max(0.0, dmg - (30.0 + 2.0 * (target.level - 1)))
                 target.bp_procs_rem -= 1
             elif target.runes.secondary_defense == "bone_plating" and target.bp_cd <= 0.0 and target.bp_active_rem <= 0.0:
@@ -316,11 +327,27 @@ class CombatMixin:
                 damage_type="magic",
             )
 
-        absorbed = min(target.shield, dmg)
+        # Official LoL: Camille Adaptive Defenses shield absorbs ONLY its matching damage type (physical OR magic, never true)
+        dmg_rem = dmg
+        if (
+            target.camille_passive_shield > 0.0
+            and target.camille_passive_shield_rem > 0.0
+            and damage_type == target.camille_passive_shield_type
+        ):
+            p_abs = min(target.camille_passive_shield, dmg_rem)
+            target.camille_passive_shield -= p_abs
+            dmg_rem -= p_abs
+            if target.camille_passive_shield <= 1e-6:
+                target.camille_passive_shield = 0.0
+                target.camille_passive_shield_rem = 0.0
+        absorbed = min(target.shield, dmg_rem)
         target.shield -= absorbed
-        hp_dmg = dmg - absorbed
+        hp_dmg = dmg_rem - absorbed
         target.hp = max(0.0, target.hp - hp_dmg)
         target.damage_taken += dmg
+        if target.champion_key == "Sett" and dmg > 0.0:
+            target.sett_grit = min(target.max_hp * 0.50, target.sett_grit + dmg)
+            target.sett_grit_decay_delay = 4.0
         if attacker_side is not None:
             self.champs[attacker_side].damage_dealt += dmg
 
@@ -339,11 +366,13 @@ class CombatMixin:
         if not from_minion and not from_turret and attacker_side is not None:
             attacker = self.champs[attacker_side]
             attacker.attacked_enemy_champ_timer = 2.0
-            # Trigger nearby enemy minion aggro (unless enemy is isolated in a bush)
-            for m in self.minions:
-                if m.side == target.side and dist_2d(m.pos, m.lat, attacker.pos, attacker.lat) <= MINION_AGGRO_RANGE:
-                    m.aggro_target = "champ"
-                    m.aggro_timer = 2.5
+            # Official LoL rule: only basic attacks and single-target targeted abilities draw minion aggro
+            # (AoE/skillshots like Garen E or Aatrox Q draw turret aggro, not minion aggro).
+            if is_aa or is_targeted:
+                for m in self.minions:
+                    if m.side == target.side and dist_2d(m.pos, m.lat, attacker.pos, attacker.lat) <= MINION_AGGRO_RANGE:
+                        m.aggro_target = "champ"
+                        m.aggro_timer = 2.5
             if trigger_runes:
                 self._on_champ_hit_runes(attacker, target, dmg, is_aa=is_aa)
 
@@ -384,6 +413,47 @@ class CombatMixin:
         victim.aatrox_w_proj_active = False
         victim.aatrox_w_tether_rem = 0.0
         victim.aatrox_r_rem = 0.0
+        victim.camille_passive_shield = 0.0
+        victim.camille_passive_shield_type = ""
+        victim.camille_passive_shield_rem = 0.0
+        victim.camille_q1_buff_rem = 0.0
+        victim.camille_q2_window_rem = 0.0
+        victim.camille_q2_elapsed = 0.0
+        victim.camille_q2_buff_rem = 0.0
+        victim.camille_q_ms_rem = 0.0
+        victim.camille_w_cast_rem = 0.0
+        victim.camille_e_wall_rem = 0.0
+        victim.camille_e_as_rem = 0.0
+        victim.camille_r_untargetable_rem = 0.0
+        victim.camille_r_zone_rem = 0.0
+        victim.darius_bleed_stacks = 0
+        victim.darius_bleed_rem = 0.0
+        victim.darius_noxian_might_rem = 0.0
+        victim.darius_q_cast_rem = 0.0
+        victim.darius_w_buff_rem = 0.0
+        victim.fiora_vital_dir = -1
+        victim.fiora_vital_arm_rem = 0.0
+        victim.fiora_vital_rem = 0.0
+        victim.fiora_ms_rem = 0.0
+        victim.fiora_w_parry_rem = 0.0
+        victim.fiora_w_parried_cc = False
+        victim.fiora_e_charges = 0
+        victim.fiora_e_buff_rem = 0.0
+        victim.fiora_r_rem = 0.0
+        victim.fiora_r_vitals_mask = 0
+        victim.fiora_r_procced_any = False
+        victim.fiora_r_heal_zone_rem = 0.0
+        victim.sett_right_punch = False
+        victim.sett_punch_reset_rem = 0.0
+        victim.sett_grit = 0.0
+        victim.sett_grit_decay_delay = 0.0
+        victim.sett_q_charges = 0
+        victim.sett_q_buff_rem = 0.0
+        victim.sett_q_ms_rem = 0.0
+        victim.sett_w_cast_rem = 0.0
+        victim.sett_w_stored_grit = 0.0
+        victim.spellblade_ready = False
+        victim.spellblade_cd = 0.0
         victim.blind_rem = 0.0
         victim.poison_dot_rem = 0.0
         victim.poison_dps = 0.0
@@ -406,6 +476,16 @@ class CombatMixin:
             killer.current_gold += 300.0
             killer.total_gold += 300.0
             self._grant_xp(killer, 140 + 40 * victim.level)
+        opp_c = self.champs[1 - victim.side]
+        if opp_c.champion_key == "Fiora":
+            if opp_c.fiora_r_rem > 0.0 and opp_c.fiora_r_procced_any:
+                self._trigger_fiora_victory_zone(opp_c, death_pos, death_lat)
+            opp_c.fiora_r_rem = 0.0
+            opp_c.fiora_r_vitals_mask = 0
+            opp_c.fiora_r_procced_any = False
+            opp_c.fiora_vital_dir = -1
+            opp_c.fiora_vital_rem = 0.0
+            opp_c.fiora_vital_arm_rem = 0.0
         self._log_replay_event({
             "type": "kill",
             "side": killer_side,
@@ -425,7 +505,7 @@ class CombatMixin:
 
     def _branch_candidates(self, c: ChampionState, branch: str) -> tuple[int, ...]:
         champ_branches = CHAMPION_SHOP_BRANCHES.get(c.champion_key, CHAMPION_SHOP_BRANCHES["Garen"])
-        if branch == "antiheal" and c.champion_key in ("Garen", "Ambessa", "Aatrox"):
+        if branch == "antiheal" and c.champion_key in ("Garen", "Ambessa", "Aatrox", "Camille", "Fiora", "Sett"):
             if c.has_item(3076):
                 return (3075,)
             if c.has_item(3123) or c.has_item(3075):
@@ -461,7 +541,7 @@ class CombatMixin:
         return self._select_branch_item(c, branch) is not None
 
     def _buy_from_branch(self, c: ChampionState, branch: str) -> list[int]:
-        if not c.at_fountain():
+        if not (c.at_fountain() or c.is_dead):
             return []
         sel = self._select_branch_item(c, branch)
         if sel is None:
@@ -477,7 +557,8 @@ class CombatMixin:
         c.item_gold_spent += effective_cost
         old_max = c.max_hp
         c.max_hp = c.computed_max_hp()
-        c.hp = min(c.max_hp, c.hp + max(0.0, c.max_hp - old_max))
+        if not c.is_dead:
+            c.hp = min(c.max_hp, c.hp + max(0.0, c.max_hp - old_max))
         c.shop_branch_counts[branch] = c.shop_branch_counts.get(branch, 0) + 1
 
         if c.recalls and (self.t - float(c.recalls[-1]["t"])) <= 15.0:
@@ -593,7 +674,16 @@ class CombatMixin:
         *,
         last_hit_execute: bool = False,
     ) -> None:
-        if c.aa_cd > 0.0 or c.suppress_rem > 0.0 or c.e_spin_rem > 0.0:
+        if (
+            c.aa_cd > 0.0
+            or c.suppress_rem > 0.0
+            or c.e_spin_rem > 0.0
+            or c.camille_w_cast_rem > 0.0
+            or c.camille_e_wall_rem > 0.0
+            or c.darius_q_cast_rem > 0.0
+            or c.fiora_w_parry_rem > 0.0
+            or c.sett_w_cast_rem > 0.0
+        ):
             return
         base_range = c.aa_range()
         if target_champ is not None and not target_champ.is_dead and self._can_see(c, target_champ):
@@ -602,9 +692,38 @@ class CombatMixin:
                 self._reveal_if_in_bush(c)
                 tx, tlat = target_champ.pos, target_champ.lat
                 garen_q_active = c.champion_key == "Garen" and c.garen_q_buff_rem > 0.0
+                camille_q1 = c.champion_key == "Camille" and c.camille_q1_buff_rem > 0.0
+                camille_q2 = c.champion_key == "Camille" and c.camille_q2_buff_rem > 0.0
+                darius_w_active = c.champion_key == "Darius" and c.darius_w_buff_rem > 0.0
+                fiora_e1 = c.champion_key == "Fiora" and c.fiora_e_charges == 2 and c.fiora_e_buff_rem > 0.0
+                fiora_e2 = c.champion_key == "Fiora" and c.fiora_e_charges == 1 and c.fiora_e_buff_rem > 0.0
+                sett_right = c.champion_key == "Sett" and c.sett_right_punch
+                sett_q_active = c.champion_key == "Sett" and c.sett_q_charges > 0 and c.sett_q_buff_rem > 0.0
                 if garen_q_active:
                     c.garen_q_buff_rem = 0.0
                 if c.blind_rem > 0.0:
+                    if camille_q1:
+                        c.camille_q1_buff_rem = 0.0
+                        c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+                    elif camille_q2:
+                        c.camille_q2_buff_rem = 0.0
+                        c.camille_q2_window_rem = 0.0
+                        c.camille_q2_elapsed = 0.0
+                        c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+                    elif darius_w_active:
+                        c.darius_w_buff_rem = 0.0
+                        c.w_cd = c.kit.w_cd[max(0, c.w_rank - 1)] * c.cdr_mult()
+                    elif fiora_e1:
+                        c.fiora_e_charges = 1
+                    elif fiora_e2:
+                        c.fiora_e_charges = 0
+                        c.fiora_e_buff_rem = 0.0
+                        c.e_cd = c.kit.e_cd[max(0, c.e_rank - 1)] * c.cdr_mult()
+                    elif sett_q_active:
+                        c.sett_q_charges = max(0, c.sett_q_charges - 1)
+                        if c.sett_q_charges <= 0:
+                            c.sett_q_buff_rem = 0.0
+                            c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
                     c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                     c.last_aa_target = "champ"
                     self._log_replay_event({
@@ -614,7 +733,7 @@ class CombatMixin:
                         "lat": round(c.lat, 3),
                         "tx": round(tx, 4),
                         "tlat": round(tlat, 3),
-                        "empowered": garen_q_active,
+                        "empowered": garen_q_active or camille_q1 or camille_q2 or darius_w_active or fiora_e1 or fiora_e2 or sett_q_active or sett_right,
                         **({"garen_q": True} if garen_q_active else {}),
                         "ranged": c.is_ranged(),
                         "target": "champ",
@@ -622,19 +741,51 @@ class CombatMixin:
                         "dmg": 0.0,
                     })
                     return
+                if c.champion_key == "Camille":
+                    self._trigger_camille_passive(c, target_champ)
                 emp = (
                     garen_q_active
+                    or camille_q1
+                    or camille_q2
+                    or darius_w_active
+                    or fiora_e1
+                    or fiora_e2
+                    or sett_q_active
+                    or sett_right
                     or (c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0)
                     or (c.champion_key == "KSante" and c.ksante_mark_rem > 0.0)
                     or (c.champion_key == "Aatrox" and c.aatrox_passive_cd <= 0.0)
                     or (c.champion_key == "Teemo" and c.e_rank > 0)
                 )
-                raw = (
-                    30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()
-                    if garen_q_active
-                    else c.total_ad()
-                )
-                armor_pen = 0.0
+                if garen_q_active:
+                    raw = 30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()
+                elif darius_w_active:
+                    w_mult = 1.40 + 0.05 * max(0, c.w_rank - 1)
+                    raw = w_mult * c.total_ad()
+                    c.darius_w_buff_rem = 0.0
+                    c.w_cd = c.kit.w_cd[max(0, c.w_rank - 1)] * c.cdr_mult()
+                elif fiora_e1:
+                    raw = c.total_ad()
+                    c.fiora_e_charges = 1
+                elif fiora_e2:
+                    crit_mult = 1.60 + 0.10 * max(0, c.e_rank - 1)  # 160%..200% guaranteed crit
+                    raw = crit_mult * c.total_ad()
+                    c.fiora_e_charges = 0
+                    c.fiora_e_buff_rem = 0.0
+                    c.e_cd = c.kit.e_cd[max(0, c.e_rank - 1)] * c.cdr_mult()
+                else:
+                    raw = c.total_ad()
+                if sett_right:
+                    raw += 5.0 * c.level + 0.15 * c.total_ad()
+                if sett_q_active:
+                    q_base = 10.0 + 10.0 * max(0, c.q_rank - 1)
+                    q_pct = 0.01 + (0.01 + 0.005 * max(0, c.q_rank - 1)) * (c.total_ad() / 100.0)
+                    raw += q_base + q_pct * target_champ.max_hp
+                    c.sett_q_charges = max(0, c.sett_q_charges - 1)
+                    if c.sett_q_charges <= 0:
+                        c.sett_q_buff_rem = 0.0
+                        c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
+                armor_pen = self._darius_armor_pen(c) if c.champion_key == "Darius" else 0.0
                 aatrox_passive_bonus = 0.0
                 if c.champion_key == "Ambessa":
                     armor_pen = 0.12 * c.ambessa_r_passive
@@ -667,17 +818,115 @@ class CombatMixin:
                     c.sundered_cd = 6.0
                     gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
                     c.hp = min(c.max_hp, c.hp + (0.06 * max(0.0, c.max_hp - c.hp) + 0.50 * base_ad_val) * gw_m)
-                dealt = self._deal_damage_to_champ(
-                    c.side,
-                    target_champ,
-                    raw,
-                    damage_type="physical",
-                    is_aa=True,
-                    armor_pen_pct=armor_pen,
-                )
+                spellblade_bonus = 0.0
+                if c.spellblade_ready and (c.has_item(3078) or c.has_item(3057)):
+                    base_ad_val = lol_stat_at_level(c.stats.ad, c.stats.ad_per_level, c.level)
+                    spellblade_bonus = (2.0 if c.has_item(3078) else 1.0) * base_ad_val
+                    c.spellblade_ready = False
+                    c.spellblade_cd = 1.5
+                camille_q2_true = False
+                if camille_q1:
+                    c.camille_q1_buff_rem = 0.0
+                    c.camille_q_ms_rem = 1.0
+                    c.camille_q2_window_rem = CAMILLE_Q2_WINDOW
+                    c.camille_q2_elapsed = 0.0
+                    raw += (0.20 + 0.05 * max(0, c.q_rank - 1)) * c.total_ad() + spellblade_bonus
+                    dealt = self._deal_damage_to_champ(
+                        c.side,
+                        target_champ,
+                        raw,
+                        damage_type="physical",
+                        is_aa=True,
+                        armor_pen_pct=armor_pen,
+                    )
+                elif camille_q2:
+                    empowered_q2 = c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME
+                    camille_q2_true = empowered_q2
+                    c.camille_q2_buff_rem = 0.0
+                    c.camille_q2_window_rem = 0.0
+                    c.camille_q2_elapsed = 0.0
+                    c.camille_q_ms_rem = 1.0
+                    c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+                    q_mult = (
+                        (0.40 + 0.10 * max(0, c.q_rank - 1))
+                        if empowered_q2
+                        else (0.20 + 0.05 * max(0, c.q_rank - 1))
+                    )
+                    total_q2_raw = raw + q_mult * c.total_ad() + spellblade_bonus
+                    if empowered_q2:
+                        # Official LoL: 40%..100% (Lv1..16) of total attack + Q2 + Spellblade converts to True Damage
+                        true_ratio = min(1.0, 0.40 + 0.04 * (c.level - 1))
+                        phys_part = total_q2_raw * (1.0 - true_ratio)
+                        true_part = total_q2_raw * true_ratio
+                        dealt = 0.0
+                        if phys_part > 0.0:
+                            dealt += self._deal_damage_to_champ(
+                                c.side,
+                                target_champ,
+                                phys_part,
+                                damage_type="physical",
+                                is_aa=True,
+                                armor_pen_pct=armor_pen,
+                                trigger_runes=True,
+                            )
+                        if true_part > 0.0 and not target_champ.is_dead:
+                            dealt += self._deal_damage_to_champ(
+                                c.side,
+                                target_champ,
+                                true_part,
+                                damage_type="true",
+                                is_aa=(phys_part <= 0.0),
+                                trigger_runes=(phys_part <= 0.0),
+                            )
+                    else:
+                        dealt = self._deal_damage_to_champ(
+                            c.side,
+                            target_champ,
+                            total_q2_raw,
+                            damage_type="physical",
+                            is_aa=True,
+                            armor_pen_pct=armor_pen,
+                        )
+                else:
+                    raw += spellblade_bonus
+                    dealt = self._deal_damage_to_champ(
+                        c.side,
+                        target_champ,
+                        raw,
+                        damage_type="physical",
+                        is_aa=True,
+                        armor_pen_pct=armor_pen,
+                    )
+                if c.champion_key == "Camille" and c.camille_r_zone_rem > 0.0 and not target_champ.is_dead:
+                    # Official LoL: Hextech Ultimatum on-hit bonus magic damage (5/10/15 + 4/6/8% current HP, NOT converted by Q2)
+                    r_idx = max(0, min(2, c.r_rank - 1))
+                    r_flat = (5.0, 10.0, 15.0)[r_idx]
+                    r_pct = (0.04, 0.06, 0.08)[r_idx]
+                    r_magic = r_flat + target_champ.hp * r_pct
+                    if r_magic > 0.0:
+                        dealt += self._deal_damage_to_champ(
+                            c.side,
+                            target_champ,
+                            r_magic,
+                            damage_type="magic",
+                            trigger_runes=False,
+                        )
                 if garen_q_active and not target_champ.is_dead:
                     ten = target_champ.tenacity_mult()
                     target_champ.silence_rem = max(target_champ.silence_rem, 1.5 * ten)
+                if c.champion_key == "Darius":
+                    if not target_champ.is_dead:
+                        self._apply_darius_bleed(c, target_champ, 1)
+                        if darius_w_active:
+                            target_champ.slow_rem = max(target_champ.slow_rem, 1.0 * target_champ.tenacity_mult())
+                    elif darius_w_active:
+                        # W kill refunds 100% mana cost and 50% cooldown
+                        c.resource = min(c.max_resource, c.resource + c.kit.w_cost)
+                        c.w_cd *= 0.50
+                if c.champion_key == "Fiora" and not target_champ.is_dead:
+                    if fiora_e1:
+                        target_champ.slow_rem = max(target_champ.slow_rem, 1.0 * target_champ.tenacity_mult())
+                    self._try_proc_fiora_vital(c, target_champ)
                 if c.champion_key == "Teemo" and not target_champ.is_dead:
                     ap = c.total_ap()
                     onhit_magic = (14.0 + 13.0 * (c.e_rank - 1) + 0.30 * ap) if c.e_rank > 0 else 0.0
@@ -709,6 +958,11 @@ class CombatMixin:
                     heal = dealt * lifesteal * (0.6 if c.grievous_rem > 0.0 else 1.0)
                     c.hp = min(c.max_hp, c.hp + heal)
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                if c.champion_key == "Sett":
+                    c.sett_right_punch = not c.sett_right_punch
+                    c.sett_punch_reset_rem = 2.0
+                    if c.sett_right_punch:
+                        c.aa_cd *= 0.50  # Fast follow-up Right Punch
                 c.last_aa_target = "champ"
                 self._log_replay_event({
                     "type": "aa",
@@ -719,6 +973,7 @@ class CombatMixin:
                     "tlat": round(tlat, 3),
                     "empowered": emp,
                     **({"garen_q": True} if garen_q_active else {}),
+                    **({"camille_q2_true": True} if camille_q2_true else {}),
                     **(
                         {"passive_proc": True}
                         if (c.champion_key == "Aatrox" and aatrox_passive_bonus > 0.0)
@@ -736,9 +991,31 @@ class CombatMixin:
                 self._face_target(c, target_minion.pos, target_minion.lat)
                 self._reveal_if_in_bush(c)
                 garen_q_active = c.champion_key == "Garen" and c.garen_q_buff_rem > 0.0
+                camille_q1 = c.champion_key == "Camille" and c.camille_q1_buff_rem > 0.0
+                camille_q2 = c.champion_key == "Camille" and c.camille_q2_buff_rem > 0.0
+                darius_w_active = c.champion_key == "Darius" and c.darius_w_buff_rem > 0.0
+                fiora_e1 = c.champion_key == "Fiora" and c.fiora_e_charges == 2 and c.fiora_e_buff_rem > 0.0
+                fiora_e2 = c.champion_key == "Fiora" and c.fiora_e_charges == 1 and c.fiora_e_buff_rem > 0.0
                 if garen_q_active:
                     c.garen_q_buff_rem = 0.0
                 if c.blind_rem > 0.0:
+                    if camille_q1:
+                        c.camille_q1_buff_rem = 0.0
+                        c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+                    elif camille_q2:
+                        c.camille_q2_buff_rem = 0.0
+                        c.camille_q2_window_rem = 0.0
+                        c.camille_q2_elapsed = 0.0
+                        c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+                    elif darius_w_active:
+                        c.darius_w_buff_rem = 0.0
+                        c.w_cd = c.kit.w_cd[max(0, c.w_rank - 1)] * c.cdr_mult()
+                    elif fiora_e1:
+                        c.fiora_e_charges = 1
+                    elif fiora_e2:
+                        c.fiora_e_charges = 0
+                        c.fiora_e_buff_rem = 0.0
+                        c.e_cd = c.kit.e_cd[max(0, c.e_rank - 1)] * c.cdr_mult()
                     c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                     c.last_aa_target = "minion"
                     self._log_replay_event({
@@ -748,7 +1025,7 @@ class CombatMixin:
                         "lat": round(c.lat, 3),
                         "tx": round(target_minion.pos, 4),
                         "tlat": round(target_minion.lat, 3),
-                        "empowered": garen_q_active,
+                        "empowered": garen_q_active or camille_q1 or camille_q2 or darius_w_active or fiora_e1 or fiora_e2,
                         **({"garen_q": True} if garen_q_active else {}),
                         "ranged": c.is_ranged(),
                         "target": "minion",
@@ -756,12 +1033,67 @@ class CombatMixin:
                         "dmg": 0.0,
                     })
                     return
-                emp = garen_q_active or (c.ambessa_passive_charges > 0) or (c.champion_key == "Teemo" and c.e_rank > 0)
-                dmg = (
-                    30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()
-                    if garen_q_active
-                    else c.total_ad()
+                emp = (
+                    garen_q_active
+                    or camille_q1
+                    or camille_q2
+                    or darius_w_active
+                    or fiora_e1
+                    or fiora_e2
+                    or (c.ambessa_passive_charges > 0)
+                    or (c.champion_key == "Teemo" and c.e_rank > 0)
                 )
+                if garen_q_active:
+                    dmg = 30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()
+                elif darius_w_active:
+                    dmg = (1.40 + 0.05 * max(0, c.w_rank - 1)) * c.total_ad()
+                    c.darius_w_buff_rem = 0.0
+                    c.w_cd = c.kit.w_cd[max(0, c.w_rank - 1)] * c.cdr_mult()
+                elif fiora_e1:
+                    dmg = c.total_ad()
+                    c.fiora_e_charges = 1
+                elif fiora_e2:
+                    dmg = (1.60 + 0.10 * max(0, c.e_rank - 1)) * c.total_ad()
+                    c.fiora_e_charges = 0
+                    c.fiora_e_buff_rem = 0.0
+                    c.e_cd = c.kit.e_cd[max(0, c.e_rank - 1)] * c.cdr_mult()
+                else:
+                    dmg = c.total_ad()
+                if c.champion_key == "Sett":
+                    if c.sett_right_punch:
+                        dmg += 5.0 * c.level + 0.15 * c.total_ad()
+                    if c.sett_q_charges > 0 and c.sett_q_buff_rem > 0.0:
+                        q_base = 10.0 + 10.0 * max(0, c.q_rank - 1)
+                        q_pct = 0.01 + (0.01 + 0.005 * max(0, c.q_rank - 1)) * (c.total_ad() / 100.0)
+                        dmg += q_base + min(400.0, q_pct * target_minion.max_hp)
+                        c.sett_q_charges = max(0, c.sett_q_charges - 1)
+                        if c.sett_q_charges <= 0:
+                            c.sett_q_buff_rem = 0.0
+                            c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
+                if c.spellblade_ready and (c.has_item(3078) or c.has_item(3057)):
+                    base_ad_val = lol_stat_at_level(c.stats.ad, c.stats.ad_per_level, c.level)
+                    dmg += (2.0 if c.has_item(3078) else 1.0) * base_ad_val
+                    c.spellblade_ready = False
+                    c.spellblade_cd = 1.5
+                if camille_q1:
+                    c.camille_q1_buff_rem = 0.0
+                    c.camille_q_ms_rem = 1.0
+                    c.camille_q2_window_rem = CAMILLE_Q2_WINDOW
+                    c.camille_q2_elapsed = 0.0
+                    dmg += (0.20 + 0.05 * max(0, c.q_rank - 1)) * c.total_ad()
+                elif camille_q2:
+                    empowered_q2 = c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME
+                    c.camille_q2_buff_rem = 0.0
+                    c.camille_q2_window_rem = 0.0
+                    c.camille_q2_elapsed = 0.0
+                    c.camille_q_ms_rem = 1.0
+                    c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+                    q_mult = (
+                        (0.40 + 0.10 * max(0, c.q_rank - 1))
+                        if empowered_q2
+                        else (0.20 + 0.05 * max(0, c.q_rank - 1))
+                    )
+                    dmg += q_mult * c.total_ad()
                 if c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0:
                     dmg += 18.0 + 4.5 * c.level
                     c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
@@ -772,6 +1104,11 @@ class CombatMixin:
                     dmg = max(dmg, target_minion.hp)
                 target_minion.hp -= dmg
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                if c.champion_key == "Sett":
+                    c.sett_right_punch = not c.sett_right_punch
+                    c.sett_punch_reset_rem = 2.0
+                    if c.sett_right_punch:
+                        c.aa_cd *= 0.50
                 c.last_aa_target = "minion"
                 self._log_replay_event({
                     "type": "aa",
@@ -787,6 +1124,9 @@ class CombatMixin:
                     "dmg": round(dmg, 1),
                 })
                 if target_minion.hp <= 0.0:
+                    if darius_w_active:
+                        c.resource = min(c.max_resource, c.resource + c.kit.w_cost)
+                        c.w_cd *= 0.50
                     self._award_minion_death(target_minion, killer_side=c.side)
 
     def _resolve_minion_block(
@@ -797,8 +1137,8 @@ class CombatMixin:
         new_pos: float,
         new_lat: float,
     ) -> tuple[float, float]:
-        # Garen E (Judgment) grants Ghosting, ignoring minion unit collision
-        if c.e_spin_rem > 0.0 or not (0.20 <= new_pos <= 0.80):
+        # Garen E (Judgment) and Camille W (Tactical Sweep) grant Ghosting, ignoring minion unit collision
+        if c.e_spin_rem > 0.0 or c.camille_w_cast_rem > 0.0 or not (0.20 <= new_pos <= 0.80):
             return new_pos, new_lat
 
         half_w = LANE_WIDTH_NORM * 0.5

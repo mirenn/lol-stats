@@ -24,6 +24,7 @@ from toplane_sim import (  # noqa: E402
     TopLaneSimEngine,
     create_live_play_server,
     fetch_ddragon_champion_stats,
+    make_ppo_eval_fn,
 )
 
 CHAMPS = ("Garen", "Aatrox", "Ambessa", "KSante", "Teemo")
@@ -38,6 +39,12 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=None,
         help="Path to trained MaskablePPO .zip for the AI opponent (omit to play vs ScriptedPolicy)",
+    )
+    parser.add_argument(
+        "--coach-model",
+        type=Path,
+        default=None,
+        help="Optional MaskablePPO .zip used to evaluate your play and auto-save coaching_report.json (auto-detected if omitted)",
     )
     parser.add_argument(
         "--ai-profile",
@@ -81,6 +88,25 @@ def _load_ppo_policy(model_path: Path):
     return _policy, obs_n
 
 
+def _resolve_coach_model_path(explicit: Path | None, ai_model: Path | None, human_champ: str) -> Path | None:
+    if explicit is not None and explicit.is_file():
+        return explicit
+    fname = "model.zip" if human_champ == "Garen" else f"{human_champ.lower()}_model.zip"
+    search_dirs: list[Path] = []
+    if ai_model is not None and ai_model.parent.is_dir():
+        search_dirs.append(ai_model.parent)
+    default_dir = RESEARCH_DIR / "outputs" / "gce_v3_universal_rebal_r2"
+    if default_dir.is_dir():
+        search_dirs.append(default_dir)
+    for d in search_dirs:
+        cand = d / fname
+        if cand.is_file():
+            return cand
+    if ai_model is not None and ai_model.is_file():
+        return ai_model
+    return None
+
+
 def main() -> int:
     args = parse_args()
     human_side = 0 if args.human_side == "blue" else 1
@@ -105,6 +131,13 @@ def main() -> int:
         ai_policy = ScriptedPolicy(ai_champ, profile=args.ai_profile, seed=args.seed + 1)
         ai_label = f"Scripted {ai_champ} ({args.ai_profile})"
 
+    coach_model_path = _resolve_coach_model_path(args.coach_model, args.ai_model, human_champ)
+    coach_eval_fn = None
+    if coach_model_path is not None:
+        coach_eval_fn, coach_obs_n = make_ppo_eval_fn(coach_model_path)
+        if coach_obs_n % BASE_OBS_DIM == 0 and coach_obs_n >= BASE_OBS_DIM:
+            frame_stack = coach_obs_n // BASE_OBS_DIM
+
     human_label = f"You ({human_champ})"
     engine = TopLaneSimEngine(
         blue_champ=args.blue_champ,
@@ -127,6 +160,7 @@ def main() -> int:
         ai_label=ai_label,
         sub_dt=args.sub_dt,
         save_dir=RESEARCH_DIR / "outputs" / "live_replays",
+        coach_eval_fn=coach_eval_fn,
     )
     session.start_background_loop()
 
@@ -146,6 +180,8 @@ def main() -> int:
     url = f"http://127.0.0.1:{args.port}/"
     print(f"Live 1v1 Arena ready at {url}")
     print(f"Matchup: {match_title} (human={args.human_side}, decision_dt={args.decision_dt}s, tick={args.sub_dt}s)")
+    if coach_model_path is not None:
+        print(f"AI Coach active: {coach_model_path} -> reports saved to research/outputs/live_replays/coaching_*.json")
     print("Controls: Right-Click=Move/AA | Q/W/E/R=Skills (cursor aim) | A=Attack-Move | S=Stop | D/F=Summoner | 4=Ward | B=Recall | Y=Cam Lock | Space=Center | P=Pause")
     print("Press Ctrl+C to stop.")
     if not args.no_browser:

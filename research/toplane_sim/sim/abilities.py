@@ -86,6 +86,18 @@ class AbilitiesMixin:
         if c.champion_key == "Teemo":
             self._cast_q_teemo(c, opp)
             return
+        if c.champion_key == "Camille":
+            self._cast_q_camille(c, opp)
+            return
+        if c.champion_key == "Darius":
+            self._start_darius_q_cast(c, opp)
+            return
+        if c.champion_key == "Fiora":
+            self._cast_q_fiora(c, opp)
+            return
+        if c.champion_key == "Sett":
+            self._cast_q_sett(c)
+            return
         if c.champion_key == "Garen":
             if c.resource < c.kit.q_cost:
                 return
@@ -189,6 +201,18 @@ class AbilitiesMixin:
     def _cast_w(self, c: ChampionState) -> None:
         if c.w_rank <= 0 or c.w_cd > 0.0 or c.silence_rem > 0.0:
             return
+        if c.champion_key == "Camille":
+            self._start_camille_w_cast(c, self.champs[1 - c.side])
+            return
+        if c.champion_key == "Darius":
+            self._cast_w_darius(c)
+            return
+        if c.champion_key == "Fiora":
+            self._start_fiora_w_parry(c, self.champs[1 - c.side])
+            return
+        if c.champion_key == "Sett":
+            self._start_sett_w_cast(c, self.champs[1 - c.side])
+            return
         if c.resource < c.kit.w_cost:
             return
         c.resource -= c.kit.w_cost
@@ -227,6 +251,18 @@ class AbilitiesMixin:
 
     def _cast_e(self, c: ChampionState, opp: ChampionState) -> None:
         if c.e_rank <= 0 or c.e_cd > 0.0 or c.silence_rem > 0.0:
+            return
+        if c.champion_key == "Camille":
+            self._cast_e_camille(c, opp)
+            return
+        if c.champion_key == "Darius":
+            self._cast_e_darius(c, opp)
+            return
+        if c.champion_key == "Fiora":
+            self._cast_e_fiora(c)
+            return
+        if c.champion_key == "Sett":
+            self._cast_e_sett(c, opp)
             return
         if c.resource < c.kit.e_cost:
             return
@@ -306,7 +342,7 @@ class AbilitiesMixin:
             missing_hp = max(0.0, opp.max_hp - opp.hp)
             raw = 150.0 + 150.0 * (c.r_rank - 1) + (0.25 + 0.05 * (c.r_rank - 1)) * missing_hp
             tx, tlat = opp.pos, opp.lat
-            self._deal_damage_to_champ(c.side, opp, raw, damage_type="true")
+            self._deal_damage_to_champ(c.side, opp, raw, damage_type="true", is_targeted=True)
             self._try_cast_ignite(c, opp)
             self._log_replay_event({
                 "type": "cast",
@@ -326,6 +362,14 @@ class AbilitiesMixin:
         elif c.champion_key == "Teemo":
             if dist <= 0.14:
                 self._cast_r_teemo(c, opp)
+        elif c.champion_key == "Camille":
+            self._cast_r_camille(c, opp)
+        elif c.champion_key == "Darius":
+            self._cast_r_darius(c, opp)
+        elif c.champion_key == "Fiora":
+            self._cast_r_fiora(c, opp)
+        elif c.champion_key == "Sett":
+            self._cast_r_sett(c, opp)
         else:
             if dist > R_AMBESSA_RANGE:
                 return

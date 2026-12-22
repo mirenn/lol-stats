@@ -14,6 +14,22 @@ from .constants import (
     AMBESSA_Q2_RANGE,
     Action,
     BLUE_TURRET_POS,
+    CAMILLE_E1_RANGE,
+    CAMILLE_E2_CHAMP_RANGE,
+    CAMILLE_Q_RANGE,
+    CAMILLE_Q2_CHARGE_TIME,
+    CAMILLE_Q2_WINDOW,
+    CAMILLE_R_RADIUS,
+    CAMILLE_R_RANGE,
+    CAMILLE_W_RANGE,
+    DARIUS_E_RANGE,
+    DARIUS_Q_INNER_RANGE,
+    DARIUS_Q_OUTER_RANGE,
+    FIORA_E_RANGE,
+    FIORA_Q_DASH,
+    FIORA_Q_STRIKE_RANGE,
+    FIORA_R_HEAL_RADIUS,
+    FIORA_W_RANGE,
     GAREN_E_RANGE,
     GAREN_Q_RANGE,
     KSANTE_E_RANGE,
@@ -23,6 +39,8 @@ from .constants import (
     MELEE_RANGE,
     MINION_AGGRO_RANGE,
     RED_TURRET_POS,
+    SETT_E_RANGE,
+    SETT_W_RANGE,
     SHOP_ACTION_TO_BRANCH,
     TEEMO_AA_RANGE,
     TEEMO_Q_RANGE,
@@ -81,7 +99,20 @@ class WorldStepMixin:
                 c.tp_channel = 4.0
                 return
 
-        if c.suppress_rem > 0.0 or c.aatrox_q_cast_rem > 0.0 or c.aatrox_w_cast_rem > 0.0:
+        if (
+            c.suppress_rem > 0.0
+            or c.aatrox_q_cast_rem > 0.0
+            or c.aatrox_w_cast_rem > 0.0
+            or c.camille_r_untargetable_rem > 0.0
+            or c.fiora_w_parry_rem > 0.0
+            or c.sett_w_cast_rem > 0.0
+        ):
+            return
+
+        if c.camille_e_wall_rem > 0.0:
+            # Perched on wall: cannot walk or AA, only E2 Wall Dive is allowed
+            if action in (Action.EXTENDED_E, Action.ALL_IN_R) and not opp.is_dead:
+                self._cast_e(c, opp)
             return
 
         move_step = c.move_speed_norm() * dt
@@ -251,6 +282,14 @@ class WorldStepMixin:
                     self._cast_q(c, opp)
                 elif c.champion_key == "Aatrox" and c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= AATROX_Q1_RANGE:
                     self._cast_q(c, opp)
+                elif (
+                    c.champion_key == "Camille"
+                    and c.q_rank > 0
+                    and c.q_cd <= 0.0
+                    and dist_2d(c.pos, c.lat, wave_enemy.pos, wave_enemy.lat) <= CAMILLE_Q_RANGE
+                    and (c.camille_q2_window_rem <= 0.0 or c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME)
+                ):
+                    self._cast_q(c, opp)
             else:
                 # Hit enemy turret only if allied minions are tanking inside turret range
                 ally_tanking = any(
@@ -260,12 +299,49 @@ class WorldStepMixin:
                 if ally_tanking:
                     turret_stand = max(0.03, c.aa_range() * 0.90)
                     _move_toward_2d(enemy_turret.pos - fwd * turret_stand, 0.0)
-                    if dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= c.aa_range() + 0.02 and c.aa_cd <= 0.0:
+                    if (
+                        c.champion_key == "Camille"
+                        and c.q_rank > 0
+                        and c.q_cd <= 0.0
+                        and c.camille_q1_buff_rem <= 0.0
+                        and c.camille_q2_buff_rem <= 0.0
+                        and dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= CAMILLE_Q_RANGE + 0.02
+                        and (c.camille_q2_window_rem <= 0.0 or c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME)
+                    ):
+                        self._cast_q(c, opp)
+                    can_aa_turret = not (
+                        (c.champion_key == "Camille" and (c.camille_w_cast_rem > 0.0 or c.camille_e_wall_rem > 0.0))
+                        or (c.champion_key == "Darius" and c.darius_q_cast_rem > 0.0)
+                        or (c.champion_key == "Fiora" and c.fiora_w_parry_rem > 0.0)
+                        or (c.champion_key == "Sett" and c.sett_w_cast_rem > 0.0)
+                    )
+                    if can_aa_turret and dist_2d(c.pos, c.lat, enemy_turret.pos, enemy_turret.lat) <= c.aa_range() + 0.02 and c.aa_cd <= 0.0:
                         garen_q_active = c.champion_key == "Garen" and c.garen_q_buff_rem > 0.0
+                        camille_q1_active = c.champion_key == "Camille" and c.camille_q1_buff_rem > 0.0
+                        camille_q2_active = c.champion_key == "Camille" and c.camille_q2_buff_rem > 0.0
                         if garen_q_active:
                             c.garen_q_buff_rem = 0.0
                         t_raw = (30.0 + 30.0 * max(0, c.q_rank - 1) + 1.50 * c.total_ad()) if garen_q_active else c.total_ad()
-                        self._damage_turret(enemy_turret, t_raw * 0.75, c)
+                        if camille_q1_active:
+                            c.camille_q1_buff_rem = 0.0
+                            c.camille_q2_window_rem = CAMILLE_Q2_WINDOW
+                            c.camille_q2_elapsed = 0.0
+                            c.camille_q_ms_rem = 1.0
+                            t_raw += (0.20 + 0.05 * max(0, c.q_rank - 1)) * c.total_ad()
+                        elif camille_q2_active:
+                            c.camille_q2_buff_rem = 0.0
+                            charged = c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME
+                            c.camille_q2_window_rem = 0.0
+                            c.camille_q2_elapsed = 0.0
+                            c.camille_q_ms_rem = 1.0
+                            c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
+                            q2_ratio = (0.40 + 0.10 * max(0, c.q_rank - 1)) if charged else (0.20 + 0.05 * max(0, c.q_rank - 1))
+                            t_raw += q2_ratio * c.total_ad()
+                        if c.spellblade_ready:
+                            c.spellblade_ready = False
+                            sb_mult = 2.0 if c.has_item(3078) else 1.0
+                            t_raw += sb_mult * c.base_ad()
+                        dealt = self._damage_turret(enemy_turret, t_raw * 0.75, c)
                         c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                         c.last_aa_target = "turret"
                         self._log_replay_event({
@@ -275,10 +351,12 @@ class WorldStepMixin:
                             "lat": round(c.lat, 3),
                             "tx": round(enemy_turret.pos, 4),
                             "tlat": round(enemy_turret.lat, 3),
-                            "empowered": garen_q_active,
+                            "empowered": garen_q_active or camille_q1_active or camille_q2_active,
                             **({"garen_q": True} if garen_q_active else {}),
+                            **({"camille_q": 2 if camille_q2_active else 1} if (camille_q1_active or camille_q2_active) else {}),
                             "ranged": c.is_ranged(),
                             "target": "turret",
+                            "dmg": round(dealt, 1),
                         })
                 else:
                     _move_toward_2d(lane_wait_pos if nearest_ally_minion is None else _clamp_lane_safe(safe_anchor if nearest_ally_minion is None else max_safe_under_turret), 0.0)
@@ -296,6 +374,15 @@ class WorldStepMixin:
                 return q_r, q_r + AATROX_E_DASH, stand
             if ch.champion_key == "Teemo":
                 return TEEMO_Q_RANGE, TEEMO_AA_RANGE, TEEMO_AA_RANGE * 0.88
+            if ch.champion_key == "Camille":
+                e_r = CAMILLE_E2_CHAMP_RANGE if ch.camille_e_wall_rem > 0.0 else CAMILLE_E1_RANGE
+                return CAMILLE_Q_RANGE, e_r, MELEE_RANGE * 0.9
+            if ch.champion_key == "Darius":
+                return DARIUS_Q_OUTER_RANGE, DARIUS_E_RANGE, (DARIUS_Q_INNER_RANGE + DARIUS_Q_OUTER_RANGE) * 0.5
+            if ch.champion_key == "Fiora":
+                return FIORA_Q_DASH + FIORA_Q_STRIKE_RANGE * 0.85, FIORA_E_RANGE, MELEE_RANGE * 0.85
+            if ch.champion_key == "Sett":
+                return MELEE_RANGE * 1.1, SETT_E_RANGE, MELEE_RANGE * 0.85
             return GAREN_Q_RANGE, GAREN_E_RANGE, MELEE_RANGE * 0.9
 
         if action == Action.POKE_AA:
@@ -348,7 +435,13 @@ class WorldStepMixin:
                     _move_toward_2d(max(0.04, min(0.96, opp.pos - fwd * standoff)), c.lat)
                 elif cur_d > standoff:
                     _move_toward_2d(opp.pos, opp.lat)
-                if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                camille_q_hold = (
+                    c.champion_key == "Camille"
+                    and c.camille_q2_window_rem > 0.35
+                    and c.camille_q2_elapsed < CAMILLE_Q2_CHARGE_TIME
+                    and opp.hp > c.total_ad() * 1.4
+                )
+                if not camille_q_hold and c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
                     self._cast_q(c, opp)
                 self._perform_aa(c, opp, None, dt)
                 self._try_cast_ignite(c, opp)
@@ -388,7 +481,13 @@ class WorldStepMixin:
                 else:
                     if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
                         self._cast_e(c, opp)
-                    if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                    camille_q_hold = (
+                        c.champion_key == "Camille"
+                        and c.camille_q2_window_rem > 0.35
+                        and c.camille_q2_elapsed < CAMILLE_Q2_CHARGE_TIME
+                        and opp.hp > c.total_ad() * 1.4
+                    )
+                    if not camille_q_hold and c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
                         self._cast_q(c, opp)
                 self._perform_aa(c, opp, wave_enemy, dt)
                 self._try_cast_ignite(c, opp)
@@ -420,26 +519,50 @@ class WorldStepMixin:
                     elif c.e_rank > 0 and c.e_cd <= 0.0 and d_now <= e_range:
                         self._cast_e(c, opp)
                 else:
-                    if c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
+                    camille_q_hold = (
+                        c.champion_key == "Camille"
+                        and c.camille_q2_window_rem > 0.35
+                        and c.camille_q2_elapsed < CAMILLE_Q2_CHARGE_TIME
+                        and opp.hp > c.total_ad() * 1.4
+                    )
+                    if not camille_q_hold and c.q_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= q_range:
                         self._cast_q(c, opp)
                     if c.e_cd <= 0.0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= e_range:
                         self._cast_e(c, opp)
-                w_reach = KSANTE_W_RANGE if c.champion_key == "KSante" else (AATROX_W_RANGE if c.champion_key == "Aatrox" else e_range)
+                w_reach = (
+                    KSANTE_W_RANGE
+                    if c.champion_key == "KSante"
+                    else (
+                        AATROX_W_RANGE
+                        if c.champion_key == "Aatrox"
+                        else (
+                            CAMILLE_W_RANGE
+                            if c.champion_key == "Camille"
+                            else (
+                                FIORA_W_RANGE
+                                if c.champion_key == "Fiora"
+                                else (SETT_W_RANGE if c.champion_key == "Sett" else e_range)
+                            )
+                        )
+                    )
+                )
                 if c.w_cd <= 0.0 and (c.champion_key == "Teemo" or dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= w_reach):
                     self._cast_w(c)
                 self._perform_aa(c, opp, None, dt)
                 self._try_cast_ignite(c, opp)
             return
 
-    def _damage_turret(self, turret: TurretState, dmg: float, attacker: ChampionState | None) -> None:
+    def _damage_turret(self, turret: TurretState, dmg: float, attacker: ChampionState | None) -> float:
         if turret.hp <= 0.0 or dmg <= 0.0:
-            return
+            return 0.0
         fortification_mult = 0.50 if self.t < 300.0 else 1.0
         bulwark_armor = 40.0 + 40.0 * max(0, 5 - turret.plates_remaining)
         mitigated_dmg = dmg * fortification_mult * (100.0 / (100.0 + bulwark_armor))
 
+        prev_hp = turret.hp
         prev_plates = int(math.ceil(max(0.0, turret.hp) / 1000.0))
         turret.hp = max(0.0, turret.hp - mitigated_dmg)
+        actual_dmg = max(0.0, prev_hp - turret.hp)
         new_plates = int(math.ceil(max(0.0, turret.hp) / 1000.0))
         if self.t < 840.0 and new_plates < prev_plates and turret.plates_remaining > 0:
             broken = min(turret.plates_remaining, prev_plates - new_plates)
@@ -462,6 +585,7 @@ class WorldStepMixin:
                     "pos": round(turret.pos, 4),
                     "lat": round(turret.lat, 3),
                 })
+        return actual_dmg
 
     def _step_minions_and_turrets(self, dt: float) -> None:
         # Bush aggro drop check before stepping minions
@@ -521,7 +645,11 @@ class WorldStepMixin:
             enemy_turret = self.turrets[1 - m.side]
             fwd = self._dir_forward(m.side)
             m_cd = 0.85 if m.kind == "melee" else (1.0 if m.kind == "cannon" else 1.45)
-            champ_visible = (not enemy_champ.is_dead) and self._can_see(self.champs[m.side], enemy_champ)
+            champ_visible = (
+                (not enemy_champ.is_dead)
+                and enemy_champ.camille_r_untargetable_rem <= 0.0
+                and self._can_see(self.champs[m.side], enemy_champ)
+            )
             d_champ = dist_2d(m.pos, m.lat, enemy_champ.pos, enemy_champ.lat) if champ_visible else 9.9
 
             # Priority 1: Active call-for-help aggro onto enemy champion (attack in range, chase within leash)
@@ -615,6 +743,38 @@ class WorldStepMixin:
         # Prune dead minions
         self.minions = [m for m in self.minions if m.hp > 0.0]
 
+        # Minion-to-minion unit separation so melee/caster waves fan out naturally and never stack on one spot
+        n_minions = len(self.minions)
+        if n_minions >= 2:
+            half_w = LANE_WIDTH_NORM * 0.5
+            inv_half_w = 1.0 / half_w
+            for _ in range(2):
+                for i in range(n_minions):
+                    a = self.minions[i]
+                    ra = 0.0075 if a.kind == "cannon" else (0.0062 if a.kind == "melee" else 0.0058)
+                    for j in range(i + 1, n_minions):
+                        b = self.minions[j]
+                        rb = 0.0075 if b.kind == "cannon" else (0.0062 if b.kind == "melee" else 0.0058)
+                        min_sep = ra + rb
+                        if a.side != b.side:
+                            # Opposing minions stop cleanly face-to-face within melee attack range (0.018)
+                            min_sep = min(min_sep, 0.011)
+                        dx = b.pos - a.pos
+                        dy = (b.lat - a.lat) * half_w
+                        d = math.hypot(dx, dy)
+                        if d < min_sep:
+                            if d <= 1e-6:
+                                nx = 0.0
+                                ny = 1.0 if a.uid < b.uid else -1.0
+                            else:
+                                nx = dx / d
+                                ny = dy / d
+                            push = (min_sep - d) * 0.5
+                            a.pos = max(0.05, min(0.95, a.pos - nx * push))
+                            b.pos = max(0.05, min(0.95, b.pos + nx * push))
+                            a.lat = max(-0.55, min(0.55, a.lat - ny * push * inv_half_w))
+                            b.lat = max(-0.55, min(0.55, b.lat + ny * push * inv_half_w))
+
         # Step turrets (LeagueSandbox target priority)
         for turret in self.turrets:
             if turret.hp <= 0.0:
@@ -622,7 +782,9 @@ class WorldStepMixin:
             turret.attack_cd = max(0.0, turret.attack_cd - dt)
             enemy_champ = self.champs[1 - turret.side]
             in_range_champ = (
-                not enemy_champ.is_dead and dist_2d(enemy_champ.pos, enemy_champ.lat, turret.pos, turret.lat) <= TURRET_RANGE
+                not enemy_champ.is_dead
+                and enemy_champ.camille_r_untargetable_rem <= 0.0
+                and dist_2d(enemy_champ.pos, enemy_champ.lat, turret.pos, turret.lat) <= TURRET_RANGE
             )
             in_range_minions = [
                 m
@@ -924,6 +1086,152 @@ class WorldStepMixin:
                 c.shield = 0.0
                 c.w_counter_ready = False
 
+        # Spellblade & Camille timers
+        c.spellblade_cd = max(0.0, c.spellblade_cd - dt)
+        c.camille_passive_cd = max(0.0, c.camille_passive_cd - dt)
+        if c.camille_passive_shield_rem > 0.0:
+            c.camille_passive_shield_rem = max(0.0, c.camille_passive_shield_rem - dt)
+            if c.camille_passive_shield_rem <= 0.0:
+                c.camille_passive_shield = 0.0
+                c.camille_passive_shield_type = ""
+        c.camille_q_ms_rem = max(0.0, c.camille_q_ms_rem - dt)
+        c.camille_e_as_rem = max(0.0, c.camille_e_as_rem - dt)
+        c.camille_r_untargetable_rem = max(0.0, c.camille_r_untargetable_rem - dt)
+        if c.camille_q1_buff_rem > 0.0:
+            c.camille_q1_buff_rem = max(0.0, c.camille_q1_buff_rem - dt)
+            if c.camille_q1_buff_rem <= 0.0 and c.q_rank > 0:
+                c.q_cd = max(c.q_cd, c.kit.q_cd[c.q_rank - 1] * c.cdr_mult())
+        if c.camille_q2_window_rem > 0.0:
+            c.camille_q2_elapsed += dt
+            c.camille_q2_window_rem = max(0.0, c.camille_q2_window_rem - dt)
+            if c.camille_q2_window_rem <= 0.0 and c.camille_q2_buff_rem <= 0.0 and c.q_rank > 0:
+                c.camille_q2_elapsed = 0.0
+                c.q_cd = max(c.q_cd, c.kit.q_cd[c.q_rank - 1] * c.cdr_mult())
+        if c.camille_q2_buff_rem > 0.0:
+            c.camille_q2_buff_rem = max(0.0, c.camille_q2_buff_rem - dt)
+            if c.camille_q2_buff_rem <= 0.0 and c.q_rank > 0:
+                c.camille_q2_window_rem = 0.0
+                c.camille_q2_elapsed = 0.0
+                c.q_cd = max(c.q_cd, c.kit.q_cd[c.q_rank - 1] * c.cdr_mult())
+        if c.camille_w_cast_rem > 0.0:
+            c.camille_w_cast_rem = max(0.0, c.camille_w_cast_rem - dt)
+            if c.camille_w_cast_rem <= 0.0 and not c.is_dead:
+                self._resolve_camille_w_impact(c, opp)
+        if c.camille_e_wall_rem > 0.0:
+            c.camille_e_wall_rem = max(0.0, c.camille_e_wall_rem - dt)
+            if c.camille_e_wall_rem <= 0.0 and c.e_rank > 0:
+                c.e_cd = max(c.e_cd, c.kit.e_cd[c.e_rank - 1] * c.cdr_mult())
+        if c.camille_r_zone_rem > 0.0:
+            c.camille_r_zone_rem = max(0.0, c.camille_r_zone_rem - dt)
+            camille_left_zone = (
+                dist_2d(c.pos, c.lat, c.camille_r_zone_pos, c.camille_r_zone_lat) > CAMILLE_R_RADIUS + 0.004
+            )
+            if c.is_dead or opp.is_dead or camille_left_zone:
+                c.camille_r_zone_rem = 0.0
+            elif c.camille_r_zone_rem > 0.0:
+                # Authentic LoL rule: trapped target cannot exit Hextech Ultimatum by any means
+                dx_z = opp.pos - c.camille_r_zone_pos
+                dy_z = (opp.lat - c.camille_r_zone_lat) * (LANE_WIDTH_NORM * 0.5)
+                d_z = math.hypot(dx_z, dy_z)
+                if d_z > CAMILLE_R_RADIUS:
+                    scale_z = CAMILLE_R_RADIUS / max(1e-6, d_z)
+                    opp.pos = max(0.03, min(0.97, c.camille_r_zone_pos + dx_z * scale_z))
+                    opp.lat = max(-0.95, min(0.95, c.camille_r_zone_lat + (dy_z * scale_z) / (LANE_WIDTH_NORM * 0.5)))
+                    opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
+
+        # Darius timers (Q windup, W buff expiry, Noxian Might, Hemorrhage bleed DoT)
+        c.darius_noxian_might_rem = max(0.0, c.darius_noxian_might_rem - dt)
+        if c.darius_w_buff_rem > 0.0:
+            c.darius_w_buff_rem = max(0.0, c.darius_w_buff_rem - dt)
+            if c.darius_w_buff_rem <= 0.0 and c.w_rank > 0:
+                c.w_cd = max(c.w_cd, c.kit.w_cd[c.w_rank - 1] * c.cdr_mult())
+        if c.darius_q_cast_rem > 0.0:
+            c.darius_q_cast_rem = max(0.0, c.darius_q_cast_rem - dt)
+            if c.darius_q_cast_rem <= 0.0 and not c.is_dead:
+                self._resolve_darius_q_impact(c, opp)
+        if c.darius_bleed_rem > 0.0 and c.darius_bleed_stacks > 0:
+            c.darius_bleed_rem = max(0.0, c.darius_bleed_rem - dt)
+            if opp.champion_key == "Darius" and not c.is_dead:
+                # Official LoL Hemorrhage: (13..30 + 30% bonus AD) physical over 5s per stack
+                per_stack_dps = ((13.0 + float(opp.level - 1)) + 0.30 * opp.bonus_ad()) / 5.0
+                bleed_raw = per_stack_dps * c.darius_bleed_stacks * dt
+                self._deal_damage_to_champ(
+                    opp.side,
+                    c,
+                    bleed_raw,
+                    damage_type="physical",
+                    armor_pen_pct=self._darius_armor_pen(opp),
+                    trigger_runes=False,
+                    is_dot=True,
+                )
+            if c.darius_bleed_rem <= 0.0:
+                c.darius_bleed_stacks = 0
+
+        # Fiora timers (Passive Vital, W Parry stance & CC parry, E buff, R 4-Vitals & Victory Heal Zone)
+        c.fiora_ms_rem = max(0.0, c.fiora_ms_rem - dt)
+        if c.fiora_e_buff_rem > 0.0:
+            c.fiora_e_buff_rem = max(0.0, c.fiora_e_buff_rem - dt)
+            if c.fiora_e_buff_rem <= 0.0 and c.fiora_e_charges > 0:
+                c.fiora_e_charges = 0
+                if c.e_rank > 0:
+                    c.e_cd = max(c.e_cd, c.kit.e_cd[c.e_rank - 1] * c.cdr_mult())
+        if c.fiora_w_parry_rem > 0.0:
+            if c.suppress_rem > 0.0:
+                c.fiora_w_parried_cc = True
+            c.suppress_rem = 0.0
+            c.silence_rem = 0.0
+            c.blind_rem = 0.0
+            c.slow_rem = 0.0
+            c.fiora_w_parry_rem = max(0.0, c.fiora_w_parry_rem - dt)
+            if c.fiora_w_parry_rem <= 0.0 and not c.is_dead:
+                self._resolve_fiora_w_thrust(c, opp)
+        if c.fiora_r_rem > 0.0:
+            c.fiora_r_rem = max(0.0, c.fiora_r_rem - dt)
+            if c.fiora_r_rem <= 0.0:
+                c.fiora_r_vitals_mask = 0
+                c.fiora_r_procced_any = False
+        if c.fiora_r_heal_zone_rem > 0.0:
+            c.fiora_r_heal_zone_rem = max(0.0, c.fiora_r_heal_zone_rem - dt)
+            if not c.is_dead and dist_2d(c.pos, c.lat, c.fiora_r_heal_pos, c.fiora_r_heal_lat) <= FIORA_R_HEAL_RADIUS:
+                gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+                zone_hps = (75.0 + 35.0 * max(0, c.r_rank - 1) + 0.60 * c.bonus_ad()) * gw_m
+                c.hp = min(c.max_hp, c.hp + zone_hps * dt)
+        if c.champion_key == "Fiora" and not c.is_dead:
+            if opp.is_dead:
+                c.fiora_vital_dir = -1
+                c.fiora_vital_arm_rem = 0.0
+                c.fiora_vital_rem = 0.0
+            elif c.fiora_r_rem <= 0.0:
+                if c.fiora_vital_arm_rem > 0.0:
+                    c.fiora_vital_arm_rem = max(0.0, c.fiora_vital_arm_rem - dt)
+                if c.fiora_vital_rem > 0.0:
+                    c.fiora_vital_rem = max(0.0, c.fiora_vital_rem - dt)
+                    if c.fiora_vital_rem <= 0.0:
+                        self._spawn_fiora_vital(c, opp, prev_dir=c.fiora_vital_dir)
+                elif c.fiora_vital_dir < 0 and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= 0.22:
+                    self._spawn_fiora_vital(c, opp)
+
+        # Sett timers (Pit Grit decay, Right Punch reset, Q buff/MS, W Haymaker windup)
+        c.sett_q_ms_rem = max(0.0, c.sett_q_ms_rem - dt)
+        if c.sett_punch_reset_rem > 0.0:
+            c.sett_punch_reset_rem = max(0.0, c.sett_punch_reset_rem - dt)
+            if c.sett_punch_reset_rem <= 0.0:
+                c.sett_right_punch = False
+        if c.sett_q_buff_rem > 0.0:
+            c.sett_q_buff_rem = max(0.0, c.sett_q_buff_rem - dt)
+            if c.sett_q_buff_rem <= 0.0 and c.sett_q_charges > 0:
+                c.sett_q_charges = 0
+                if c.q_rank > 0:
+                    c.q_cd = max(c.q_cd, c.kit.q_cd[c.q_rank - 1] * c.cdr_mult())
+        if c.sett_w_cast_rem > 0.0:
+            c.sett_w_cast_rem = max(0.0, c.sett_w_cast_rem - dt)
+            if c.sett_w_cast_rem <= 0.0 and not c.is_dead:
+                self._resolve_sett_w_impact(c, opp)
+        if c.sett_grit_decay_delay > 0.0:
+            c.sett_grit_decay_delay = max(0.0, c.sett_grit_decay_delay - dt)
+        elif c.sett_grit > 0.0:
+            c.sett_grit = max(0.0, c.sett_grit - (c.max_hp * 0.50) * 0.30 * dt)
+
         # Recall / TP channels
         if c.recall_channel > 0.0:
             c.recall_channel = max(0.0, c.recall_channel - dt)
@@ -962,19 +1270,19 @@ class WorldStepMixin:
         # Ignite DoT
         if c.ignite_dot_rem > 0.0:
             c.ignite_dot_rem = max(0.0, c.ignite_dot_rem - dt)
-            self._deal_damage_to_champ(opp.side, c, c.ignite_dps * dt, damage_type="true")
+            self._deal_damage_to_champ(opp.side, c, c.ignite_dps * dt, damage_type="true", is_dot=True)
 
         # Teemo Toxic Shot / Noxious Trap Magic Poison DoT
         if c.poison_dot_rem > 0.0:
             c.poison_dot_rem = max(0.0, c.poison_dot_rem - dt)
-            self._deal_damage_to_champ(opp.side, c, c.poison_dps * dt, damage_type="magic", trigger_runes=False)
+            self._deal_damage_to_champ(opp.side, c, c.poison_dps * dt, damage_type="magic", trigger_runes=False, is_dot=True)
             if c.poison_dot_rem <= 0.0:
                 c.poison_dps = 0.0
 
         # Liandry's Torment %maxHP magic burn DoT
         if c.liandry_dot_rem > 0.0:
             c.liandry_dot_rem = max(0.0, c.liandry_dot_rem - dt)
-            self._deal_damage_to_champ(opp.side, c, 0.02 * c.max_hp * dt, damage_type="magic", trigger_runes=False)
+            self._deal_damage_to_champ(opp.side, c, 0.02 * c.max_hp * dt, damage_type="magic", trigger_runes=False, is_dot=True)
 
         # Resource regen (Energy or Mana)
         if c.max_resource > 0.0:
@@ -1001,4 +1309,9 @@ class WorldStepMixin:
             # Authentic LoL Perseverance: ~1.5%-4% maxHP / 5s at Lv1-10, scaling up at Lv11
             per_5s = 0.10 if c.level >= 11 else (0.015 + 0.0025 * max(0, c.level - 1))
             hp_regen_sec += c.max_hp * (per_5s / 5.0)
+        if c.champion_key == "Sett" and c.hp < c.max_hp:
+            # Official LoL Heart of the Half-Beast: +0.15/0.30/0.60/1.20 HP/5s per 5% missing HP
+            missing_chunks = ((c.max_hp - c.hp) / max(1.0, c.max_hp)) * 20.0
+            per_5s = 1.20 if c.level >= 16 else (0.60 if c.level >= 11 else (0.30 if c.level >= 6 else 0.15))
+            hp_regen_sec += (missing_chunks * per_5s) / 5.0
         c.hp = min(c.max_hp, c.hp + hp_regen_sec * heal_mult * dt)

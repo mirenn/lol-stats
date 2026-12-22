@@ -1291,3 +1291,706 @@ function spawnFloatText(wx, wy, wz, text, color, fontSize = 14, duration = 1.05)
   document.getElementById("overlay-layer").appendChild(el);
   floatTexts.push({ el, wx, wy, wz, age: 0, maxAge: duration });
 }
+
+// ---------------------------------------------------------------------------
+// Camille Authentic 3D VFX (1:1 scale with sim/constants.py & champ_kits.py)
+// ---------------------------------------------------------------------------
+const CAMILLE_W_RANGE_NORM = 0.051;
+const CAMILLE_W_INNER_NORM = 0.0255;
+const CAMILLE_W_HALF_ANGLE = 0.61;
+const CAMILLE_W_CAST_TIME = 1.10;
+const CAMILLE_R_RADIUS_NORM = 0.0375;
+
+const camilleWConeObjs = [null, null];
+function getOrCreateCamilleWConeObj(side) {
+  if (camilleWConeObjs[side]) return camilleWConeObjs[side];
+  const root = new THREE.Group();
+  const rInner = CAMILLE_W_INNER_NORM * CURVE_LEN;
+  const rOuter = CAMILLE_W_RANGE_NORM * CURVE_LEN;
+  const span = CAMILLE_W_HALF_ANGLE * 2.0;
+
+  const innerMat = new THREE.MeshBasicMaterial({
+    color: 0x334155,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false,
+  });
+  const innerMesh = new THREE.Mesh(
+    new THREE.RingGeometry(0.4, rInner, 20, 1, -CAMILLE_W_HALF_ANGLE, span),
+    innerMat
+  );
+  innerMesh.rotation.x = -Math.PI / 2;
+  innerMesh.position.y = 0.09;
+
+  const outerMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.36,
+    depthWrite: false,
+  });
+  const outerMesh = new THREE.Mesh(
+    new THREE.RingGeometry(rInner, rOuter, 24, 1, -CAMILLE_W_HALF_ANGLE, span),
+    outerMat
+  );
+  outerMesh.rotation.x = -Math.PI / 2;
+  outerMesh.position.y = 0.11;
+
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  const fillMesh = new THREE.Mesh(
+    new THREE.RingGeometry(rInner, rOuter, 24, 1, -CAMILLE_W_HALF_ANGLE, span),
+    fillMat
+  );
+  fillMesh.rotation.x = -Math.PI / 2;
+  fillMesh.position.y = 0.13;
+
+  const edgeMat = new THREE.MeshBasicMaterial({
+    color: 0xe0f2fe,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+  });
+  const edgeArc = new THREE.Mesh(
+    new THREE.RingGeometry(rOuter - 0.16, rOuter + 0.08, 24, 1, -CAMILLE_W_HALF_ANGLE, span),
+    edgeMat
+  );
+  edgeArc.rotation.x = -Math.PI / 2;
+  edgeArc.position.y = 0.15;
+
+  root.add(innerMesh, outerMesh, fillMesh, edgeArc);
+  root.visible = false;
+  scene.add(root);
+  const obj = { root, innerMat, outerMat, fillMesh, fillMat, edgeMat };
+  camilleWConeObjs[side] = obj;
+  return obj;
+}
+
+function updateCamilleWCone(side, c, iPos, wx, wz, now, hidden) {
+  const wCast = c && c.key === "Camille" ? (c.w_cast || 0) : 0;
+  if (!c || c.dead || hidden || wCast <= 0.01) {
+    if (camilleWConeObjs[side]) camilleWConeObjs[side].root.visible = false;
+    return;
+  }
+  const obj = getOrCreateCamilleWConeObj(side);
+  const wDir = localFacingToWorldDir(iPos, c.w_cast_facing !== undefined ? c.w_cast_facing : (side === 0 ? 0 : Math.PI));
+  const wYaw = worldDirToYaw(wDir);
+  const prog = Math.max(0.05, Math.min(1.0, 1.0 - wCast / CAMILLE_W_CAST_TIME));
+  obj.root.visible = true;
+  obj.root.position.set(wx, 0, wz);
+  obj.root.rotation.y = wYaw;
+  obj.fillMesh.scale.setScalar(0.5 + 0.5 * prog);
+  obj.outerMat.opacity = 0.24 + 0.26 * prog;
+  obj.fillMat.opacity = 0.18 + 0.36 * prog;
+  obj.edgeMat.opacity = 0.65 + 0.3 * Math.sin(now * 0.018);
+}
+
+function spawnCamilleWImpactVfx(wx, wz, worldYaw, isOuter) {
+  const rInner = CAMILLE_W_INNER_NORM * CURVE_LEN;
+  const rOuter = CAMILLE_W_RANGE_NORM * CURVE_LEN;
+  const span = CAMILLE_W_HALF_ANGLE * 2.0;
+  const grp = new THREE.Group();
+  grp.position.set(wx, 0, wz);
+  grp.rotation.y = worldYaw;
+
+  const sweepGeo = new THREE.RingGeometry(rInner * 0.5, rOuter, 26, 1, -CAMILLE_W_HALF_ANGLE, span);
+  const sweepMat = new THREE.MeshBasicMaterial({
+    color: isOuter ? 0x38bdf8 : 0x94a3b8,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: isOuter ? 0.88 : 0.65,
+    depthWrite: false,
+  });
+  const sweep = new THREE.Mesh(sweepGeo, sweepMat);
+  sweep.rotation.x = -Math.PI / 2;
+  sweep.position.y = 0.55;
+  grp.add(sweep);
+  scene.add(grp);
+  vfxList.push({
+    mesh: grp,
+    age: 0,
+    maxAge: 0.42,
+    update: (dt, age, p) => {
+      sweep.scale.setScalar(0.92 + p * 0.16);
+      sweepMat.opacity = (isOuter ? 0.88 : 0.65) * (1.0 - p);
+    },
+    dispose: () => {
+      sweepGeo.dispose();
+      sweepMat.dispose();
+    },
+  });
+}
+
+function spawnCamilleE1HookVfx(x0, z0, x1, z1, hit) {
+  const len = Math.hypot(x1 - x0, z1 - z0) || 0.1;
+  const wireGeo = new THREE.CylinderGeometry(0.06, 0.06, len, 6);
+  const wireMat = new THREE.MeshBasicMaterial({
+    color: hit ? 0x38bdf8 : 0x94a3b8,
+    transparent: true,
+    opacity: hit ? 0.92 : 0.62,
+  });
+  const wire = new THREE.Mesh(wireGeo, wireMat);
+  wire.position.set((x0 + x1) * 0.5, 1.05, (z0 + z1) * 0.5);
+  wire.rotation.z = Math.PI / 2;
+  wire.rotation.y = Math.atan2(-(z1 - z0), x1 - x0);
+  scene.add(wire);
+  vfxList.push({
+    mesh: wire,
+    age: 0,
+    maxAge: hit ? 0.65 : 0.35,
+    update: (dt, age, p) => {
+      wireMat.opacity = (hit ? 0.92 : 0.62) * (1.0 - p);
+    },
+    dispose: () => {
+      wireGeo.dispose();
+      wireMat.dispose();
+    },
+  });
+  if (hit) {
+    spawnRingVfx(x1, z1, 0x38bdf8, 2.6, 0.55);
+  }
+}
+
+function spawnCamilleE2DiveVfx(x0, z0, x1, z1, hit) {
+  spawnDashAfterimage(x0, z0, x1, z1, hit ? 0x38bdf8 : 0x94a3b8);
+  if (hit) {
+    spawnRingVfx(x1, z1, 0x7dd3fc, 4.4, 0.65);
+    spawnRingVfx(x1, z1, 0xfef08a, 2.5, 0.50);
+  }
+}
+
+const camilleRZoneObjs = [null, null];
+function getOrCreateCamilleRZoneObj(side) {
+  if (camilleRZoneObjs[side]) return camilleRZoneObjs[side];
+  const root = new THREE.Group();
+  const rW = CAMILLE_R_RADIUS_NORM * CURVE_LEN;
+  const wallMats = [];
+  const pillarMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.9,
+  });
+  const pillarGeo = new THREE.CylinderGeometry(0.14, 0.20, 3.0, 6);
+  const wallGeo = new THREE.PlaneGeometry(rW, 2.1);
+
+  for (let i = 0; i < 6; i++) {
+    const a0 = (i * Math.PI) / 3;
+    const a1 = ((i + 1) * Math.PI) / 3;
+    const vx0 = Math.cos(a0) * rW;
+    const vz0 = Math.sin(a0) * rW;
+    const vx1 = Math.cos(a1) * rW;
+    const vz1 = Math.sin(a1) * rW;
+
+    const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+    pillar.position.set(vx0, 1.5, vz0);
+    root.add(pillar);
+
+    const wMat = new THREE.MeshBasicMaterial({
+      color: 0x0ea5e9,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+    });
+    const wall = new THREE.Mesh(wallGeo, wMat);
+    wall.position.set((vx0 + vx1) * 0.5, 1.05, (vz0 + vz1) * 0.5);
+    wall.rotation.y = Math.atan2(-(vz1 - vz0), vx1 - vx0);
+    root.add(wall);
+    wallMats.push(wMat);
+  }
+
+  const floorRingMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+  });
+  const floorRing = new THREE.Mesh(new THREE.RingGeometry(rW - 0.22, rW + 0.16, 6), floorRingMat);
+  floorRing.rotation.x = -Math.PI / 2;
+  floorRing.position.y = 0.14;
+  root.add(floorRing);
+
+  root.visible = false;
+  scene.add(root);
+  const obj = { root, wallMats, pillarMat, floorRingMat };
+  camilleRZoneObjs[side] = obj;
+  return obj;
+}
+
+function updateCamilleRZone(side, c, now) {
+  const rZone = c && c.key === "Camille" ? (c.r_zone || 0) : 0;
+  if (!c || c.dead || rZone <= 0.01 || c.r_zone_pos === undefined) {
+    if (camilleRZoneObjs[side]) camilleRZoneObjs[side].root.visible = false;
+    return;
+  }
+  const obj = getOrCreateCamilleRZoneObj(side);
+  const centerW = laneToWorld(c.r_zone_pos, c.r_zone_lat || 0.0);
+  obj.root.visible = true;
+  obj.root.position.set(centerW.x, 0, centerW.z);
+  const pulse = 0.5 + 0.5 * Math.sin(now * 0.009);
+  obj.wallMats.forEach((m) => { m.opacity = 0.18 + 0.14 * pulse; });
+  obj.floorRingMat.opacity = 0.62 + 0.28 * pulse;
+}
+
+// ---------------------------------------------------------------------------
+// Darius Authentic 3D VFX (1:1 scale with sim/constants.py & champ_kits.py)
+// ---------------------------------------------------------------------------
+const DARIUS_Q_OUTER_NORM = 0.0385;
+const DARIUS_Q_INNER_NORM = 0.0200;
+const DARIUS_Q_CAST_TIME = 0.75;
+const DARIUS_E_RANGE_NORM = 0.0445;
+const DARIUS_E_HALF_ANGLE = 0.44;
+
+const dariusQRingObjs = [null, null];
+function getOrCreateDariusQRingObj(side) {
+  if (dariusQRingObjs[side]) return dariusQRingObjs[side];
+  const root = new THREE.Group();
+  const rInner = DARIUS_Q_INNER_NORM * CURVE_LEN;
+  const rOuter = DARIUS_Q_OUTER_NORM * CURVE_LEN;
+
+  const innerMat = new THREE.MeshBasicMaterial({
+    color: 0x450a0a,
+    transparent: true,
+    opacity: 0.14,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const innerDisc = new THREE.Mesh(new THREE.CircleGeometry(rInner, 32), innerMat);
+  innerDisc.rotation.x = -Math.PI / 2;
+  innerDisc.position.y = 0.09;
+  root.add(innerDisc);
+
+  const outerMat = new THREE.MeshBasicMaterial({
+    color: 0xdc2626,
+    transparent: true,
+    opacity: 0.30,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const outerRing = new THREE.Mesh(new THREE.RingGeometry(rInner, rOuter, 40), outerMat);
+  outerRing.rotation.x = -Math.PI / 2;
+  outerRing.position.y = 0.11;
+  root.add(outerRing);
+
+  const sweepMat = new THREE.MeshBasicMaterial({
+    color: 0xf87171,
+    transparent: true,
+    opacity: 0.55,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const sweepRing = new THREE.Mesh(new THREE.RingGeometry(rInner, rOuter, 40), sweepMat);
+  sweepRing.rotation.x = -Math.PI / 2;
+  sweepRing.position.y = 0.13;
+  root.add(sweepRing);
+
+  const rimMat = new THREE.MeshBasicMaterial({
+    color: 0xfef2f2,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const rim = new THREE.Mesh(new THREE.RingGeometry(rOuter - 0.14, rOuter + 0.08, 40), rimMat);
+  rim.rotation.x = -Math.PI / 2;
+  rim.position.y = 0.14;
+  root.add(rim);
+
+  root.visible = false;
+  scene.add(root);
+  const obj = { root, outerMat, sweepRing, sweepMat, rimMat };
+  dariusQRingObjs[side] = obj;
+  return obj;
+}
+
+function updateDariusQWindup(side, c, wx, wz, now, hidden) {
+  const qCast = c && c.key === "Darius" ? (c.darius_q_cast || 0) : 0;
+  if (!c || c.dead || hidden || qCast <= 0.01) {
+    if (dariusQRingObjs[side]) dariusQRingObjs[side].root.visible = false;
+    return;
+  }
+  const obj = getOrCreateDariusQRingObj(side);
+  obj.root.visible = true;
+  obj.root.position.set(wx, 0, wz);
+  const prog = Math.max(0.05, Math.min(1.0, 1.0 - qCast / DARIUS_Q_CAST_TIME));
+  obj.sweepRing.scale.set(0.55 + 0.45 * prog, 0.55 + 0.45 * prog, 1);
+  obj.outerMat.opacity = 0.24 + 0.26 * prog;
+  obj.sweepMat.opacity = 0.35 + 0.45 * prog;
+  obj.rimMat.opacity = 0.72 + 0.25 * Math.sin(now * 0.018);
+}
+
+function spawnDariusQImpactVfx(wx, wz, isOuter) {
+  const rInner = DARIUS_Q_INNER_NORM * CURVE_LEN;
+  const rOuter = DARIUS_Q_OUTER_NORM * CURVE_LEN;
+  const mat = new THREE.MeshBasicMaterial({
+    color: isOuter ? 0xef4444 : 0x991b1b,
+    transparent: true,
+    opacity: isOuter ? 0.88 : 0.48,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.RingGeometry(rInner * 0.85, rOuter, 40), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(wx, 0.22, wz);
+  scene.add(mesh);
+  activeVfx.push({
+    mesh,
+    age: 0,
+    dur: 0.34,
+    update(dt, p) {
+      this.mesh.rotation.z += dt * 7.5;
+      this.mesh.material.opacity = (isOuter ? 0.88 : 0.48) * (1 - p);
+    },
+  });
+}
+
+function spawnDariusEPullVfx(wx, wz, worldYaw, hit) {
+  const rW = DARIUS_E_RANGE_NORM * CURVE_LEN;
+  const span = DARIUS_E_HALF_ANGLE * 2.0;
+  const mat = new THREE.MeshBasicMaterial({
+    color: hit ? 0xf87171 : 0x94a3b8,
+    transparent: true,
+    opacity: hit ? 0.78 : 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.RingGeometry(0.5, rW, 20, 1, -DARIUS_E_HALF_ANGLE, span), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.rotation.z = worldYaw;
+  mesh.position.set(wx, 0.20, wz);
+  scene.add(mesh);
+  activeVfx.push({
+    mesh,
+    age: 0,
+    dur: 0.32,
+    update(dt, p) {
+      const s = Math.max(0.25, 1.0 - p * 0.65);
+      this.mesh.scale.set(s, s, 1);
+      this.mesh.material.opacity = (hit ? 0.78 : 0.42) * (1 - p);
+    },
+  });
+}
+
+function spawnDariusRDunkVfx(tx, tz, executed) {
+  spawnShockwave(tx, tz, executed ? 0xef4444 : 0xdc2626, executed ? 4.8 : 3.2, 0.45);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: executed ? 0xfca5a5 : 0xdc2626,
+    transparent: true,
+    opacity: 0.90,
+    depthWrite: false,
+  });
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 1.15, 7.2, 16, 1, true), beamMat);
+  beam.position.set(tx, 3.6, tz);
+  scene.add(beam);
+  activeVfx.push({
+    mesh: beam,
+    age: 0,
+    dur: 0.42,
+    update(dt, p) {
+      this.mesh.scale.set(1 + p * 0.6, 1 - p * 0.25, 1 + p * 0.6);
+      this.mesh.material.opacity = 0.90 * (1 - p);
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Fiora Authentic 3D VFX (Vitals, W Riposte Parry & Thrust, R Victory Zone)
+// ---------------------------------------------------------------------------
+const FIORA_W_RANGE_NORM = 0.0625;
+const FIORA_R_HEAL_RADIUS_NORM = 0.0460;
+
+const fioraVfxObjs = [null, null];
+function getOrCreateFioraVfxObj(side) {
+  if (fioraVfxObjs[side]) return fioraVfxObjs[side];
+  const vitalGroup = new THREE.Group();
+  const vitalArcs = [];
+  for (let d = 0; d < 4; d++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const arc = new THREE.Mesh(new THREE.RingGeometry(1.55, 2.05, 16, 1, -0.68, 1.36), mat);
+    arc.rotation.x = -Math.PI / 2;
+    arc.position.y = 0.16;
+    arc.visible = false;
+    vitalGroup.add(arc);
+    vitalArcs.push({ mesh: arc, mat });
+  }
+  vitalGroup.visible = false;
+  scene.add(vitalGroup);
+
+  const parryMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.62,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const parryMesh = new THREE.Mesh(new THREE.RingGeometry(1.15, 1.75, 28), parryMat);
+  parryMesh.rotation.x = -Math.PI / 2;
+  parryMesh.position.y = 0.22;
+  parryMesh.visible = false;
+  scene.add(parryMesh);
+
+  const zoneR = FIORA_R_HEAL_RADIUS_NORM * CURVE_LEN;
+  const zoneMat = new THREE.MeshBasicMaterial({
+    color: 0x34d399,
+    transparent: true,
+    opacity: 0.28,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const zoneMesh = new THREE.Mesh(new THREE.CircleGeometry(zoneR, 36), zoneMat);
+  zoneMesh.rotation.x = -Math.PI / 2;
+  zoneMesh.position.y = 0.10;
+  zoneMesh.visible = false;
+  scene.add(zoneMesh);
+
+  const obj = { vitalGroup, vitalArcs, parryMesh, parryMat, zoneMesh, zoneMat };
+  fioraVfxObjs[side] = obj;
+  return obj;
+}
+
+function updateFioraVisuals(side, c, opp, wx, wz, owx, owz, now, hidden) {
+  const isFiora = c && c.key === "Fiora";
+  if (!isFiora) {
+    if (fioraVfxObjs[side]) {
+      fioraVfxObjs[side].vitalGroup.visible = false;
+      fioraVfxObjs[side].parryMesh.visible = false;
+      fioraVfxObjs[side].zoneMesh.visible = false;
+    }
+    return;
+  }
+  const obj = getOrCreateFioraVfxObj(side);
+  const pulse = 0.5 + 0.5 * Math.sin(now * 0.012);
+
+  // Vitals on enemy champion
+  const rMask = opp && typeof opp.fiora_r_vitals === "number" ? opp.fiora_r_vitals : 0;
+  const pDir = opp && typeof opp.fiora_vital_dir === "number" ? opp.fiora_vital_dir : -1;
+  const pArmed = opp ? opp.fiora_vital_armed !== false : true;
+  if (!opp || opp.dead || (rMask <= 0 && pDir < 0)) {
+    obj.vitalGroup.visible = false;
+  } else {
+    obj.vitalGroup.visible = true;
+    obj.vitalGroup.position.set(owx, 0, owz);
+    for (let d = 0; d < 4; d++) {
+      const active = rMask > 0 ? Boolean(rMask & (1 << d)) : (d === pDir);
+      obj.vitalArcs[d].mesh.visible = active;
+      if (active) {
+        const laneAng = [0, Math.PI * 0.5, Math.PI, -Math.PI * 0.5][d];
+        const wYaw = simFacingToWorldYaw(opp.pos || 0.5, laneAng);
+        obj.vitalArcs[d].mesh.rotation.z = wYaw;
+        obj.vitalArcs[d].mat.color.setHex(rMask > 0 ? 0xf43f5e : (pArmed ? 0xfbbf24 : 0x94a3b8));
+        obj.vitalArcs[d].mat.opacity = (rMask > 0 ? 0.78 : (pArmed ? 0.72 : 0.32)) + 0.18 * pulse;
+      }
+    }
+  }
+
+  // W Riposte Parry Stance
+  if (!hidden && !c.dead && (c.fiora_w_parry || 0) > 0) {
+    obj.parryMesh.visible = true;
+    obj.parryMesh.position.set(wx, 0.22, wz);
+    obj.parryMat.opacity = 0.55 + 0.30 * pulse;
+  } else {
+    obj.parryMesh.visible = false;
+  }
+
+  // R Victory Heal Zone
+  if ((c.fiora_r_heal_zone || 0) > 0) {
+    const zp = laneToWorld(c.fiora_r_heal_pos || c.pos, c.fiora_r_heal_lat || 0);
+    obj.zoneMesh.visible = true;
+    obj.zoneMesh.position.set(zp.x, 0.10, zp.z);
+    obj.zoneMat.opacity = 0.22 + 0.12 * pulse;
+  } else {
+    obj.zoneMesh.visible = false;
+  }
+}
+
+function spawnFioraWThrustVfx(wx, wz, worldYaw, hit, stunned) {
+  const len = FIORA_W_RANGE_NORM * CURVE_LEN;
+  const mat = new THREE.MeshBasicMaterial({
+    color: stunned ? 0xfef08a : (hit ? 0xf472b6 : 0xe2e8f0),
+    transparent: true,
+    opacity: 0.90,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(len, stunned ? 1.55 : 1.05), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.rotation.z = worldYaw;
+  mesh.position.set(wx + Math.cos(worldYaw) * (len * 0.5), 0.32, wz - Math.sin(worldYaw) * (len * 0.5));
+  scene.add(mesh);
+  activeVfx.push({
+    mesh,
+    age: 0,
+    dur: 0.34,
+    update(dt, p) {
+      this.mesh.material.opacity = 0.90 * (1 - p);
+    },
+  });
+}
+
+function spawnFioraVitalProcVfx(tx, tz, isR) {
+  spawnShockwave(tx, tz, isR ? 0xf43f5e : 0xfbbf24, isR ? 4.2 : 3.0, 0.36);
+}
+
+// =========================================================================
+// Sett Authentic 3D VFX (W Haymaker Cone + Gold True-Damage Strip, E, R)
+// =========================================================================
+const SETT_W_RANGE_NORM = 0.0620;
+const SETT_W_HALF_W_NORM = 0.0260;
+const SETT_W_TRUE_HALF_W_NORM = 0.0100;
+const SETT_E_RANGE_NORM = 0.0390;
+
+const settVfxObjs = [null, null];
+function getOrCreateSettVfxObj(side) {
+  if (settVfxObjs[side]) return settVfxObjs[side];
+  const group = new THREE.Group();
+  const len = SETT_W_RANGE_NORM * CURVE_LEN;
+  const outerW = SETT_W_HALF_W_NORM * 2 * CURVE_LEN;
+  const trueW = SETT_W_TRUE_HALF_W_NORM * 2 * CURVE_LEN;
+
+  const outerMat = new THREE.MeshBasicMaterial({
+    color: 0xf97316,
+    transparent: true,
+    opacity: 0.28,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const outerMesh = new THREE.Mesh(new THREE.PlaneGeometry(len, outerW), outerMat);
+  outerMesh.rotation.x = -Math.PI / 2;
+  outerMesh.position.set(len * 0.5, 0.14, 0);
+
+  const centerMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.62,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const centerMesh = new THREE.Mesh(new THREE.PlaneGeometry(len, trueW), centerMat);
+  centerMesh.rotation.x = -Math.PI / 2;
+  centerMesh.position.set(len * 0.5, 0.18, 0);
+
+  group.add(outerMesh, centerMesh);
+  group.visible = false;
+  scene.add(group);
+
+  const gritRingMat = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.0,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const gritRing = new THREE.Mesh(new THREE.RingGeometry(1.35, 1.75, 32), gritRingMat);
+  gritRing.rotation.x = -Math.PI / 2;
+  gritRing.position.y = 0.11;
+  gritRing.visible = false;
+  scene.add(gritRing);
+
+  const obj = { group, outerMat, centerMat, gritRing, gritRingMat };
+  settVfxObjs[side] = obj;
+  return obj;
+}
+
+function updateSettVisuals(side, c, wx, wz, now, hidden) {
+  const isSett = c && c.key === "Sett";
+  if (!isSett) {
+    if (settVfxObjs[side]) {
+      settVfxObjs[side].group.visible = false;
+      settVfxObjs[side].gritRing.visible = false;
+    }
+    return;
+  }
+  const obj = getOrCreateSettVfxObj(side);
+  const pulse = 0.5 + 0.5 * Math.sin(now * 0.015);
+
+  if (!hidden && !c.dead && (c.sett_w_cast || 0) > 0) {
+    const wYaw = simFacingToWorldYaw(c.pos || 0.5, c.sett_w_facing || c.facing || 0);
+    obj.group.visible = true;
+    obj.group.position.set(wx, 0, wz);
+    obj.group.rotation.y = wYaw;
+    obj.outerMat.opacity = 0.24 + 0.14 * pulse;
+    obj.centerMat.opacity = 0.55 + 0.30 * pulse;
+  } else {
+    obj.group.visible = false;
+  }
+
+  const gritPct = (c.sett_max_grit || 0) > 0 ? Math.min(1, (c.sett_grit || 0) / c.sett_max_grit) : 0;
+  if (!hidden && !c.dead && gritPct > 0.08) {
+    obj.gritRing.visible = true;
+    obj.gritRing.position.set(wx, 0.11, wz);
+    obj.gritRingMat.color.setHex(gritPct >= 0.75 ? 0xfef08a : 0xf59e0b);
+    obj.gritRingMat.opacity = 0.25 + 0.50 * gritPct;
+  } else {
+    obj.gritRing.visible = false;
+  }
+}
+
+function spawnSettWBlastVfx(wx, wz, worldYaw, centerTrue) {
+  const len = SETT_W_RANGE_NORM * CURVE_LEN;
+  const w = (centerTrue ? SETT_W_TRUE_HALF_W_NORM : SETT_W_HALF_W_NORM) * 2 * CURVE_LEN;
+  const mat = new THREE.MeshBasicMaterial({
+    color: centerTrue ? 0xfef08a : 0xf97316,
+    transparent: true,
+    opacity: 0.92,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(len, w), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.rotation.z = worldYaw;
+  mesh.position.set(wx + Math.cos(worldYaw) * (len * 0.5), 0.34, wz - Math.sin(worldYaw) * (len * 0.5));
+  scene.add(mesh);
+  activeVfx.push({
+    mesh,
+    age: 0,
+    dur: 0.38,
+    update(dt, p) {
+      this.mesh.material.opacity = 0.92 * (1 - p);
+    },
+  });
+}
+
+function spawnSettEFacebreakerVfx(wx, wz, worldYaw, stunned) {
+  const span = SETT_E_RANGE_NORM * 2 * CURVE_LEN;
+  const mat = new THREE.MeshBasicMaterial({
+    color: stunned ? 0xfef08a : 0xf59e0b,
+    transparent: true,
+    opacity: 0.82,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(span, 2.2), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.rotation.z = worldYaw;
+  mesh.position.set(wx, 0.28, wz);
+  scene.add(mesh);
+  activeVfx.push({
+    mesh,
+    age: 0,
+    dur: 0.30,
+    update(dt, p) {
+      this.mesh.scale.x = Math.max(0.18, 1.0 - 0.78 * p);
+      this.mesh.material.opacity = 0.82 * (1 - p);
+    },
+  });
+  if (stunned) spawnShockwave(wx, wz, 0xfef08a, 4.2, 0.36);
+}
+
+function spawnSettRSlamVfx(tx, tz) {
+  spawnShockwave(tx, tz, 0xf97316, 6.2, 0.55);
+  spawnShockwave(tx, tz, 0xfef08a, 3.6, 0.40);
+}

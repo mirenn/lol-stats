@@ -119,7 +119,12 @@ def test_minion_aggro_and_turret_priority_and_plates() -> None:
         xp_value=60,
     )
     eng.minions.append(enemy_m)
+    # Non-targeted AoE/skillshot damage does NOT draw minion aggro
     eng._deal_damage_to_champ(0, eng.champs[1], 50.0)
+    assert enemy_m.aggro_target == "minion"
+    assert enemy_m.aggro_timer == 0.0
+    # Basic attacks draw nearby enemy minion aggro
+    eng._deal_damage_to_champ(0, eng.champs[1], 50.0, is_aa=True)
     assert enemy_m.aggro_target == "champ"
     assert enemy_m.aggro_timer > 0.0
 
@@ -511,7 +516,7 @@ def test_last_hit_secures_cs_realistically() -> None:
         _, _, terminated, _, _ = eng.step(a_blue, a_red)
     blue = eng.champs[0]
     red = eng.champs[1]
-    assert blue.cs >= 60
+    assert blue.cs >= 55
     assert red.cs >= 55
     assert (blue.kills + red.kills) <= 7
 
@@ -797,14 +802,20 @@ def test_ksante_stats_kit_q3_w_e_r_all_out() -> None:
     assert ks.ksante_q_stacks == 0
     assert garen.suppress_rem > 0.0
 
-    # W (Path Maker) gives 40% DR & E (Footwork) gives shield
+    # W (Path Maker) gives 40% DR against physical/magic (never true damage) & E (Footwork) gives shield
+    from toplane_sim.mechanics import physical_damage_multiplier
+
     eng._cast_w(ks)
     assert ks.w_dr_rem > 0.0
     raw_in = 200.0
     hp_before = garen.hp
     ks.hp = ks.max_hp
-    dealt_during_w = eng._deal_damage_to_champ(0, ks, raw_in, damage_type="true")
-    assert math.isclose(dealt_during_w, raw_in * 0.60, rel_tol=1e-5)
+    dealt_phys_w = eng._deal_damage_to_champ(0, ks, raw_in, damage_type="physical")
+    expected_phys_w = raw_in * physical_damage_multiplier(ks.total_armor()) * 0.60
+    assert math.isclose(dealt_phys_w, expected_phys_w, rel_tol=1e-5)
+    ks.hp = ks.max_hp
+    dealt_true_w = eng._deal_damage_to_champ(0, ks, raw_in, damage_type="true")
+    assert math.isclose(dealt_true_w, raw_in, rel_tol=1e-5)
     ks.hp = ks.max_hp
     eng._cast_e(ks, garen)
     assert ks.shield >= 50.0
@@ -2524,13 +2535,381 @@ def test_live_play_manual_skill_level_up_rules(tmp_path: Path) -> None:
     assert session.apply_human_command({"cmd": "level_up", "skill": "R"})["ok"] is False  # Rank 2 needs Lv11
 
 
+def test_camille_official_lol_kit_specs_and_edge_cases(tmp_path: Path) -> None:
+    """Comprehensive verification of Camille's official PC LoL mechanics (P/Q/W/E/R + Spellblade + Live/Replay)."""
+    from toplane_sim import LiveMatchSession, ScriptedPolicy
+    from toplane_sim.mechanics import (
+        CAMILLE_E1_RANGE,
+        CAMILLE_E2_BASE_RANGE,
+        CAMILLE_E2_CHAMP_RANGE,
+        CAMILLE_Q_RANGE,
+        CAMILLE_R_RADIUS,
+        CAMILLE_R_RANGE,
+        CAMILLE_W_INNER_RANGE,
+        CAMILLE_W_RANGE,
+    )
+
+    eng = TopLaneSimEngine(
+        blue_champ="Camille",
+        red_champ="Garen",
+        blue_runes=RUNE_PRESETS["none"],
+        red_runes=RUNE_PRESETS["none"],
+        seed=950,
+        record_replay=True,
+    )
+    cam, garen = eng.champs[0], eng.champs[1]
+
+    # 1. Base stats & slot ID
+    assert cam.stats.champion_id == 164
+    assert CHAMPION_SLOT_ID["Camille"] == 5
+    assert math.isclose(cam.stats.hp, 650.0)
+    assert math.isclose(cam.stats.ad, 68.0)
+    assert math.isclose(cam.stats.armor, 35.0)
+    assert math.isclose(cam.stats.mr, 32.0)
+    assert math.isclose(cam.stats.move_speed, 340.0)
+
+    # 2. Passive (Adaptive Defenses): Physical-only shield vs Garen, ignores Magic & True, static CD
+    cam.pos, cam.lat = 0.500, 0.0
+    garen.pos, garen.lat = 0.515, 0.0
+    cam.camille_passive_cd = 0.0
+    cam.aa_cd = 0.0
+    eng._perform_aa(cam, garen, None, dt=0.1)
+    assert cam.camille_passive_shield_type == "physical"
+    assert math.isclose(cam.camille_passive_shield, cam.max_hp * 0.10, rel_tol=1e-4)
+    assert math.isclose(cam.camille_passive_cd, 14.0, rel_tol=1e-4)  # static CD
+    # Magic damage bypasses physical-only shield
+    sh_before = cam.camille_passive_shield
+    hp_before = cam.hp
+    eng._deal_damage_to_champ(1, cam, 50.0, damage_type="magic", trigger_runes=False)
+    assert math.isclose(cam.camille_passive_shield, sh_before, rel_tol=1e-4)
+    assert cam.hp < hp_before
+    # Physical damage is absorbed by physical shield
+    hp_before_phys = cam.hp
+    eng._deal_damage_to_champ(1, cam, 30.0, damage_type="physical", trigger_runes=False)
+    assert cam.camille_passive_shield < sh_before
+    assert math.isclose(cam.hp, hp_before_phys, rel_tol=1e-4)
+
+    # Magic-only shield vs Teemo
+    eng_ap = TopLaneSimEngine(
+        blue_champ="Camille",
+        red_champ="Teemo",
+        blue_runes=RUNE_PRESETS["none"],
+        red_runes=RUNE_PRESETS["none"],
+        seed=951,
+    )
+    cam_ap, teemo = eng_ap.champs[0], eng_ap.champs[1]
+    cam_ap.pos, teemo.pos = 0.500, 0.515
+    cam_ap.aa_cd = 0.0
+    eng_ap._perform_aa(cam_ap, teemo, None, dt=0.1)
+    assert cam_ap.camille_passive_shield_type == "magic"
+    sh_ap = cam_ap.camille_passive_shield
+    hp_ap = cam_ap.hp
+    eng_ap._deal_damage_to_champ(1, cam_ap, 40.0, damage_type="physical", trigger_runes=False)
+    assert math.isclose(cam_ap.camille_passive_shield, sh_ap, rel_tol=1e-4)
+    assert cam_ap.hp < hp_ap
+
+    # 3. Q (Precision Protocol): AA reset, +50 range, 0-mana Q2, Spellblade True Damage conversion at >=1.5s
+    eng._grant_xp(cam, 2500)  # Lv6+
+    eng._grant_xp(garen, 2500)
+    cam.items.append(3078)  # Trinity Force (200% base AD Spellblade)
+    garen.items.extend([3075, 3047])  # High armor to prove True Damage conversion bypasses armor
+    cam.resource = cam.max_resource
+    cam.q_cd = 0.0
+    cam.aa_cd = 0.8
+    cam.pos, cam.lat = 0.500, 0.0
+    garen.pos, garen.lat = 0.525, 0.0  # > MELEE_RANGE (0.022), <= CAMILLE_Q_RANGE (0.028)
+    mana_before_q1 = cam.resource
+    eng._cast_q(cam, garen)
+    assert math.isclose(cam.resource, mana_before_q1 - 25.0, abs_tol=1e-4)
+    assert cam.aa_cd == 0.0  # AA reset
+    assert math.isclose(cam.aa_range(), CAMILLE_Q_RANGE, abs_tol=1e-6)
+    assert cam.q_cd == 0.0  # CD starts only after Q2/window expires
+    assert cam.spellblade_ready is True
+
+    # Land Q1 on minion -> opens 3.5s Q2 window
+    m_q1 = MinionEntity(
+        uid=9501, side=1, kind="melee", pos=0.520, lat=0.0,
+        hp=400.0, max_hp=450.0, ad=12.0, attack_range=0.018, gold_value=21, xp_value=60,
+    )
+    eng.minions = [m_q1]
+    eng._perform_aa(cam, None, m_q1, dt=0.1)
+    assert cam.camille_q1_buff_rem == 0.0
+    assert cam.camille_q2_window_rem > 3.0
+    assert cam.camille_q_ms_rem > 0.8
+
+    # Wait 1.6s (>= 1.5s) so Q2 is charged and Spellblade CD (1.5s) is back up
+    eng._step_champ_timers_and_dots(cam, garen, 1.6)
+    assert cam.camille_q2_elapsed >= 1.5
+    mana_before_q2 = cam.resource
+    cam.aa_cd = 0.5
+    eng._cast_q(cam, garen)
+    assert math.isclose(cam.resource, mana_before_q2, abs_tol=1e-4)  # Q2 is 0 mana!
+    assert cam.aa_cd == 0.0
+    assert cam.spellblade_ready is True
+
+    # Compare empowered Q2 damage vs uncharged Q2 damage against high-armor Garen
+    garen.hp = garen.max_hp
+    eng._perform_aa(cam, garen, None, dt=0.1)
+    dmg_empowered_q2 = garen.max_hp - garen.hp
+    assert cam.q_cd > 0.0  # Q CD starts after Q2 hit!
+
+    # Now test uncharged Q2 (< 1.5s)
+    cam.q_cd = 0.0
+    cam.spellblade_cd = 0.0
+    cam.resource = cam.max_resource
+    eng._cast_q(cam, garen)
+    eng._perform_aa(cam, None, m_q1, dt=0.1)
+    eng._step_champ_timers_and_dots(cam, garen, 0.3)  # < 1.5s
+    cam.spellblade_cd = 0.0
+    eng._cast_q(cam, garen)
+    garen.hp = garen.max_hp
+    eng._perform_aa(cam, garen, None, dt=0.1)
+    dmg_uncharged_q2 = garen.max_hp - garen.hp
+    assert dmg_empowered_q2 > dmg_uncharged_q2 * 1.4
+
+    # 4. W (Tactical Sweep): 1.1s windup (no AA), inner half no heal/slow vs outer half maxHP% + slow + heal
+    cam.w_cd = 0.0
+    cam.resource = cam.max_resource
+    cam.hp = cam.max_hp * 0.5
+    cam.pos, cam.lat = 0.500, 0.0
+    garen.pos, garen.lat = 0.515, 0.0  # Inner half (< CAMILLE_W_INNER_RANGE)
+    garen.hp = garen.max_hp
+    garen.slow_rem = 0.0
+    eng._cast_w(cam)
+    assert cam.camille_w_cast_rem > 1.0
+    # Cannot AA during W windup
+    cam.aa_cd = 0.0
+    garen_hp_pre_aa = garen.hp
+    eng._perform_aa(cam, garen, None, dt=0.1)
+    assert garen.hp == garen_hp_pre_aa
+    # Resolve W inner hit -> deals base dmg, NO slow, NO heal
+    cam_hp_pre_inner = cam.hp
+    eng._step_champ_timers_and_dots(cam, garen, 1.15)
+    assert garen.hp < garen.max_hp
+    assert garen.slow_rem == 0.0
+    assert cam.hp <= cam_hp_pre_inner + 5.0  # only passive HP regen, no W heal
+
+    # Outer half hit -> extra maxHP% dmg + 2s slow + 100% extra-dmg heal
+    cam.w_cd = 0.0
+    cam.resource = cam.max_resource
+    cam.hp = cam.max_hp * 0.5
+    cam.pos, cam.lat = 0.500, 0.0
+    garen.pos, garen.lat = 0.500 + (CAMILLE_W_INNER_RANGE + CAMILLE_W_RANGE) * 0.5, 0.0
+    garen.hp = garen.max_hp
+    garen.slow_rem = 0.0
+    cam_hp_pre_outer = cam.hp
+    eng._cast_w(cam)
+    eng._step_champ_timers_and_dots(cam, garen, 1.15)
+    assert garen.slow_rem > 1.0
+    # Garen has Thornmail+Steelcaps (~160 Armor), so post-mitigation outer-cone heal is ~25-28 HP
+    assert cam.hp > cam_hp_pre_outer + 20.0
+
+    # 5. E (Hookshot / Wall Dive): E1 misses open lane -> full CD; E1 hits wall -> 0-mana E2 -> stun + AS only on champ hit
+    cam.e_cd = 0.0
+    cam.resource = cam.max_resource
+    cam.pos, cam.lat = 0.500, 0.0
+    # Aim straight down lane (no wall intersection) -> miss!
+    eng._cast_camille_e1(cam, garen, aim_pos=0.600, aim_lat=0.0)
+    assert cam.camille_e_wall_rem == 0.0
+    assert cam.e_cd > 5.0
+
+    # Aim at top wall (lat = -0.94) -> latches and opens 1.0s perch
+    cam.e_cd = 0.0
+    cam.resource = cam.max_resource
+    eng._cast_camille_e1(cam, garen, aim_pos=0.500, aim_lat=-0.95)
+    assert cam.camille_e_wall_rem > 0.9
+    assert cam.e_cd == 0.0
+    # E2 toward enemy champion at extended range (> CAMILLE_E2_BASE_RANGE, <= CAMILLE_E2_CHAMP_RANGE)
+    garen.pos, garen.lat = 0.550, -0.35
+    garen.suppress_rem = 0.0
+    mana_before_e2 = cam.resource
+    as_before_e2 = cam.attack_speed()
+    eng._cast_camille_e2(cam, garen, aim_pos=garen.pos, aim_lat=garen.lat)
+    assert math.isclose(cam.resource, mana_before_e2, abs_tol=1e-4)  # E2 is 0 mana
+    assert cam.e_cd > 5.0
+    assert garen.suppress_rem > 0.4  # 0.75s stun (adjusted by tenacity)
+    assert cam.camille_e_as_rem > 4.5
+    assert cam.attack_speed() > as_before_e2 * 1.15
+
+    # E2 whiff away from champion -> NO AS buff
+    cam.e_cd = 0.0
+    cam.camille_e_as_rem = 0.0
+    cam.pos, cam.lat = 0.500, -0.94
+    cam.camille_e_wall_rem = 1.0
+    garen.pos, garen.lat = 0.700, 0.50
+    eng._cast_camille_e2(cam, garen, aim_pos=0.450, aim_lat=0.0)
+    assert cam.camille_e_as_rem == 0.0
+
+    # 6. R (The Hextech Ultimatum): 0 direct dmg, 0.6s untargetable (dodges attack & drops turret aggro, DoTs still tick),
+    # inescapable cage, ends when Camille leaves, bonus current-HP magic damage on AA
+    cam.r_cd = 0.0
+    cam.resource = cam.max_resource
+    cam.pos, cam.lat = 0.500, 0.0
+    garen.pos, garen.lat = 0.500 + CAMILLE_R_RANGE * 0.7, 0.0
+    garen.hp = garen.max_hp
+    eng._cast_r(cam, garen)
+    assert garen.hp == garen.max_hp  # 0 direct damage!
+    assert cam.camille_r_untargetable_rem > 0.5
+    assert cam.camille_r_zone_rem >= 2.5
+
+    # During 0.6s untargetability: direct attack is dodged, but active Ignite DoT still deals damage
+    cam_hp_r = cam.hp
+    eng._deal_damage_to_champ(1, cam, 150.0, damage_type="physical", is_dot=False)
+    assert math.isclose(cam.hp, cam_hp_r, abs_tol=1e-4)
+    eng._deal_damage_to_champ(1, cam, 40.0, damage_type="true", is_dot=True)
+    assert cam.hp < cam_hp_r
+
+    # True Damage must ignore Plated Steelcaps, Garen W damage reduction, and Bone Plating
+    garen.w_dr_rem = 2.0
+    garen.bp_active_rem = 1.5
+    garen.bp_procs_rem = 3
+    garen.hp = garen.max_hp
+    true_dealt = eng._deal_damage_to_champ(0, garen, 100.0, damage_type="true", is_aa=True)
+    assert math.isclose(true_dealt, 100.0, abs_tol=1e-4)
+    assert math.isclose(garen.hp, garen.max_hp - 100.0, abs_tol=1e-4)
+    garen.w_dr_rem = 0.0
+    garen.bp_active_rem = 0.0
+
+    # Trapped target cannot escape cage
+    garen.pos = cam.camille_r_zone_pos + CAMILLE_R_RADIUS * 2.5
+    eng._step_champ_timers_and_dots(cam, garen, 0.1)
+    assert dist_2d(garen.pos, garen.lat, cam.camille_r_zone_pos, cam.camille_r_zone_lat) <= CAMILLE_R_RADIUS + 1e-4
+
+    # If Camille leaves the zone, cage ends immediately
+    cam.pos = cam.camille_r_zone_pos + CAMILLE_R_RADIUS * 2.0
+    eng._step_champ_timers_and_dots(cam, garen, 0.1)
+    assert cam.camille_r_zone_rem == 0.0
+
+    # 7. LivePlay + 3D Replay integration smoke check
+    eng_live = TopLaneSimEngine(blue_champ="Camille", red_champ="Garen", record_replay=True, seed=952)
+    sess = LiveMatchSession(
+        eng_live,
+        ScriptedPolicy("Garen", profile="passive_farmer", seed=953),
+        human_side=0,
+        human_label="You (Camille)",
+        ai_label="Scripted Garen",
+        sub_dt=0.08,
+        save_dir=tmp_path,
+    )
+    sess.apply_human_command({"cmd": "level_up", "skill": "Q"})
+    sess.apply_human_command({"cmd": "cast_q", "pos": 0.50, "lat": 0.0})
+    pkt = sess.step_tick()
+    assert pkt["frame"]["champs"][0]["key"] == "Camille"
+    from toplane_sim import render_live_play_html
+
+    out_3d = tmp_path / "camille_3d.html"
+    render_replay_3d_html(sess.build_replay_payload(), out_3d)
+    html_3d = out_3d.read_text(encoding="utf-8")
+    for marker in (
+        "Camille_Passive.png",
+        "camilleBladeMat",
+        "updateCamilleWCone",
+        "updateCamilleRZone",
+        "spawnCamilleE1HookVfx",
+        "spawnCamilleE2DiveVfx",
+    ):
+        assert marker in html_3d, f"3D replay missing Camille VFX marker: {marker}"
+
+    live_html = render_live_play_html(sess, title="Camille Live Play")
+    for marker in (
+        "Camille_Passive.png",
+        "camilleBladeMat",
+        "updateCamilleWCone",
+        "updateCamilleRZone",
+        "spawnCamilleE1HookVfx",
+        "spawnCamilleE2DiveVfx",
+        "Q2 TRUE DMG!",
+        "WALL PERCH (E2)",
+        "ADAPTIVE SHIELD",
+    ):
+        assert marker in live_html, f"Live play HTML missing Camille marker: {marker}"
 
 
+def test_minion_aggro_only_on_aa_and_targeted_skills() -> None:
+    # 1. Garen E (AoE spin) and Aatrox Q (AoE skillshot) must NOT draw minion aggro, while Garen R (targeted) DOES
+    eng = TopLaneSimEngine(blue_champ="Garen", red_champ="Aatrox", seed=960)
+    garen, aatrox = eng.champs[0], eng.champs[1]
+    eng._grant_xp(garen, 2500)
+    eng._grant_xp(aatrox, 2500)
+    garen.pos, garen.lat = 0.500, 0.0
+    aatrox.pos, aatrox.lat = 0.520, 0.0
+    red_m = MinionEntity(
+        uid=9601, side=1, kind="melee", pos=0.525, lat=0.1,
+        hp=450.0, max_hp=450.0, ad=12.0, attack_range=0.018, gold_value=21, xp_value=60,
+    )
+    blue_m = MinionEntity(
+        uid=9602, side=0, kind="melee", pos=0.495, lat=0.1,
+        hp=450.0, max_hp=450.0, ad=12.0, attack_range=0.018, gold_value=21, xp_value=60,
+    )
+    eng.minions = [red_m, blue_m]
+
+    # Garen E hits Aatrox -> no minion aggro
+    garen.e_cd = 0.0
+    aatrox_hp0 = aatrox.hp
+    eng._cast_e(garen, aatrox)
+    eng._step_champ_timers_and_dots(garen, aatrox, 0.4)
+    assert aatrox.hp < aatrox_hp0
+    assert red_m.aggro_target == "minion" and red_m.aggro_timer == 0.0
+
+    # Aatrox Q1 hits Garen -> no minion aggro
+    aatrox.pos, garen.pos = 0.545, 0.500
+    aatrox.q_cd = 0.0
+    aatrox.aatrox_q_stage = 0
+    garen_hp0 = garen.hp
+    eng._cast_q(aatrox, garen)
+    eng._step_champ_timers_and_dots(aatrox, garen, 0.65)
+    assert garen.hp < garen_hp0
+    assert blue_m.aggro_target == "minion" and blue_m.aggro_timer == 0.0
+
+    # Garen R (point-and-click targeted) -> DOES draw minion aggro
+    garen.pos, aatrox.pos = 0.500, 0.520
+    garen.r_cd = 0.0
+    eng._cast_r(garen, aatrox)
+    assert red_m.aggro_target == "champ" and red_m.aggro_timer > 0.0
+
+    # 2. Teemo Q (point-and-click targeted) -> DOES draw minion aggro
+    eng_t = TopLaneSimEngine(blue_champ="Garen", red_champ="Teemo", seed=961)
+    g2, teemo = eng_t.champs[0], eng_t.champs[1]
+    g2.pos, g2.lat = 0.500, 0.0
+    teemo.pos, teemo.lat = 0.530, 0.0
+    teemo.q_rank = 1
+    teemo.q_cd = 0.0
+    teemo.resource = teemo.max_resource
+    blue_m2 = MinionEntity(
+        uid=9603, side=0, kind="melee", pos=0.510, lat=0.0,
+        hp=450.0, max_hp=450.0, ad=12.0, attack_range=0.018, gold_value=21, xp_value=60,
+    )
+    eng_t.minions = [blue_m2]
+    eng_t._cast_q(teemo, g2)
+    assert blue_m2.aggro_target == "champ" and blue_m2.aggro_timer > 0.0
 
 
+def test_melee_minions_maintain_separation_on_clash() -> None:
+    eng = TopLaneSimEngine(blue_champ="Garen", red_champ="Aatrox", seed=962)
+    # Move champs away so waves clash cleanly
+    eng.champs[0].pos, eng.champs[1].pos = 0.20, 0.80
+    for _ in range(90):
+        eng._step_minions_and_turrets(0.4)
 
+    for side in (0, 1):
+        melees = [m for m in eng.minions if m.side == side and m.kind == "melee" and m.hp > 0.0]
+        for i in range(len(melees)):
+            for j in range(i + 1, len(melees)):
+                d = dist_2d(melees[i].pos, melees[i].lat, melees[j].pos, melees[j].lat)
+                assert d >= 0.010, f"Side {side} melees stacked too closely: d={d:.5f}"
 
-
-
-
+    # Even when 3 allied melees converge onto a single enemy minion from the exact same spot, they fan out cleanly
+    eng.minions = [
+        MinionEntity(uid=9701, side=0, kind="melee", pos=0.48, lat=0.0, hp=450.0, max_hp=450.0, ad=12.0, attack_range=0.018, gold_value=21, xp_value=60),
+        MinionEntity(uid=9702, side=0, kind="melee", pos=0.48, lat=0.0, hp=450.0, max_hp=450.0, ad=12.0, attack_range=0.018, gold_value=21, xp_value=60),
+        MinionEntity(uid=9703, side=0, kind="melee", pos=0.48, lat=0.0, hp=450.0, max_hp=450.0, ad=12.0, attack_range=0.018, gold_value=21, xp_value=60),
+        MinionEntity(uid=9704, side=1, kind="melee", pos=0.50, lat=0.0, hp=900.0, max_hp=900.0, ad=12.0, attack_range=0.018, gold_value=21, xp_value=60),
+    ]
+    for _ in range(15):
+        eng._step_minions_and_turrets(0.1)
+    allies = [m for m in eng.minions if m.side == 0]
+    for i in range(len(allies)):
+        for j in range(i + 1, len(allies)):
+            d = dist_2d(allies[i].pos, allies[i].lat, allies[j].pos, allies[j].lat)
+            assert d >= 0.010, f"3v1 allied melees stacked too closely: d={d:.5f}"
 

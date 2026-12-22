@@ -82,6 +82,16 @@ class ScriptedPolicy:
         if is_dead:
             return _valid(Action.HOLD_SPACE)
 
+        # Camille perched on wall from E1: immediately follow through with E2 Wall Dive
+        if (
+            self.champion_key == "Camille"
+            and engine is not None
+            and engine.champs[side].camille_e_wall_rem > 0.0
+            and not opp_dead
+            and (mask is None or mask[Action.EXTENDED_E])
+        ):
+            return _valid(Action.EXTENDED_E)
+
         # At fountain: shop (only if an item is affordable) or walk/TP back to lane
         can_buy = True if engine is None else engine._can_afford_any_item(engine.champs[side])
         if self_pos <= 0.10:
@@ -169,6 +179,15 @@ class ScriptedPolicy:
                         return _valid(Action.POKE_AA)
                     if q_ready and dist_opp <= 0.052 and self.rng.random() < 0.35:
                         return _valid(Action.TRADE_Q)
+                elif self.champion_key == "Camille":
+                    c_state = engine.champs[side] if engine is not None else None
+                    q2_charged = c_state is not None and c_state.camille_q2_window_rem > 0.0 and c_state.camille_q2_elapsed >= 1.5
+                    if q_ready and q2_charged and dist_opp <= 0.038:
+                        return _valid(Action.TRADE_Q)
+                    if q_ready and dist_opp <= 0.036 and self.rng.random() < 0.45:
+                        return _valid(Action.TRADE_Q)
+                    if w_ready and 0.025 <= dist_opp <= 0.052 and self.rng.random() < 0.35:
+                        return _valid(Action.DEFENSIVE_W)
                 else:
                     if q_ready and self.rng.random() < 0.35:
                         return _valid(Action.TRADE_Q)
@@ -225,6 +244,9 @@ class ScriptedPolicy:
                     return _valid(Action.ALL_IN_R)
             elif self.champion_key == "Teemo":
                 if self_lvl >= 6.0 and r_ready and dist_opp <= 0.065 and self_res >= 0.25 and (opp_hp < 0.72 or dist_opp <= 0.036):
+                    return _valid(Action.ALL_IN_R)
+            elif self.champion_key == "Camille":
+                if self_lvl >= 6.0 and r_ready and opp_hp < (0.55 if self.profile == "aggressive" else 0.45) and dist_opp <= 0.060:
                     return _valid(Action.ALL_IN_R)
             else:
                 if self_lvl >= 6.0 and r_ready and opp_hp < (0.45 if self.profile == "aggressive" else 0.38):
@@ -369,6 +391,32 @@ class ScriptedPolicy:
                     if q_ready and self_res >= 0.35 and dist_opp <= 0.054 and (
                         self.profile == "aggressive" or self.rng.random() < 0.40
                     ):
+                        return _valid(Action.TRADE_Q)
+            elif self.champion_key == "Camille":
+                c_state = engine.champs[side] if engine is not None else None
+                q2_charged = (
+                    c_state is not None
+                    and c_state.camille_q2_window_rem > 0.0
+                    and c_state.camille_q2_elapsed >= 1.5
+                )
+                if q2_charged and q_ready and dist_opp <= 0.045 and (mask is None or mask[Action.TRADE_Q]):
+                    return _valid(Action.TRADE_Q)
+                if (
+                    w_ready
+                    and 0.026 <= dist_opp <= 0.052
+                    and (mask is None or mask[Action.DEFENSIVE_W])
+                    and (self_hp < 0.85 or self.profile == "aggressive" or self.rng.random() < 0.45)
+                ):
+                    return _valid(Action.DEFENSIVE_W)
+                if not opp_bp_mitigating and ally_minions >= enemy_minions - wave_slack:
+                    if (
+                        e_ready
+                        and dist_opp <= 0.072
+                        and (mask is None or mask[Action.EXTENDED_E])
+                        and (self.profile == "aggressive" or self.rng.random() < 0.55)
+                    ):
+                        return _valid(Action.EXTENDED_E)
+                    if q_ready and dist_opp <= 0.036 and (mask is None or mask[Action.TRADE_Q]):
                         return _valid(Action.TRADE_Q)
             else:
                 if (

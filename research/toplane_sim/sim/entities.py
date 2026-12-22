@@ -12,10 +12,15 @@ from ..champions import (
     lol_stat_at_level,
 )
 from .constants import (
+    CAMILLE_Q_RANGE,
+    DARIUS_NOXIAN_MIGHT_AD,
+    DARIUS_W_RANGE,
+    FIORA_E_RANGE,
     GAREN_Q_RANGE,
     LANE_UNITS_PER_NORM,
     LANE_WIDTH_NORM,
     MELEE_RANGE,
+    SETT_RIGHT_PUNCH_RANGE,
     TEEMO_AA_RANGE,
     TOP_BUSHES,
 )
@@ -173,6 +178,55 @@ class ChampionState:
     aatrox_w_anchor_lat: float = 0.0
     aatrox_w_anchor_facing: float = 0.0
     aatrox_r_rem: float = 0.0
+    camille_passive_cd: float = 0.0
+    camille_passive_shield: float = 0.0
+    camille_passive_shield_type: str = ""  # "" | "physical" | "magic"
+    camille_passive_shield_rem: float = 0.0
+    camille_q1_buff_rem: float = 0.0
+    camille_q2_window_rem: float = 0.0
+    camille_q2_elapsed: float = 0.0
+    camille_q2_buff_rem: float = 0.0
+    camille_q_ms_rem: float = 0.0
+    camille_w_cast_rem: float = 0.0
+    camille_w_cast_facing: float = 0.0
+    camille_e_wall_rem: float = 0.0
+    camille_e_as_rem: float = 0.0
+    camille_r_untargetable_rem: float = 0.0
+    camille_r_zone_rem: float = 0.0
+    camille_r_zone_pos: float = 0.5
+    camille_r_zone_lat: float = 0.0
+    darius_bleed_stacks: int = 0
+    darius_bleed_rem: float = 0.0
+    darius_noxian_might_rem: float = 0.0
+    darius_q_cast_rem: float = 0.0
+    darius_w_buff_rem: float = 0.0
+    fiora_vital_dir: int = -1       # -1=none, 0=East(+pos), 1=South(+lat), 2=West(-pos), 3=North(-lat)
+    fiora_vital_rem: float = 0.0
+    fiora_vital_arm_rem: float = 0.0
+    fiora_ms_rem: float = 0.0
+    fiora_w_parry_rem: float = 0.0
+    fiora_w_facing: float = 0.0
+    fiora_w_parried_cc: bool = False
+    fiora_e_charges: int = 0        # 2=E1 slow next, 1=E2 crit next
+    fiora_e_buff_rem: float = 0.0
+    fiora_r_rem: float = 0.0
+    fiora_r_vitals_mask: int = 0    # 4-bit mask (bits 0..3) of remaining Grand Challenge vitals
+    fiora_r_procced_any: bool = False
+    fiora_r_heal_zone_rem: float = 0.0
+    fiora_r_heal_pos: float = 0.5
+    fiora_r_heal_lat: float = 0.0
+    sett_right_punch: bool = False
+    sett_punch_reset_rem: float = 0.0
+    sett_grit: float = 0.0
+    sett_grit_decay_delay: float = 0.0
+    sett_q_charges: int = 0
+    sett_q_buff_rem: float = 0.0
+    sett_q_ms_rem: float = 0.0
+    sett_w_cast_rem: float = 0.0
+    sett_w_facing: float = 0.0
+    sett_w_stored_grit: float = 0.0
+    spellblade_ready: bool = False
+    spellblade_cd: float = 0.0
     iceborn_cd: float = 0.0
     sundered_cd: float = 0.0
     eclipse_cd: float = 0.0
@@ -242,6 +296,14 @@ class ChampionState:
             return TEEMO_AA_RANGE
         if self.champion_key == "Garen" and self.garen_q_buff_rem > 0.0:
             return GAREN_Q_RANGE
+        if self.champion_key == "Camille" and (self.camille_q1_buff_rem > 0.0 or self.camille_q2_buff_rem > 0.0):
+            return CAMILLE_Q_RANGE
+        if self.champion_key == "Darius" and self.darius_w_buff_rem > 0.0:
+            return DARIUS_W_RANGE
+        if self.champion_key == "Fiora" and self.fiora_e_charges > 0 and self.fiora_e_buff_rem > 0.0:
+            return FIORA_E_RANGE
+        if self.champion_key == "Sett" and self.sett_right_punch:
+            return SETT_RIGHT_PUNCH_RANGE
         return MELEE_RANGE + (0.018 if self.ambessa_empowered_aa else 0.0)
 
     def total_ap(self) -> float:
@@ -269,10 +331,15 @@ class ChampionState:
                 ad += (1.08 + 0.12 * (self.level - 1)) * self.conq_stacks
         if self.champion_key == "KSante" and self.ksante_all_out_rem > 0.0:
             ad += self.ksante_r_bonus_ad
+        if self.champion_key == "Darius" and self.darius_noxian_might_rem > 0.0:
+            ad += DARIUS_NOXIAN_MIGHT_AD[min(17, max(0, self.level - 1))]
         return ad
 
+    def base_ad(self) -> float:
+        return lol_stat_at_level(self.stats.ad, self.stats.ad_per_level, self.level)
+
     def total_ad(self) -> float:
-        ad = lol_stat_at_level(self.stats.ad, self.stats.ad_per_level, self.level) + self.bonus_ad()
+        ad = self.base_ad() + self.bonus_ad()
         if self.champion_key == "Aatrox" and self.aatrox_r_rem > 0.0:
             ad *= 1.0 + 0.20 + 0.10 * max(0, self.r_rank - 1)
         return ad
@@ -353,8 +420,14 @@ class ChampionState:
         teemo_bonus = 0.0
         if self.champion_key == "Teemo" and self.teemo_passive_as_rem > 0.0:
             teemo_bonus = 60.0 if self.level >= 11 else (40.0 if self.level >= 6 else 20.0)
+        camille_bonus = 0.0
+        if self.champion_key == "Camille" and self.camille_e_as_rem > 0.0 and self.e_rank > 0:
+            camille_bonus = 40.0 + 5.0 * (self.e_rank - 1)
+        fiora_bonus = 0.0
+        if self.champion_key == "Fiora" and self.fiora_e_charges > 0 and self.fiora_e_buff_rem > 0.0 and self.e_rank > 0:
+            fiora_bonus = 50.0 + 10.0 * (self.e_rank - 1)
         return self.stats.attack_speed * (
-            1.0 + (lvl_bonus + item_bonus + shard_bonus + amb_bonus + ks_bonus + teemo_bonus) / 100.0
+            1.0 + (lvl_bonus + item_bonus + shard_bonus + amb_bonus + ks_bonus + teemo_bonus + camille_bonus + fiora_bonus) / 100.0
         )
 
     def move_speed_norm(self) -> float:
@@ -375,6 +448,12 @@ class ChampionState:
             ms *= 1.02
         if self.champion_key == "Garen" and self.garen_q_ms_rem > 0.0:
             ms *= 1.35
+        if self.champion_key == "Camille" and self.camille_q_ms_rem > 0.0 and self.q_rank > 0:
+            ms *= 1.0 + 0.25 + 0.05 * (self.q_rank - 1)
+        if self.champion_key == "Fiora" and (self.fiora_ms_rem > 0.0 or self.fiora_r_rem > 0.0):
+            ms *= 1.0 + 0.20 + 0.10 * self.r_rank
+        if self.champion_key == "Sett" and self.sett_q_ms_rem > 0.0:
+            ms *= 1.30
         if self.pr_active_rem > 0.0:
             ms *= 1.0 + (0.25 + 0.012 * (self.level - 1))
         if self.slow_rem > 0.0:

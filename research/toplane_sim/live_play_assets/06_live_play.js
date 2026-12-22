@@ -2,12 +2,14 @@
 const HUMAN_SIDE = Number(LIVE_CFG.human_side || 0);
 const AI_SIDE = 1 - HUMAN_SIDE;
 
-// Reconfigure OrbitControls so Right-Click is dedicated to LoL move/attack orders
+// Reconfigure OrbitControls to match LoL: Left-Click inspects targets, Middle-Drag pans horizontally, Right-Click moves/attacks
 controls.mouseButtons = {
-  LEFT: THREE.MOUSE.PAN,
-  MIDDLE: THREE.MOUSE.ROTATE,
+  LEFT: null,
+  MIDDLE: THREE.MOUSE.PAN,
   RIGHT: null,
 };
+controls.screenSpacePanning = false;
+controls.enableRotate = false;
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
 // Precompute dense lookup along topCurve for fast inverse worldToLane(wx, wz)
@@ -121,13 +123,234 @@ let cursorWorld = laneToWorld(HUMAN_SIDE === 0 ? 0.48 : 0.52, 0.0);
 let cursorLane = { pos: HUMAN_SIDE === 0 ? 0.48 : 0.52, lat: 0.0 };
 let hoveredEnemy = null; // { kind: "champ" | "minion" | "turret", uid?: number, x, z }
 let rightMouseDown = false;
+let rightDownTargetAttack = false;
+let rightDownTs = 0;
 let lastRightDragSentTs = 0;
 let spaceHeld = false;
-let camMode = "lock";
+let camMode = "free"; // Default LoL-style unlocked camera (Edge Pan + Minimap + Space center + Y lock toggle)
 let showAaRange = true;
 let livePaused = false;
 let liveTerminated = false;
 let liveTickMs = 80;
+
+// Edge-pan & Minimap camera state (LoL-style)
+let pointerClientX = -1;
+let pointerClientY = -1;
+let pointerInWindow = false;
+let minimapDragging = false;
+let minimapPeekWorld = null; // { x, z } when peeking on minimap while camera is locked
+const EDGE_PAN_MARGIN = 26;
+const EDGE_PAN_SPEED = 42.0;
+const CAM_BOUNDS = WORLD_SPAN * 0.54;
+
+// Ground selection highlight ring for Left-Click inspected target
+const targetInspectRingMat = new THREE.MeshBasicMaterial({
+  color: 0xfacc15,
+  side: THREE.DoubleSide,
+  transparent: true,
+  opacity: 0.85,
+  depthWrite: false,
+});
+const targetInspectRing = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.22, 32), targetInspectRingMat);
+targetInspectRing.rotation.x = -Math.PI / 2;
+targetInspectRing.position.y = 0.13;
+targetInspectRing.visible = false;
+scene.add(targetInspectRing);
+
+// LoL-style Turret Overhead HP Bars (with 5-plate ticks)
+const liveOverlayLayer = document.getElementById("overlay-layer");
+const turretOhEls = [0, 1].map((side) => {
+  const el = document.createElement("div");
+  el.className = "turret-oh";
+  el.style.display = "none";
+  el.innerHTML = `
+    <div class="turret-oh-bar">
+      <div class="turret-oh-fill" style="width:100%;background:${side === HUMAN_SIDE ? "#22c55e" : "#ef4444"}"></div>
+      <div class="turret-oh-ticks"></div>
+      <div class="turret-oh-txt">5000 / 5000</div>
+    </div>
+  `;
+  if (liveOverlayLayer) liveOverlayLayer.appendChild(el);
+  return el;
+});
+
+// LoL-style Left-Click Target Inspect Panel (works during live match)
+let selectedTarget = null; // null | { kind: "champ", side } | { kind: "minion", uid } | { kind: "turret", side }
+const targetPanelEl = document.getElementById("target-panel");
+if (targetPanelEl) {
+  targetPanelEl.onclick = (e) => {
+    if (e.target.closest("#tp-close")) {
+      selectedTarget = null;
+      targetPanelEl.style.display = "none";
+      targetInspectRing.visible = false;
+    }
+  };
+}
+const sbBlueEl = document.querySelector(".sb-blue");
+const sbRedEl = document.querySelector(".sb-red");
+if (sbBlueEl) {
+  sbBlueEl.style.cursor = "pointer";
+  sbBlueEl.onclick = () => {
+    if (currFrame && HUMAN_SIDE !== 0 && currFrame.champs[0] && currFrame.champs[0].hidden) return;
+    selectedTarget = { kind: "champ", side: 0 };
+    updateTargetPanel(currFrame);
+  };
+}
+if (sbRedEl) {
+  sbRedEl.style.cursor = "pointer";
+  sbRedEl.onclick = () => {
+    if (currFrame && HUMAN_SIDE !== 1 && currFrame.champs[1] && currFrame.champs[1].hidden) return;
+    selectedTarget = { kind: "champ", side: 1 };
+    updateTargetPanel(currFrame);
+  };
+}
+
+function updateTargetPanel(f) {
+  if (!targetPanelEl) return;
+  if (!selectedTarget || !f) {
+    targetPanelEl.style.display = "none";
+    return;
+  }
+  if (selectedTarget.kind === "champ") {
+    const side = selectedTarget.side;
+    const c = f.champs[side];
+    if (!c || (side === AI_SIDE && c.hidden)) {
+      selectedTarget = null;
+      targetPanelEl.style.display = "none";
+      return;
+    }
+    const hpPct = Math.max(0, Math.min(100, (c.hp / Math.max(1, c.max_hp)) * 100));
+    const resPct = c.max_res > 0 ? Math.max(0, Math.min(100, (c.res / c.max_res) * 100)) : 100;
+    const hpCol = side === HUMAN_SIDE ? "#16a34a" : "#dc2626";
+    const resCol = c.key === "Ambessa" ? "#eab308" : "#38bdf8";
+    const rCfg = metaRunes[side] || {};
+    const rs = c.rune || {};
+    const aggroN = (f.minions || []).filter((m) => m.aggro && m.side !== side).length;
+    const spellTxt = c.spell === "ignite"
+      ? `Ignite ${c.ig_cd > 0.1 ? Math.ceil(c.ig_cd) + "s" : "RDY"}`
+      : `TP ${c.tp_cd > 0.1 ? Math.ceil(c.tp_cd) + "s" : "RDY"}`;
+    const xpInfo = getXpInfo(c);
+    const aaCd = c.aa_cd || 0;
+    const xpTxt = xpInfo.maxLvl
+      ? `XP MAX (${xpInfo.xp})`
+      : `XP ${xpInfo.cur}/${xpInfo.need} (Lv${c.lvl + 1}まで ${xpInfo.rem})`;
+    const tags = [];
+    const pst = computePassiveState(c.key, c.passive, c.passive, 0);
+    if (pst.tagTxt) tags.push(pst.tagTxt);
+    tags.push(aaCd > 0.05 ? `AA CD ${aaCd.toFixed(2)}s` : "AA READY");
+    if (c.dead) tags.push(`DEAD (${Math.ceil(c.respawn)}s)`);
+    if (aggroN > 0) tags.push(`MINION AGGRO ×${aggroN}`);
+    if (rCfg.keystone === "conqueror" && (rs.conq || 0) > 0) tags.push(`Conq ${rs.conq}/12`);
+    if (rCfg.keystone === "grasp") tags.push(`Grasp +${Math.round(rs.grasp_hp || 0)} HP`);
+    if ((rs.pr_on || 0) > 0) tags.push(`Phase Rush ${rs.pr_on.toFixed(1)}s`);
+    if ((rs.bp_on || 0) > 0) tags.push("Bone Plating ON");
+    if ((rs.sw || 0) > 0) tags.push(`Second Wind ${rs.sw.toFixed(0)}s`);
+    if ((c.silence || 0) > 0) tags.push("SILENCED");
+    if ((c.blind || 0) > 0) tags.push(`BLINDED ${c.blind.toFixed(1)}s`);
+    if ((c.poison || 0) > 0) tags.push(`POISON ${c.poison.toFixed(1)}s`);
+    if ((c.ap || 0) > 0) tags.push(`AP ${Math.round(c.ap)}`);
+    if (c.in_bush && !c.hidden) tags.push("IN BUSH");
+    const itemsHtml = (c.items || []).slice(0, 6).map((id) => {
+      const nm = itemNames[String(id)] || id;
+      return `<div class="item-slot" style="width:20px;height:20px;" title="${nm}"><img src="${ddItemImg(id)}" alt="${nm}" /></div>`;
+    }).join("");
+    targetPanelEl.innerHTML = `
+      <div class="tp-head">
+        <div class="tp-ava" style="border-color:${side === 0 ? "#60a5fa" : "#f87171"}">
+          <img src="${ddChampImg(c.key)}" alt="${c.key}" />
+          <div class="tp-lvl">${c.lvl}</div>
+        </div>
+        <div class="tp-title">
+          <div class="tp-name">${c.key} <span style="color:#94a3b8;font-weight:600;font-size:10px;">(${side === 0 ? "Blue" : "Red"})</span></div>
+          <div class="tp-sub">${c.kills}/${c.deaths} • ${c.cs} CS • ${c.gold}g (${c.cur_gold ?? 0}g)</div>
+        </div>
+        <button class="tp-close" id="tp-close" title="Close (Esc)">×</button>
+      </div>
+      <div class="tp-bars">
+        <div class="tp-hp-bg"><div class="tp-hp-fill" style="width:${hpPct}%;background:${hpCol}"></div><div class="tp-hp-txt">${Math.round(c.hp)} / ${Math.round(c.max_hp)}${c.shield > 1 ? ` (+${Math.round(c.shield)})` : ""}</div></div>
+        ${c.max_res > 0 ? `<div class="tp-res-bg"><div class="tp-res-fill" style="width:${resPct}%;background:${resCol}"></div></div>` : ""}
+        <div class="tp-xp-bg"><div class="tp-xp-fill" style="width:${xpInfo.pct.toFixed(1)}%"></div><div class="tp-xp-txt">${xpTxt}</div></div>
+      </div>
+      <div class="tp-stats">
+        <div><span class="tp-stat-k">AD</span><span class="tp-stat-v">${c.ad !== undefined ? Math.round(c.ad) : "-"}</span></div>
+        <div><span class="tp-stat-k">AR</span><span class="tp-stat-v">${c.ar !== undefined ? Math.round(c.ar) : "-"}</span></div>
+        <div><span class="tp-stat-k">MR</span><span class="tp-stat-v">${c.mr !== undefined ? Math.round(c.mr) : "-"}</span></div>
+        <div><span class="tp-stat-k">AS</span><span class="tp-stat-v">${c.as !== undefined ? c.as.toFixed(2) : "-"}</span></div>
+        <div><span class="tp-stat-k">AH</span><span class="tp-stat-v">${c.ah !== undefined ? c.ah : "-"}</span></div>
+        <div><span class="tp-stat-k">MS</span><span class="tp-stat-v">${c.ms !== undefined ? c.ms : "-"}</span></div>
+      </div>
+      <div class="tp-row">
+        <span style="font-size:10px;color:#cbd5e1;font-weight:700;">${rCfg.label || rCfg.keystone || "Runes"}</span>
+        <span class="tp-tag">${spellTxt}</span>
+      </div>
+      ${itemsHtml ? `<div class="items-row" style="margin-top:4px;">${itemsHtml}</div>` : ""}
+      ${tags.length ? `<div class="tp-tags">${tags.map((t) => `<span class="tp-tag">${t}</span>`).join("")}</div>` : ""}
+    `;
+    targetPanelEl.style.display = "block";
+  } else if (selectedTarget.kind === "minion") {
+    const m = (f.minions || []).find((x) => x.uid === selectedTarget.uid);
+    if (!m || m.hp <= 0) {
+      selectedTarget = null;
+      targetPanelEl.style.display = "none";
+      return;
+    }
+    const hpPct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.max_hp)) * 100));
+    const kindLbl = m.kind === "cannon" ? "Cannon Minion" : (m.kind === "caster" ? "Caster Minion" : "Melee Minion");
+    targetPanelEl.innerHTML = `
+      <div class="tp-head">
+        <div class="tp-ava" style="border-color:${m.side === 0 ? "#60a5fa" : "#f87171"}">${m.kind[0].toUpperCase()}</div>
+        <div class="tp-title">
+          <div class="tp-name">${kindLbl} #${m.uid}</div>
+          <div class="tp-sub">${m.side === 0 ? "Blue Wave" : "Red Wave"}</div>
+        </div>
+        <button class="tp-close" id="tp-close" title="Close (Esc)">×</button>
+      </div>
+      <div class="tp-bars">
+        <div class="tp-hp-bg"><div class="tp-hp-fill" style="width:${hpPct}%;background:${m.side === HUMAN_SIDE ? "#16a34a" : "#dc2626"}"></div><div class="tp-hp-txt">${Math.round(m.hp)} / ${Math.round(m.max_hp)}</div></div>
+      </div>
+      <div class="tp-stats">
+        <div><span class="tp-stat-k">AD</span><span class="tp-stat-v">${m.ad !== undefined ? Math.round(m.ad) : "-"}</span></div>
+        <div><span class="tp-stat-k">TGT</span><span class="tp-stat-v">${m.aggro ? "CHAMP" : (m.atk === "t" ? "TURRET" : "MINION")}</span></div>
+        <div><span class="tp-stat-k">AGGRO</span><span class="tp-stat-v">${m.aggro ? ((m.aggro_t || 0) > 0.05 ? `${m.aggro_t.toFixed(1)}s` : "TANK") : "-"}</span></div>
+      </div>
+    `;
+    targetPanelEl.style.display = "block";
+  } else if (selectedTarget.kind === "turret") {
+    const t = f.turrets && f.turrets[selectedTarget.side];
+    if (!t || t.hp <= 0) {
+      selectedTarget = null;
+      targetPanelEl.style.display = "none";
+      return;
+    }
+    const hpPct = Math.max(0, Math.min(100, (t.hp / Math.max(1, t.max_hp)) * 100));
+    const bulwarkAr = 40 + 40 * Math.max(0, 5 - (t.plates || 0));
+    const fortActive = (f.t || 0) < 300;
+    const tTags = [];
+    if (fortActive) tTags.push("FORTIFICATION (-50% DMG < 5:00)");
+    if ((t.plates || 0) > 0) tTags.push(`BULWARK AR ${bulwarkAr}`);
+    targetPanelEl.innerHTML = `
+      <div class="tp-head">
+        <div class="tp-ava" style="border-color:${t.side === 0 ? "#60a5fa" : "#f87171"}">T1</div>
+        <div class="tp-title">
+          <div class="tp-name">${t.side === 0 ? "Blue" : "Red"} Outer Turret</div>
+          <div class="tp-sub">Plates Remaining: ${t.plates} / 5</div>
+        </div>
+        <button class="tp-close" id="tp-close" title="Close (Esc)">×</button>
+      </div>
+      <div class="tp-bars">
+        <div class="tp-hp-bg"><div class="tp-hp-fill" style="width:${hpPct}%;background:${t.side === HUMAN_SIDE ? "#16a34a" : "#dc2626"}"></div><div class="tp-hp-txt">${Math.round(t.hp)} / ${Math.round(t.max_hp)}</div></div>
+      </div>
+      <div class="tp-stats">
+        <div><span class="tp-stat-k">AD</span><span class="tp-stat-v">${t.ad || 162}</span></div>
+        <div><span class="tp-stat-k">AR</span><span class="tp-stat-v">${bulwarkAr}</span></div>
+        <div><span class="tp-stat-k">HEAT</span><span class="tp-stat-v">${t.heat || 0}</span></div>
+        <div><span class="tp-stat-k">PLATES</span><span class="tp-stat-v">${t.plates}</span></div>
+      </div>
+      ${tTags.length ? `<div class="tp-tags">${tTags.map((tg) => `<span class="tp-tag">${tg}</span>`).join("")}</div>` : ""}
+    `;
+    targetPanelEl.style.display = "block";
+  }
+}
 
 let prevFrame = frames[0] || null;
 let currFrame = frames[0] || null;
@@ -144,38 +367,118 @@ function sendCmd(payload) {
   }).catch(() => {});
 }
 
-function pickEnemyAtWorld(wx, wz) {
+// Pick enemy for Right-Click attack (combines 3D ground distance + 2D screen-space hitbox so tall turrets & moving minions never miss)
+function pickEnemyAtWorld(wx, wz, clientX = null, clientY = null) {
   if (!currFrame) return null;
   const enemyChamp = currFrame.champs[AI_SIDE];
   if (enemyChamp && !enemyChamp.dead && !enemyChamp.hidden) {
-    const ecw = laneToWorld(enemyChamp.pos, enemyChamp.lat || 0);
-    if (Math.hypot(wx - ecw.x, wz - ecw.z) <= 2.1) {
+    const ecw = champObjs[AI_SIDE] ? { x: champObjs[AI_SIDE].worldX, z: champObjs[AI_SIDE].worldZ } : laneToWorld(enemyChamp.pos, enemyChamp.lat || 0);
+    const groundHit = Math.hypot(wx - ecw.x, wz - ecw.z) <= 2.2;
+    let screenHit = false;
+    if (clientX !== null && clientY !== null) {
+      const scr = projectToScreen(ecw.x, 1.2, ecw.z);
+      if (scr.visible && Math.hypot(clientX - scr.x, clientY - scr.y) <= 34) screenHit = true;
+    }
+    if (groundHit || screenHit) {
       return { kind: "champ", x: ecw.x, z: ecw.z };
     }
   }
   let bestM = null;
-  let bestMD = 1.65;
+  let bestMScore = Infinity;
   (currFrame.minions || []).forEach((m) => {
-    if (m.side === HUMAN_SIDE) return;
-    const mw = laneToWorld(m.pos, m.lat || 0);
-    const d = Math.hypot(wx - mw.x, wz - mw.z);
-    if (d < bestMD) {
-      bestMD = d;
-      bestM = { kind: "minion", uid: m.uid, x: mw.x, z: mw.z };
+    if (m.side === HUMAN_SIDE || m.hp <= 0) return;
+    const mObj = minionPool.get(m.uid);
+    const mw = mObj ? { x: mObj.grp.position.x, z: mObj.grp.position.z } : laneToWorld(m.pos, m.lat || 0);
+    const gd = Math.hypot(wx - mw.x, wz - mw.z);
+    let sd = Infinity;
+    if (clientX !== null && clientY !== null) {
+      const scr = projectToScreen(mw.x, 0.75, mw.z);
+      if (scr.visible) sd = Math.hypot(clientX - scr.x, clientY - scr.y);
+    }
+    if (gd < 1.8 || sd <= 24) {
+      const score = Math.min(gd * 14, sd);
+      if (score < bestMScore) {
+        bestMScore = score;
+        bestM = { kind: "minion", uid: m.uid, x: mw.x, z: mw.z };
+      }
     }
   });
   if (bestM) return bestM;
   const et = currFrame.turrets && currFrame.turrets[AI_SIDE];
   if (et && et.hp > 0) {
     const tw = laneToWorld(et.pos, et.lat || 0);
-    if (Math.hypot(wx - tw.x, wz - tw.z) <= 3.0) {
+    const groundHit = Math.hypot(wx - tw.x, wz - tw.z) <= 3.3;
+    let screenHit = false;
+    if (clientX !== null && clientY !== null) {
+      for (const hy of [1.2, 2.8, 4.4]) {
+        const scr = projectToScreen(tw.x, hy, tw.z);
+        if (scr.visible && Math.hypot(clientX - scr.x, clientY - scr.y) <= 42) {
+          screenHit = true;
+          break;
+        }
+      }
+    }
+    if (groundHit || screenHit) {
       return { kind: "turret", x: tw.x, z: tw.z };
     }
   }
   return null;
 }
 
+// Pick any unit (ally or enemy champion, minion, or turret) for Left-Click status inspection
+function pickAnyTargetAtScreen(clientX, clientY) {
+  if (!currFrame) return null;
+  let best = null;
+  let bestDist = Infinity;
+  [0, 1].forEach((side) => {
+    const c = currFrame.champs[side];
+    if (!c || c.dead || (side === AI_SIDE && c.hidden)) return;
+    const scr = projectToScreen(champObjs[side].worldX, 1.2, champObjs[side].worldZ);
+    if (!scr.visible) return;
+    const d = Math.hypot(clientX - scr.x, clientY - scr.y);
+    if (d <= 38 && d < bestDist) {
+      bestDist = d;
+      best = { kind: "champ", side };
+    }
+  });
+  if (best) return best;
+
+  bestDist = Infinity;
+  (currFrame.minions || []).forEach((m) => {
+    if (m.hp <= 0) return;
+    const obj = minionPool.get(m.uid);
+    const mw = obj ? { x: obj.grp.position.x, z: obj.grp.position.z } : laneToWorld(m.pos, m.lat || 0);
+    const scr = projectToScreen(mw.x, 0.7, mw.z);
+    if (!scr.visible) return;
+    const d = Math.hypot(clientX - scr.x, clientY - scr.y);
+    if (d <= 26 && d < bestDist) {
+      bestDist = d;
+      best = { kind: "minion", uid: m.uid };
+    }
+  });
+  if (best) return best;
+
+  bestDist = Infinity;
+  (currFrame.turrets || []).forEach((t, side) => {
+    if (!t || t.hp <= 0) return;
+    const tw = laneToWorld(t.pos, t.lat || 0);
+    for (const hy of [1.2, 2.8, 4.4]) {
+      const scr = projectToScreen(tw.x, hy, tw.z);
+      if (!scr.visible) continue;
+      const d = Math.hypot(clientX - scr.x, clientY - scr.y);
+      if (d <= 44 && d < bestDist) {
+        bestDist = d;
+        best = { kind: "turret", side };
+      }
+    }
+  });
+  return best;
+}
+
 function updatePointerFromEvent(e) {
+  pointerClientX = e.clientX;
+  pointerClientY = e.clientY;
+  pointerInWindow = true;
   const rect = canvas.getBoundingClientRect();
   pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -183,7 +486,7 @@ function updatePointerFromEvent(e) {
   if (raycaster.ray.intersectPlane(groundPlane, rayHitPt)) {
     cursorWorld.copy(rayHitPt);
     cursorLane = worldToLane(rayHitPt.x, rayHitPt.z);
-    hoveredEnemy = pickEnemyAtWorld(rayHitPt.x, rayHitPt.z);
+    hoveredEnemy = pickEnemyAtWorld(rayHitPt.x, rayHitPt.z, e.clientX, e.clientY);
     cursorReticle.visible = true;
     cursorReticle.position.set(rayHitPt.x, 0.11, rayHitPt.z);
     cursorReticleMat.color.setHex(hoveredEnemy ? 0xef4444 : 0x38bdf8);
@@ -201,37 +504,126 @@ function issueRightClickOrder(isDrag = false) {
     } else if (hoveredEnemy.kind === "turret") {
       sendCmd({ cmd: "attack_turret" });
     }
-    return;
+    return true;
   }
   if (!isDrag) {
     spawnClickMarkerVfx(cursorWorld.x, cursorWorld.z, 0x22c55e, 0.85, 0.40);
   }
   sendCmd({ cmd: "move", pos: cursorLane.pos, lat: cursorLane.lat });
+  return false;
 }
+
+window.addEventListener("pointermove", (e) => {
+  pointerClientX = e.clientX;
+  pointerClientY = e.clientY;
+  pointerInWindow = true;
+});
+document.addEventListener("pointerleave", () => { pointerInWindow = false; });
+window.addEventListener("blur", () => {
+  pointerInWindow = false;
+  rightMouseDown = false;
+  minimapDragging = false;
+  minimapPeekWorld = null;
+  spaceHeld = false;
+});
 
 canvas.addEventListener("pointermove", (e) => {
   updatePointerFromEvent(e);
   if (rightMouseDown) {
     const now = performance.now();
+    // Avoid accidentally overriding a freshly issued enemy attack click with a tiny drag
+    if (rightDownTargetAttack && (now - rightDownTs) < 220) return;
     if (now - lastRightDragSentTs >= 90) {
       lastRightDragSentTs = now;
+      rightDownTargetAttack = false;
       issueRightClickOrder(true);
     }
   }
 });
 
+let leftDownPos = null;
 canvas.addEventListener("pointerdown", (e) => {
   updatePointerFromEvent(e);
+  if (e.button === 0) {
+    leftDownPos = { x: e.clientX, y: e.clientY };
+    return;
+  }
   if (e.button === 2) {
     e.preventDefault();
+    e.stopImmediatePropagation();
     rightMouseDown = true;
-    lastRightDragSentTs = performance.now();
-    issueRightClickOrder(false);
+    rightDownTs = performance.now();
+    lastRightDragSentTs = rightDownTs;
+    rightDownTargetAttack = issueRightClickOrder(false);
+  }
+}, { capture: true });
+
+window.addEventListener("pointerup", (e) => {
+  if (e.button === 2) {
+    rightMouseDown = false;
+    rightDownTargetAttack = false;
+  }
+  if (e.button === 0 && leftDownPos) {
+    const d = Math.hypot(e.clientX - leftDownPos.x, e.clientY - leftDownPos.y);
+    leftDownPos = null;
+    if (d < 8 && e.target === canvas) {
+      selectedTarget = pickAnyTargetAtScreen(e.clientX, e.clientY);
+      updateTargetPanel(currFrame);
+    }
   }
 });
 
+function setCamMode(mode) {
+  camMode = mode;
+  document.querySelectorAll(".cam-btn").forEach((b) => b.classList.toggle("active", b.dataset.cam === camMode));
+}
+
+function moveCameraToWorld(wx, wz) {
+  const cx = Math.max(-CAM_BOUNDS, Math.min(CAM_BOUNDS, wx));
+  const cz = Math.max(-CAM_BOUNDS, Math.min(CAM_BOUNDS, wz));
+  const delta = new THREE.Vector3(cx - controls.target.x, 0, cz - controls.target.z);
+  controls.target.set(cx, 0.5, cz);
+  camera.position.add(delta);
+}
+
+// Override shared 05_hud.js minimap click with authentic LoL click & drag minimap camera control
+function minimapEventToWorld(e) {
+  const rect = mmCanvas.getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+  return {
+    x: (nx - 0.5) * WORLD_SPAN,
+    z: (ny - 0.5) * WORLD_SPAN,
+  };
+}
+mmCanvas.onclick = null;
+mmCanvas.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  minimapDragging = true;
+  const pt = minimapEventToWorld(e);
+  if (camMode === "lock") {
+    minimapPeekWorld = pt;
+  } else {
+    if (camMode !== "free") setCamMode("free");
+    moveCameraToWorld(pt.x, pt.z);
+  }
+});
+window.addEventListener("pointermove", (e) => {
+  if (!minimapDragging) return;
+  const pt = minimapEventToWorld(e);
+  if (camMode === "lock") {
+    minimapPeekWorld = pt;
+  } else {
+    moveCameraToWorld(pt.x, pt.z);
+  }
+});
 window.addEventListener("pointerup", (e) => {
-  if (e.button === 2) rightMouseDown = false;
+  if (e.button === 0 && minimapDragging) {
+    minimapDragging = false;
+    minimapPeekWorld = null;
+  }
 });
 
 // Keyboard bindings (LoL standard; uses e.code so Japanese IME ON still works)
@@ -239,6 +631,14 @@ window.addEventListener("keydown", (e) => {
   if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
   const code = e.code || "";
   const k = (e.key || "").toLowerCase();
+  if (code === "Escape") {
+    if (selectedTarget) {
+      selectedTarget = null;
+      if (targetPanelEl) targetPanelEl.style.display = "none";
+      targetInspectRing.visible = false;
+    }
+    return;
+  }
   // Skill level-up hotkeys: Shift+Q/W/E/R (safe in all browsers) or Ctrl+Q/W/E/R or Alt+Q/W/E/R
   if ((e.ctrlKey || e.shiftKey || e.altKey) && !e.metaKey) {
     let lvlSk = null;
@@ -289,8 +689,7 @@ window.addEventListener("keydown", (e) => {
     sendCmd({ cmd: "recall" });
   } else if (code === "KeyY" || k === "y") {
     e.preventDefault();
-    camMode = camMode === "lock" ? "free" : "lock";
-    document.querySelectorAll(".cam-btn").forEach((b) => b.classList.toggle("active", b.dataset.cam === camMode));
+    setCamMode(camMode === "lock" ? "free" : "lock");
   } else if (code === "KeyP" || k === "p") {
     e.preventDefault();
     sendCmd({ cmd: "pause" });
@@ -304,9 +703,7 @@ window.addEventListener("keyup", (e) => {
 // UI Buttons
 document.querySelectorAll(".cam-btn").forEach((btn) => {
   btn.onclick = () => {
-    camMode = btn.dataset.cam;
-    document.querySelectorAll(".cam-btn").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
+    setCamMode(btn.dataset.cam);
   };
 });
 
@@ -329,6 +726,23 @@ if (aaRangeBtn) {
   if (blueHud && redHud) {
     blueHud.classList.toggle("opponent-hud", HUMAN_SIDE !== 0);
     redHud.classList.toggle("opponent-hud", HUMAN_SIDE !== 1);
+    [blueHud, redHud].forEach((hudEl, sideIdx) => {
+      hudEl.addEventListener("pointerdown", (e) => {
+        const btn = e.target.closest(".skill-lvlup-btn");
+        if (btn) {
+          e.preventDefault();
+          e.stopPropagation();
+          const sk = btn.dataset.skill;
+          if (sk) sendCmd({ cmd: "level_up", skill: sk });
+          return;
+        }
+        if (e.target.closest(".portrait-wrap")) {
+          if (currFrame && sideIdx === AI_SIDE && currFrame.champs[sideIdx] && currFrame.champs[sideIdx].hidden) return;
+          selectedTarget = { kind: "champ", side: sideIdx };
+          updateTargetPanel(currFrame);
+        }
+      });
+    });
   }
   const enemyHudBtn = document.getElementById("btn-toggle-enemy-hud");
   const bottomDock = document.getElementById("bottom-dock");
@@ -471,6 +885,59 @@ function applyLiveFrameEvents(f) {
           const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : tw;
           spawnAatroxWCastVfx(wp.x, wp.z, anchorW.x, anchorW.z, wDir, ev, !cFrame || cFrame.w_tether === undefined);
         }
+      } else if (castChamp === "Camille" && ev.skill === "Q1") {
+        spawnRingVfx(wp.x, wp.z, 0x38bdf8, 2.4, 0.45);
+        spawnFloatText(wp.x, 3.4, wp.z, "Q1 ARMED", "#38bdf8", 11, 0.8);
+      } else if (castChamp === "Camille" && ev.skill === "Q2") {
+        spawnRingVfx(wp.x, wp.z, ev.empowered_ready ? 0xe0f2fe : 0x38bdf8, 3.0, 0.5);
+        spawnFloatText(wp.x, 3.6, wp.z, ev.empowered_ready ? "Q2 TRUE READY!" : "Q2", ev.empowered_ready ? "#f8fafc" : "#7dd3fc", 12, 0.9);
+      } else if (castChamp === "Camille" && ev.skill === "W") {
+        if (ev.phase === "impact") {
+          spawnCamilleWImpactVfx(wp.x, wp.z, wYaw, Boolean(ev.sweet_spot));
+          if (ev.sweet_spot) spawnFloatText(tw.x, 3.9, tw.z, "W OUTER · HEAL!", "#38bdf8", 13, 1.0);
+        }
+      } else if (castChamp === "Camille" && ev.skill === "E1") {
+        spawnCamilleE1HookVfx(wp.x, wp.z, tw.x, tw.z, Boolean(ev.hit));
+        spawnFloatText(tw.x, 3.5, tw.z, ev.hit ? "WALL LATCH! (E2)" : "E1 MISS", ev.hit ? "#38bdf8" : "#94a3b8", 11, 0.85);
+      } else if (castChamp === "Camille" && ev.skill === "E2") {
+        spawnCamilleE2DiveVfx(wp.x, wp.z, tw.x, tw.z, Boolean(ev.hit));
+        if (ev.hit) spawnFloatText(tw.x, 4.1, tw.z, "E2 STUN!", "#fde047", 13, 1.0);
+      } else if (castChamp === "Camille" && ev.skill === "R") {
+        spawnDashAfterimage(wp.x, wp.z, tw.x, tw.z, 0x38bdf8);
+        spawnRingVfx(tw.x, tw.z, 0x38bdf8, 5.8, 0.85);
+        spawnFloatText(tw.x, 4.4, tw.z, "HEXTECH ULTIMATUM!", "#7dd3fc", 14, 1.15);
+      } else if (castChamp === "Darius" && ev.skill === "Q") {
+        spawnDariusQImpactVfx(wp.x, wp.z, Boolean(ev.outer));
+        if (ev.outer && ev.hit) spawnFloatText(wp.x, 3.8, wp.z, `Q BLADE · +${Math.round(ev.healed || 0)} HP`, "#f87171", 13, 1.0);
+      } else if (castChamp === "Darius" && ev.skill === "W") {
+        spawnRingVfx(wp.x, wp.z, 0xef4444, 2.3, 0.42);
+      } else if (castChamp === "Darius" && ev.skill === "E") {
+        spawnDariusEPullVfx(wp.x, wp.z, wYaw, Boolean(ev.hit));
+        if (ev.hit) spawnFloatText(tw.x, 3.9, tw.z, "APPREHEND!", "#fca5a5", 13, 0.95);
+      } else if (castChamp === "Darius" && ev.skill === "R") {
+        spawnDariusRDunkVfx(tw.x, tw.z, Boolean(ev.executed));
+        spawnFloatText(tw.x, 4.6, tw.z, ev.executed ? "NOXIAN GUILLOTINE!!" : `DUNK! (${ev.stacks || 0}★)`, "#ef4444", 15, 1.2);
+      } else if (castChamp === "Fiora" && ev.skill === "Q") {
+        spawnArcSlashVfx(wp.x, wp.z, wYaw, 0xfbbf24, 3.8);
+      } else if (castChamp === "Fiora" && ev.skill === "W") {
+        spawnFioraWThrustVfx(wp.x, wp.z, wYaw, Boolean(ev.hit), Boolean(ev.stunned));
+        if (ev.stunned) spawnFloatText(tw.x, 4.2, tw.z, "PARRY STUN!!", "#fef08a", 14, 1.1);
+      } else if (castChamp === "Fiora" && ev.skill === "E") {
+        spawnRingVfx(wp.x, wp.z, 0xf472b6, 2.2, 0.38);
+      } else if (castChamp === "Fiora" && ev.skill === "R") {
+        spawnRingVfx(tw.x, tw.z, 0xf43f5e, 4.4, 0.75);
+        spawnFloatText(tw.x, 4.5, tw.z, "GRAND CHALLENGE!", "#fda4af", 14, 1.15);
+      } else if (castChamp === "Sett" && ev.skill === "Q") {
+        spawnRingVfx(wp.x, wp.z, 0xf59e0b, 2.5, 0.40);
+      } else if (castChamp === "Sett" && ev.skill === "W") {
+        spawnSettWBlastVfx(wp.x, wp.z, wYaw, Boolean(ev.center_true));
+        if (ev.hit) spawnFloatText(tw.x, 4.3, tw.z, ev.center_true ? `HAYMAKER TRUE! (${Math.round(ev.dmg || 0)})` : `HAYMAKER (${Math.round(ev.dmg || 0)})`, ev.center_true ? "#fef08a" : "#fb923c", 14, 1.1);
+      } else if (castChamp === "Sett" && ev.skill === "E") {
+        spawnSettEFacebreakerVfx(wp.x, wp.z, wYaw, Boolean(ev.stunned));
+        if (ev.stunned) spawnFloatText(wp.x, 4.1, wp.z, "FACEBREAKER STUN!", "#fef08a", 14, 1.0);
+      } else if (castChamp === "Sett" && ev.skill === "R") {
+        spawnSettRSlamVfx(tw.x, tw.z);
+        spawnFloatText(tw.x, 4.7, tw.z, "THE SHOW STOPPER!!", "#fb923c", 15, 1.2);
       } else if (ev.skill === "Q" || ev.skill === "Q1") {
         if (castChamp === "Teemo") {
           spawnAaDartVfx(wp.x, wp.z, tw.x, tw.z, 0xc084fc, 0.24, 0.28);
@@ -522,12 +989,21 @@ function applyLiveFrameEvents(f) {
         spawnAaDartVfx(wp.x, wp.z, txW, tzW, ev.empowered ? 0x84cc16 : (ev.side === 0 ? 0x93c5fd : 0xfca5a5), ev.empowered ? 0.21 : 0.16, 0.24);
       } else if (ev.garen_q) {
         spawnArcSlashVfx(wp.x, wp.z, aaYaw, 0xfacc15, 5.8);
+      } else if (ev.camille_q2_true) {
+        spawnArcSlashVfx(wp.x, wp.z, aaYaw, 0xe0f2fe, 6.2);
+        spawnRingVfx(txW, tzW, 0x38bdf8, 3.0, 0.5);
       } else {
         spawnAaSlashVfx(wp.x, wp.z, txW, tzW, ev.side, tgtKind, Boolean(ev.empowered));
       }
       if (ev.missed) spawnFloatText(txW, 3.2, tzW, "MISS (BLIND)", "#c084fc", 11, 0.85);
+      else if (ev.camille_q2_true && tw) spawnFloatText(tw.x, 3.8, tw.z, "Q2 TRUE DMG!", "#f8fafc", 13, 1.0);
       else if (ev.garen_q && tw) spawnFloatText(tw.x, 3.5, tw.z, tgtKind === "champ" ? "Q SILENCE!" : "Q STRIKE", "#fde047", 12, 0.9);
       else if (ev.empowered && tw && !ev.ranged) spawnFloatText(tw.x, 3.3, tw.z, ev.passive_proc ? "PASSIVE AA" : "EMP AA", "#fb923c", 11, 0.85);
+      if (!ev.missed && (tgtKind === "minion" || tgtKind === "turret") && Number(ev.dmg || 0) > 0) {
+        const dmgY = tgtKind === "turret" ? 4.4 : 1.9;
+        const dmgCol = tgtKind === "turret" ? "#fde047" : (ev.side === HUMAN_SIDE ? "#fb923c" : "#fda4af");
+        spawnFloatText(txW + (Math.random() - 0.5) * 0.5, dmgY, tzW, `-${Math.round(ev.dmg)}`, dmgCol, tgtKind === "turret" ? 13 : 11, 0.78);
+      }
     } else if (ev.type === "w_hit") {
       const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : wp;
       spawnAatroxWHitVfx(anchorW.x, anchorW.z);
@@ -541,6 +1017,10 @@ function applyLiveFrameEvents(f) {
     } else if (ev.type === "w_break") {
       const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : wp;
       spawnAatroxWBreakVfx(anchorW.x, anchorW.z);
+    } else if (ev.type === "passive_shield") {
+      const isMag = ev.shield_type === "magic";
+      spawnRingVfx(wp.x, wp.z, isMag ? 0xa855f7 : 0xf97316, 2.8, 0.55);
+      spawnFloatText(wp.x, 3.4, wp.z, isMag ? "ADAPTIVE SHIELD (魔法)" : "ADAPTIVE SHIELD (物理)", isMag ? "#d8b4fe" : "#fdba74", 11, 0.9);
     } else if (ev.type === "trap_detonate") {
       spawnRingVfx(wp.x, wp.z, 0x84cc16, 2.8, 0.65);
       spawnFloatText(wp.x, 3.3, wp.z, "SHROOM!", "#a3e635", 13, 1.0);
@@ -606,41 +1086,14 @@ function applyLiveFrameEvents(f) {
   }
 }
 
-let lastSkillUpSig = "";
-function updateSkillUpBar(liveMeta, f) {
-  const bar = document.getElementById("skill-up-bar");
-  if (!bar) return;
-  const hc = f && f.champs ? f.champs[HUMAN_SIDE] : null;
-  const pts = liveMeta ? Number(liveMeta.skill_points || 0) : 0;
-  if (!liveMeta || !hc || pts <= 0) {
-    bar.style.display = "none";
-    lastSkillUpSig = "";
-    return;
-  }
-  bar.style.display = "flex";
-  const ptsEl = document.getElementById("skill-up-pts");
-  if (ptsEl) ptsEl.textContent = `+${pts}`;
-  const canLevel = liveMeta.can_level || {};
-  const ranks = hc.ranks || [0, 0, 0, 0];
-  const sig = JSON.stringify({ pts, canLevel, ranks, key: hc.key });
-  if (sig === lastSkillUpSig) return;
-  lastSkillUpSig = sig;
-  const wrap = document.getElementById("skill-up-buttons");
-  wrap.innerHTML = ["Q", "W", "E", "R"].map((sk, idx) => {
-    const ok = Boolean(canLevel[sk]);
-    const r = ranks[idx] || 0;
-    return `<button class="skill-up-btn" data-skill="${sk}" ${ok ? "" : "disabled"} title="Shift+${sk} / Ctrl+${sk}"><img src="${ddSpellImg(hc.key, sk)}" alt="${sk}" /><span>+${sk} (${r}→${r + 1})</span></button>`;
-  }).join("");
-  wrap.querySelectorAll(".skill-up-btn").forEach((b) => {
-    b.onclick = () => sendCmd({ cmd: "level_up", skill: b.dataset.skill });
-  });
-}
+let latestLiveMeta = null;
 
 let lastShopSig = "";
 function updateShopBar(liveMeta, f) {
   const bar = document.getElementById("shop-bar");
   const hc = f && f.champs ? f.champs[HUMAN_SIDE] : null;
-  if (!liveMeta || !hc || !liveMeta.at_fountain) {
+  const canShop = Boolean(liveMeta && (liveMeta.can_shop || liveMeta.at_fountain || (hc && hc.dead)));
+  if (!liveMeta || !hc || !canShop) {
     bar.style.display = "none";
     lastShopSig = "";
     return;
@@ -672,6 +1125,7 @@ function onLivePacket(pkt) {
   frameRecvTs = performance.now();
 
   const live = pkt.live || {};
+  latestLiveMeta = live;
   livePaused = Boolean(live.paused);
   liveTerminated = Boolean(live.terminated);
   liveTickMs = Math.max(40, Number(live.tick_ms || 80));
@@ -681,9 +1135,10 @@ function onLivePacket(pkt) {
   pill.classList.toggle("paused", livePaused && !liveTerminated);
   pill.classList.toggle("ended", liveTerminated);
   document.getElementById("btn-live-pause").textContent = livePaused ? "Resume (P)" : "Pause (P)";
+  const bottomDock = document.getElementById("bottom-dock");
+  if (bottomDock) bottomDock.classList.toggle("has-skill-pts", Number(live.skill_points || 0) > 0);
 
   applyLiveFrameEvents(currFrame);
-  updateSkillUpBar(live, currFrame);
   updateShopBar(live, currFrame);
 
   if (liveTerminated) {
@@ -703,15 +1158,52 @@ function onLivePacket(pkt) {
   }
 }
 
-// Connect Server-Sent Events live stream
-const evtSrc = new EventSource("/api/stream");
+// Connect Server-Sent Events live stream (keep only the newest tab connected so
+// HTTP/1.1's 6-connection-per-origin limit never starves POST /api/input)
+const liveTabId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+let evtSrc = null;
+let streamSuperseded = false;
+
+function closeLiveStream(reasonLabel) {
+  streamSuperseded = true;
+  if (evtSrc) {
+    evtSrc.close();
+    evtSrc = null;
+  }
+  if (reasonLabel) {
+    const pill = document.getElementById("live-conn-pill");
+    if (pill) {
+      pill.textContent = reasonLabel;
+      pill.classList.add("paused");
+    }
+  }
+}
+
+const tabChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("toplane-live-play") : null;
+if (tabChannel) {
+  tabChannel.onmessage = (ev) => {
+    if (ev.data && ev.data.type === "claim" && ev.data.tabId !== liveTabId) {
+      closeLiveStream("OLD TAB");
+    }
+  };
+  tabChannel.postMessage({ type: "claim", tabId: liveTabId });
+}
+
+evtSrc = new EventSource("/api/stream");
 evtSrc.onmessage = (e) => {
   try { onLivePacket(JSON.parse(e.data)); } catch (_) {}
 };
+evtSrc.addEventListener("superseded", () => {
+  closeLiveStream("OLD TAB");
+});
 evtSrc.onerror = () => {
+  if (streamSuperseded) return;
   const pill = document.getElementById("live-conn-pill");
-  pill.textContent = "RECONNECT...";
+  if (pill) pill.textContent = "RECONNECT...";
 };
+
+window.addEventListener("pagehide", () => closeLiveStream(null));
+window.addEventListener("beforeunload", () => closeLiveStream(null));
 
 // Initial camera placement on human champion
 if (currFrame && currFrame.champs[HUMAN_SIDE]) {
@@ -745,7 +1237,7 @@ function animate(now) {
   const f1 = currFrame;
   const alpha = livePaused ? 1.0 : Math.max(0.0, Math.min(1.0, (now - frameRecvTs) / Math.max(40, liveTickMs)));
 
-  // Turrets
+  // Turrets + Overhead HP Bars
   f1.turrets.forEach((t, i) => {
     const tm = turretMeshes[i];
     const alive = t.hp > 0;
@@ -761,6 +1253,24 @@ function animate(now) {
     const danger = (t.heat || 0) > 0 || tm.alertTimer > 0;
     tm.rangeMat.opacity = danger ? 0.48 : (alive ? 0.20 : 0.03);
     tm.rangeMat.color.setHex(danger ? 0xfacc15 : (i === 0 ? 0x3b82f6 : 0xef4444));
+
+    const toh = turretOhEls[i];
+    if (toh) {
+      if (!alive) {
+        toh.style.display = "none";
+      } else {
+        const tw = laneToWorld(t.pos, t.lat || 0);
+        const scr = projectToScreen(tw.x, 5.55, tw.z);
+        toh.style.display = scr.visible ? "block" : "none";
+        toh.style.left = `${scr.x}px`;
+        toh.style.top = `${scr.y}px`;
+        const pct = Math.max(0, Math.min(100, (t.hp / Math.max(1, t.max_hp)) * 100));
+        const fillEl = toh.querySelector(".turret-oh-fill");
+        if (fillEl) fillEl.style.width = `${pct}%`;
+        const txtEl = toh.querySelector(".turret-oh-txt");
+        if (txtEl) txtEl.textContent = `${Math.round(t.hp)} / ${Math.round(t.max_hp)}`;
+      }
+    }
   });
 
   // Bush transparency + sway
@@ -849,6 +1359,10 @@ function animate(now) {
       ch.aaRangeRing.visible = showAaRange && !c1.dead && !fogHiddenForHuman;
     }
     ch.shieldMesh.visible = !c1.dead && !fogHiddenForHuman && (c1.w_shield > 0 || c1.shield > 1);
+    if (ch.shieldMesh.visible && ch.shieldMesh.material) {
+      const shCol = c1.p_shield_type === "magic" ? 0xa855f7 : (c1.p_shield_type === "physical" ? 0xf97316 : 0x38bdf8);
+      ch.shieldMesh.material.color.setHex(shCol);
+    }
     ch.spinGroup.visible = !c1.dead && !fogHiddenForHuman && c1.e_spin > 0;
     if (ch.spinGroup.visible) ch.spinGroup.rotation.y += dt * 13.0;
 
@@ -859,6 +1373,7 @@ function animate(now) {
       || (c1.key === "Ambessa" && (c1.passive?.stacks || 0) > 0)
       || (c1.key === "KSante" && pState === "ready")
       || (c1.key === "Teemo" && pState === "active")
+      || (c1.key === "Camille" && (pState === "ready" || pState === "active"))
     );
     if (ch.passiveAuraGroup) {
       ch.passiveAuraGroup.visible = showPassiveAura;
@@ -884,6 +1399,69 @@ function animate(now) {
         ch.aatroxCoreMat.emissiveIntensity = 0.9;
       }
     }
+    if (ch.camilleBladeMat) {
+      const q2Ready = !c1.dead && (c1.q2_win || 0) > 0 && (c1.q2_elapsed || 0) >= 1.5;
+      const q2Charging = !c1.dead && (c1.q2_win || 0) > 0 && (c1.q2_elapsed || 0) < 1.5;
+      const q1Armed = !c1.dead && (c1.q1_buff || 0) > 0;
+      if (q2Ready) {
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.016);
+        ch.camilleBladeMat.emissive.setHex(0xe0f2fe);
+        ch.camilleBladeMat.emissiveIntensity = 1.2 + 0.9 * pulse;
+      } else if (q2Charging) {
+        ch.camilleBladeMat.emissive.setHex(0xf59e0b);
+        ch.camilleBladeMat.emissiveIntensity = 0.95;
+      } else if (q1Armed) {
+        ch.camilleBladeMat.emissive.setHex(0x38bdf8);
+        ch.camilleBladeMat.emissiveIntensity = 1.0;
+      } else {
+        ch.camilleBladeMat.emissive.setHex(0x0284c7);
+        ch.camilleBladeMat.emissiveIntensity = 0.55;
+      }
+    }
+    if (ch.dariusAxeMat) {
+      if ((c1.darius_might || 0) > 0) {
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.016);
+        ch.dariusAxeMat.emissive.setHex(0xef4444);
+        ch.dariusAxeMat.emissiveIntensity = 1.2 + 0.8 * pulse;
+      } else if ((c1.darius_w_buff || 0) > 0) {
+        ch.dariusAxeMat.emissive.setHex(0xf97316);
+        ch.dariusAxeMat.emissiveIntensity = 1.0;
+      } else {
+        ch.dariusAxeMat.emissive.setHex(0x7f1d1d);
+        ch.dariusAxeMat.emissiveIntensity = 0.35;
+      }
+    }
+    if (ch.fioraRapierMat) {
+      if ((c1.fiora_w_parry || 0) > 0) {
+        ch.fioraRapierMat.emissive.setHex(0xfef08a);
+        ch.fioraRapierMat.emissiveIntensity = 1.8;
+      } else if ((c1.fiora_e_charges || 0) > 0) {
+        ch.fioraRapierMat.emissive.setHex(0xf472b6);
+        ch.fioraRapierMat.emissiveIntensity = 1.2;
+      } else if ((c1.fiora_r_rem || 0) > 0) {
+        ch.fioraRapierMat.emissive.setHex(0xf43f5e);
+        ch.fioraRapierMat.emissiveIntensity = 1.1;
+      } else {
+        ch.fioraRapierMat.emissive.setHex(0xfbbf24);
+        ch.fioraRapierMat.emissiveIntensity = 0.35;
+      }
+    }
+    if (ch.settKnuckleMat) {
+      const gritPct = (c1.sett_max_grit || 0) > 0 ? (c1.sett_grit || 0) / c1.sett_max_grit : 0;
+      if ((c1.sett_w_cast || 0) > 0) {
+        ch.settKnuckleMat.emissive.setHex(0xfef08a);
+        ch.settKnuckleMat.emissiveIntensity = 2.0;
+      } else if ((c1.sett_q_charges || 0) > 0) {
+        ch.settKnuckleMat.emissive.setHex(0xf97316);
+        ch.settKnuckleMat.emissiveIntensity = 1.4;
+      } else if (gritPct >= 0.5) {
+        ch.settKnuckleMat.emissive.setHex(0xfbbf24);
+        ch.settKnuckleMat.emissiveIntensity = 0.8 + gritPct * 0.9;
+      } else {
+        ch.settKnuckleMat.emissive.setHex(0xd97706);
+        ch.settKnuckleMat.emissiveIntensity = 0.4;
+      }
+    }
 
     if (ch.aaTimer > 0) ch.aaTimer = Math.max(0, ch.aaTimer - dt);
     if (ch.skillTimer > 0) ch.skillTimer = Math.max(0, ch.skillTimer - dt);
@@ -897,6 +1475,9 @@ function animate(now) {
       const arc = Math.pow(Math.max(0, Math.sin(Math.PI * kp)), 0.72);
       liftY = (ch.knockupHeight || 2.2) * arc;
       knockTilt = -0.34 * arc;
+    } else if (!c1.dead && (c1.r_untargetable || 0) > 0) {
+      const rp = Math.max(0, Math.min(1, 1.0 - c1.r_untargetable / 0.6));
+      liftY = 2.6 * Math.sin(Math.PI * rp);
     }
     ch.builtinRig.position.y = liftY;
     ch.builtinRig.rotation.x = knockTilt;
@@ -908,6 +1489,12 @@ function animate(now) {
     ch.spinGroup.position.y = liftY;
 
     updateAatroxQTelegraph(side, c1, iPos, wp.x, wp.z, now, fogHiddenForHuman);
+    updateCamilleWCone(side, c1, iPos, wp.x, wp.z, now, fogHiddenForHuman);
+    updateDariusQWindup(side, c1, wp.x, wp.z, now, fogHiddenForHuman);
+    const oppC1 = f1.champs[1 - side];
+    const owp = laneToWorld(oppC1.pos, oppC1.lat || 0);
+    updateFioraVisuals(side, c1, oppC1, wp.x, wp.z, owp.x, owp.z, now, fogHiddenForHuman);
+    updateSettVisuals(side, c1, wp.x, wp.z, now, fogHiddenForHuman);
 
     if (ch.mixer) {
       ch.mixer.update(dt);
@@ -985,9 +1572,17 @@ function animate(now) {
       }
 
       const st = [];
-      if (ch.knockupTimer > 0 || (c1.suppress || 0) > 0) st.push(`<span class="oh-cc-pill">AIRBORNE</span>`);
+      const oppC1 = f1.champs[1 - side];
+      if (ch.knockupTimer > 0 || (c1.suppress || 0) > 0) st.push(`<span class="oh-cc-pill">${c1.key === "Camille" || (oppC1 && oppC1.key === "Camille") ? "STUNNED" : "AIRBORNE"}</span>`);
       if (c1.silence > 0) st.push(`<span class="oh-cc-pill">SILENCED</span>`);
       if (c1.blind > 0) st.push(`<span style="color:#d8b4fe;">BLIND</span>`);
+      if ((c1.r_untargetable || 0) > 0) st.push(`<span style="color:#e0f2fe;font-weight:700;">UNTARGETABLE</span>`);
+      if ((c1.e_wall || 0) > 0) st.push(`<span style="color:#38bdf8;font-weight:700;">WALL PERCH (E2)</span>`);
+      if ((c1.q2_win || 0) > 0) {
+        const q2Ready = (c1.q2_elapsed || 0) >= 1.5;
+        st.push(q2Ready ? `<span style="color:#f8fafc;font-weight:700;">Q2 TRUE!</span>` : `<span style="color:#fbbf24;">Q2 ${(1.5 - (c1.q2_elapsed || 0)).toFixed(1)}s</span>`);
+      }
+      if (oppC1 && (oppC1.r_zone || 0) > 0) st.push(`<span style="color:#38bdf8;font-weight:700;">TRAPPED (R)</span>`);
       if (c1.recall > 0) st.push(`<span>RECALL ${c1.recall.toFixed(1)}s</span>`);
       if (c1.tp > 0) st.push(`<span>TP ${c1.tp.toFixed(1)}s</span>`);
       oh.querySelector(".oh-status").innerHTML = st.join("");
@@ -1091,10 +1686,11 @@ function animate(now) {
     if (!aliveWards.has(uid)) { scene.remove(obj.grp); wardPool.delete(uid); }
   }
 
-  // Aatrox W live cast/projectile & rectangular tether
+  // Aatrox W live cast/projectile & rectangular tether + Camille R hexagonal cage
   [0, 1].forEach((side) => {
     updateAatroxWCastAndProj(side, f1.champs[side], now);
     updateAatroxWTether(side, f1.champs[side], f1.champs[1 - side], champObjs[1 - side], now);
+    updateCamilleRZone(side, f1.champs[side], now);
   });
 
   // VFX & Floating Text
@@ -1121,11 +1717,55 @@ function animate(now) {
     if (ft.age >= ft.maxAge) { ft.el.remove(); floatTexts.splice(i, 1); }
   }
 
-  // Camera tracking (Lock on Human, Space-hold center, Auto Duel, or Overview)
+  // Selection highlight ring for Left-Click inspected target
+  if (selectedTarget) {
+    let sx = null, sz = null, sScale = 1.0, sColor = 0xfacc15;
+    if (selectedTarget.kind === "champ") {
+      const sc = f1.champs[selectedTarget.side];
+      if (sc && !sc.dead && !(selectedTarget.side === AI_SIDE && sc.hidden)) {
+        sx = champObjs[selectedTarget.side].worldX;
+        sz = champObjs[selectedTarget.side].worldZ;
+        sScale = 1.15;
+        sColor = selectedTarget.side === HUMAN_SIDE ? 0x4ade80 : 0xf87171;
+      }
+    } else if (selectedTarget.kind === "minion") {
+      const mObj = minionPool.get(selectedTarget.uid);
+      if (mObj) {
+        sx = mObj.grp.position.x;
+        sz = mObj.grp.position.z;
+        sScale = 0.72;
+      }
+    } else if (selectedTarget.kind === "turret") {
+      const st = f1.turrets && f1.turrets[selectedTarget.side];
+      if (st && st.hp > 0) {
+        const tw = laneToWorld(st.pos, st.lat || 0);
+        sx = tw.x;
+        sz = tw.z;
+        sScale = 2.05;
+        sColor = selectedTarget.side === HUMAN_SIDE ? 0x60a5fa : 0xf87171;
+      }
+    }
+    if (sx !== null) {
+      targetInspectRing.visible = true;
+      targetInspectRing.position.set(sx, 0.13, sz);
+      targetInspectRing.scale.setScalar(sScale);
+      targetInspectRingMat.color.setHex(sColor);
+      targetInspectRing.rotation.z += dt * 1.4;
+    } else {
+      targetInspectRing.visible = false;
+    }
+  } else {
+    targetInspectRing.visible = false;
+  }
+
+  // Authentic LoL Camera: Free (Edge Pan + Minimap + Middle Drag), Space-hold center, Lock (Y), Auto, Overview
   let targetX = null;
   let targetZ = null;
   let desiredOffset = new THREE.Vector3(6.0, 27.0, 27.0);
-  if (spaceHeld || camMode === "lock") {
+  if (minimapPeekWorld) {
+    targetX = minimapPeekWorld.x;
+    targetZ = minimapPeekWorld.z;
+  } else if (spaceHeld || camMode === "lock") {
     targetX = champObjs[HUMAN_SIDE].worldX;
     targetZ = champObjs[HUMAN_SIDE].worldZ;
   } else if (camMode === "overview") {
@@ -1141,14 +1781,39 @@ function animate(now) {
       targetX = champObjs[HUMAN_SIDE].worldX;
       targetZ = champObjs[HUMAN_SIDE].worldZ;
     }
+  } else if (camMode === "free" && pointerInWindow && !minimapDragging && pointerClientX >= 0) {
+    let panX = 0;
+    let panY = 0;
+    if (pointerClientX <= EDGE_PAN_MARGIN) panX = -1;
+    else if (pointerClientX >= window.innerWidth - EDGE_PAN_MARGIN) panX = 1;
+    if (pointerClientY <= EDGE_PAN_MARGIN) panY = 1;
+    else if (pointerClientY >= window.innerHeight - EDGE_PAN_MARGIN) panY = -1;
+    if (panX !== 0 || panY !== 0) {
+      const camFwd = new THREE.Vector3();
+      camera.getWorldDirection(camFwd);
+      camFwd.y = 0;
+      if (camFwd.lengthSq() > 1e-6) camFwd.normalize();
+      const camRight = new THREE.Vector3(-camFwd.z, 0, camFwd.x);
+      const moveVec = new THREE.Vector3()
+        .addScaledVector(camRight, panX)
+        .addScaledVector(camFwd, panY)
+        .normalize()
+        .multiplyScalar(EDGE_PAN_SPEED * dt);
+      moveCameraToWorld(controls.target.x + moveVec.x, controls.target.z + moveVec.z);
+    }
   }
   if (targetX !== null) {
     const prevTgt = controls.target.clone();
-    const newTgt = new THREE.Vector3(lerp(prevTgt.x, targetX, spaceHeld ? 0.25 : 0.14), 0.5, lerp(prevTgt.z, targetZ, spaceHeld ? 0.25 : 0.14));
+    const lerpK = minimapPeekWorld ? 0.35 : (spaceHeld ? 0.25 : 0.14);
+    const newTgt = new THREE.Vector3(lerp(prevTgt.x, targetX, lerpK), 0.5, lerp(prevTgt.z, targetZ, lerpK));
     const delta = newTgt.clone().sub(prevTgt);
     controls.target.copy(newTgt);
     if (camMode === "overview") camera.position.lerp(newTgt.clone().add(desiredOffset), 0.08);
     else camera.position.add(delta);
+  }
+  // Keep camera target inside map bounds even after middle-mouse pan
+  if (Math.abs(controls.target.x) > CAM_BOUNDS || Math.abs(controls.target.z) > CAM_BOUNDS) {
+    moveCameraToWorld(controls.target.x, controls.target.z);
   }
   controls.update();
 
@@ -1166,9 +1831,24 @@ function animate(now) {
     xpEl.textContent = `XP ${xd >= 0 ? "+" : ""}${xd}`;
     xpEl.classList.toggle("lead-blue", xd > 0);
     xpEl.classList.toggle("lead-red", xd < 0);
-    updateChampHud("hud-blue", b, r, f1.actions[0], true);
-    updateChampHud("hud-red", r, b, f1.actions[1], false);
-    drawMinimap(f1);
+    const humanSkillUp = latestLiveMeta
+      ? { skillPoints: Number(latestLiveMeta.skill_points || 0), canLevel: latestLiveMeta.can_level || {} }
+      : null;
+    updateChampHud("hud-blue", b, r, f1.actions[0], true, HUMAN_SIDE === 0 ? humanSkillUp : null);
+    updateChampHud("hud-red", r, b, f1.actions[1], false, HUMAN_SIDE === 1 ? humanSkillUp : null);
+    updateTargetPanel(f1);
+  }
+
+  // Redraw minimap + white camera viewport box smoothly every frame
+  drawMinimap(f1);
+  {
+    const [vx, vy] = worldToMM(controls.target.x, controls.target.z);
+    const camDist = camera.position.distanceTo(controls.target);
+    const boxH = Math.max(12, Math.min(72, (camDist * 0.62 / WORLD_SPAN) * mmCanvas.height));
+    const boxW = Math.max(16, Math.min(96, boxH * (window.innerWidth / Math.max(1, window.innerHeight))));
+    mmCtx.strokeStyle = "rgba(248, 250, 252, 0.85)";
+    mmCtx.lineWidth = 1.25;
+    mmCtx.strokeRect(vx - boxW * 0.5, vy - boxH * 0.5, boxW, boxH);
   }
 
   renderer.render(scene, camera);

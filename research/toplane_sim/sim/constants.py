@@ -58,6 +58,54 @@ TEEMO_AA_RANGE = 0.045
 TEEMO_Q_RANGE = 0.056
 TEEMO_R_RANGE = 0.048
 TEEMO_TRAP_TRIGGER_RANGE = 0.018
+CAMILLE_Q_RANGE = 0.028         # 125 + 50 bonus AA range = 175u
+CAMILLE_Q2_CHARGE_TIME = 1.5    # Authentic LoL 1.5s delay for empowered Q2 True Damage
+CAMILLE_Q2_WINDOW = 3.5         # 3.5s Q2 recast window after Q1 hit
+CAMILLE_W_RANGE = 0.051         # 610u Tactical Sweep cone range
+CAMILLE_W_INNER_RANGE = 0.0255  # 305u outer-half threshold (50% of 610u)
+CAMILLE_W_CAST_TIME = 1.1       # 1.1s windup (can move/ghost/cast E/R, cannot AA)
+CAMILLE_W_HALF_ANGLE = 0.61     # ~35 deg half-angle (70 deg total cone)
+CAMILLE_E1_RANGE = 0.067        # 800u Hookshot wall latch range
+CAMILLE_E2_BASE_RANGE = 0.0375  # 450u Wall Dive base range
+CAMILLE_E2_CHAMP_RANGE = 0.075  # 900u Wall Dive doubled range toward enemy champion
+CAMILLE_E_WALL_WINDOW = 1.0     # 1.0s perch duration on terrain
+CAMILLE_E_WALL_LAT = 0.94       # Lateral wall coordinate (outer top wall -0.94 / river wall +0.94)
+CAMILLE_R_RANGE = 0.040         # 475u Hextech Ultimatum target range
+CAMILLE_R_RADIUS = 0.0375       # 450u inescapable hexagonal zone radius
+CAMILLE_R_UNTARGETABLE = 0.60   # 0.6s untargetable leap duration
+DARIUS_Q_CAST_TIME = 0.75       # 0.75s Decimate windup (can move, cannot AA/cast)
+DARIUS_Q_OUTER_RANGE = 0.0385   # 460u outer blade radius
+DARIUS_Q_INNER_RANGE = 0.0200   # 240u inner handle radius
+DARIUS_W_RANGE = 0.024          # 175 + 25 bonus AA range = 200u
+DARIUS_E_RANGE = 0.0445         # 535u Apprehend cone pull range
+DARIUS_E_HALF_ANGLE = 0.44      # ~25 deg half-angle (50 deg total cone)
+DARIUS_R_RANGE = 0.0385         # 460u Noxian Guillotine targeted range
+DARIUS_BLEED_DURATION = 5.0     # 5.0s Hemorrhage stack duration
+DARIUS_NOXIAN_MIGHT_DURATION = 5.0
+DARIUS_NOXIAN_MIGHT_AD: tuple[float, ...] = (
+    30.0, 30.0, 35.0, 35.0, 40.0, 40.0, 50.0, 60.0, 70.0,
+    80.0, 90.0, 100.0, 120.0, 140.0, 160.0, 180.0, 205.0, 230.0,
+)
+FIORA_Q_DASH = 0.0335           # 400u Lunge dash distance
+FIORA_Q_STRIKE_RANGE = 0.0350   # 420u Lunge strike search radius
+FIORA_W_CAST_TIME = 0.75        # 0.75s Riposte parry invulnerability stance
+FIORA_W_RANGE = 0.0625          # 750u Riposte thrust line range
+FIORA_E_RANGE = 0.0225          # 150 + 25 bonus AA range during Bladework
+FIORA_R_RANGE = 0.0420          # 500u Grand Challenge target range
+FIORA_R_DURATION = 8.0          # 8.0s Grand Challenge 4-vital duration
+FIORA_R_HEAL_RADIUS = 0.0460    # ~550u Victory Zone healing radius
+FIORA_VITAL_DURATION = 15.0     # 15.0s passive vital duration
+FIORA_VITAL_ANGLE = 1.13        # ~65 deg half-angle from vital cardinal direction
+SETT_RIGHT_PUNCH_RANGE = 0.0225 # 125 + 50 bonus AA range on Right Punch
+SETT_W_CAST_TIME = 0.75         # 0.75s Haymaker windup (cannot move/AA)
+SETT_W_RANGE = 0.0620           # 750u Haymaker cone length
+SETT_W_HALF_WIDTH = 0.026       # Outer cone half-width
+SETT_W_TRUE_HALF_WIDTH = 0.010  # Center True-Damage line half-width
+SETT_E_RANGE = 0.0390           # 490u Facebreaker each-side reach
+SETT_E_HALF_WIDTH = 0.022       # Facebreaker pull width
+SETT_R_RANGE = 0.0340           # 400u The Show Stopper target range
+SETT_R_CARRY = 0.0420           # Carry slam displacement distance
+SETT_R_SPLASH_RADIUS = 0.036    # Slam impact splash radius
 MINION_BODY_RADIUS = 0.010
 BUSH_REVEAL_DURATION = 1.5
 WARD_COOLDOWN = 90.0

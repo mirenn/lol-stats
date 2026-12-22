@@ -36,13 +36,19 @@ function buildStylizedChampion(champKey, side) {
   const isKSante = champKey === "KSante";
   const isAatrox = champKey === "Aatrox";
   const isTeemo = champKey === "Teemo";
+  const isCamille = champKey === "Camille";
+  const isDarius = champKey === "Darius";
+  const isFiora = champKey === "Fiora";
+  const isSett = champKey === "Sett";
   if (isTeemo) rig.scale.setScalar(0.92);
-  const primaryCol = isGaren ? 0x1d4ed8 : (isKSante ? 0x27272a : (isAatrox ? 0x7f1d1d : (isTeemo ? 0x15803d : 0x991b1b)));
-  const trimCol = isGaren ? 0xd97706 : (isKSante ? 0xf59e0b : (isAatrox ? 0xdc2626 : (isTeemo ? 0x84cc16 : 0xd4af37)));
-  const armorMat = new THREE.MeshStandardMaterial({ color: primaryCol, roughness: 0.45, metalness: isTeemo ? 0.1 : 0.35 });
+  if (isDarius) rig.scale.setScalar(1.30);
+  if (isSett) rig.scale.setScalar(1.28);
+  const primaryCol = isGaren ? 0x1d4ed8 : (isKSante ? 0x27272a : (isAatrox ? 0x7f1d1d : (isTeemo ? 0x15803d : (isCamille ? 0x334155 : (isDarius ? 0x1c1917 : (isFiora ? 0x312e81 : (isSett ? 0x7c2d12 : 0x991b1b)))))));
+  const trimCol = isGaren ? 0xd97706 : (isKSante ? 0xf59e0b : (isAatrox ? 0xdc2626 : (isTeemo ? 0x84cc16 : (isCamille ? 0x38bdf8 : (isDarius ? 0xb91c1c : (isFiora ? 0xe11d48 : (isSett ? 0xf59e0b : 0xd4af37)))))));
+  const armorMat = new THREE.MeshStandardMaterial({ color: primaryCol, roughness: 0.45, metalness: isTeemo ? 0.1 : (isCamille || isDarius || isFiora ? 0.55 : 0.35) });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x1f2937, roughness: 0.6, metalness: 0.3 });
   const trimMat = new THREE.MeshStandardMaterial({ color: trimCol, roughness: 0.32, metalness: isTeemo ? 0.25 : 0.75 });
-  const skinMat = new THREE.MeshStandardMaterial({ color: isGaren ? 0xeabf9f : (isKSante ? 0x6f432c : (isAatrox ? 0x991b1b : (isTeemo ? 0xd6b08a : 0x9c6b4e))), roughness: 0.65 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: isGaren ? 0xeabf9f : (isKSante ? 0x6f432c : (isAatrox ? 0x991b1b : (isTeemo ? 0xd6b08a : (isCamille ? 0xe2e8f0 : (isDarius ? 0xd4a582 : (isFiora ? 0xf3d5c0 : (isSett ? 0xe6b89c : 0x9c6b4e))))))), roughness: 0.65 });
 
   const footRing = new THREE.Mesh(
     new THREE.RingGeometry(0.95, 1.16, 28),
@@ -130,6 +136,10 @@ function buildStylizedChampion(champKey, side) {
 
   let aatroxBladeMat = null;
   let aatroxCoreMat = null;
+  let camilleBladeMat = null;
+  let dariusAxeMat = null;
+  let fioraRapierMat = null;
+  let settKnuckleMat = null;
 
   if (isGaren) {
     const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.45, 8), trimMat);
@@ -207,6 +217,98 @@ function buildStylizedChampion(champKey, side) {
       return g;
     };
     weaponPivot.add(makeBlowgun());
+  } else if (isCamille) {
+    // Hextech Steel Blade Legs & Chest Core
+    camilleBladeMat = new THREE.MeshStandardMaterial({
+      color: 0xe2e8f0,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.55,
+      metalness: 0.85,
+      roughness: 0.18,
+    });
+    const makeLegBlade = () => {
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.92, 0.08), camilleBladeMat);
+      blade.position.set(0.10, -0.32, 0);
+      blade.rotation.z = 0.14;
+      return blade;
+    };
+    leftLeg.add(makeLegBlade());
+    rightLeg.add(makeLegBlade());
+    const hexCore = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.18, 0),
+      camilleBladeMat
+    );
+    hexCore.position.set(0.36, 1.38, 0);
+    rig.add(hexCore);
+  } else if (isDarius) {
+    // Noxian Double-Headed Battleaxe
+    dariusAxeMat = new THREE.MeshStandardMaterial({
+      color: 0xd1d5db,
+      emissive: 0x7f1d1d,
+      emissiveIntensity: 0.35,
+      metalness: 0.85,
+      roughness: 0.22,
+    });
+    const axeGroup = new THREE.Group();
+    const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.25, 10), darkMat);
+    haft.rotation.z = -Math.PI / 2;
+    haft.position.set(0.85, 0, 0);
+    const bladeTop = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.08, 0.62), dariusAxeMat);
+    bladeTop.position.set(1.65, 0, 0.28);
+    bladeTop.rotation.y = 0.22;
+    const bladeBot = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.08, 0.42), dariusAxeMat);
+    bladeBot.position.set(1.58, 0, -0.22);
+    bladeBot.rotation.y = -0.22;
+    axeGroup.add(haft, bladeTop, bladeBot);
+    weaponPivot.add(axeGroup);
+  } else if (isFiora) {
+    // Laurent Rapier (slender fencing blade + basket guard + crimson shoulder cape)
+    fioraRapierMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 0.35,
+      metalness: 0.92,
+      roughness: 0.15,
+    });
+    const rapierGroup = new THREE.Group();
+    const guard = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.03, 8, 16), trimMat);
+    guard.rotation.y = Math.PI / 2;
+    guard.position.set(0.28, 0, 0);
+    const blade = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.032, 1.95, 8), fioraRapierMat);
+    blade.rotation.z = -Math.PI / 2;
+    blade.position.set(1.26, 0, 0);
+    rapierGroup.add(guard, blade);
+    weaponPivot.add(rapierGroup);
+    const cape = new THREE.Mesh(new THREE.BoxGeometry(0.10, 1.05, 0.62), trimMat);
+    cape.position.set(-0.36, 1.15, -0.08);
+    cape.rotation.z = 0.20;
+    rig.add(cape);
+  } else if (isSett) {
+    // Sett: brass knuckle gauntlets + vastayan fur collar + beast ears
+    settKnuckleMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.4,
+      metalness: 0.85,
+      roughness: 0.22,
+    });
+    const makeGauntlet = () => {
+      const g = new THREE.Group();
+      const fist = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.32, 0.34), settKnuckleMat);
+      fist.position.set(0.28, 0, 0);
+      fist.castShadow = true;
+      const spikes = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.26, 0.38), trimMat);
+      spikes.position.set(0.48, 0, 0);
+      g.add(fist, spikes);
+      return g;
+    };
+    weaponPivot.add(makeGauntlet());
+    offhandPivot.add(makeGauntlet());
+    const furMat = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.85, metalness: 0.05 });
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.16, 10, 18), furMat);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.set(0, 1.56, -0.02);
+    rig.add(collar);
   } else {
     const makeBlade = () => {
       const g = new THREE.Group();
@@ -252,7 +354,7 @@ function buildStylizedChampion(champKey, side) {
   root.add(spinGroup);
 
   // Champion Passive 3D Aura (Aatrox Deathbringer Stance ready / Garen Perseverance active regen / etc.)
-  const passiveAuraCol = isGaren ? 0x22c55e : (isAatrox ? 0xf97316 : (isKSante ? 0x2dd4bf : (isTeemo ? 0x84cc16 : 0xf59e0b)));
+  const passiveAuraCol = isGaren ? 0x22c55e : (isAatrox ? 0xf97316 : (isKSante ? 0x2dd4bf : (isTeemo ? 0x84cc16 : (isCamille ? 0x38bdf8 : (isDarius ? 0xef4444 : (isFiora ? 0xfbbf24 : (isSett ? 0xf59e0b : 0xf59e0b)))))));
   const passiveAuraGroup = new THREE.Group();
   const passiveRingMat = new THREE.MeshBasicMaterial({
     color: passiveAuraCol,
@@ -300,6 +402,10 @@ function buildStylizedChampion(champKey, side) {
     passiveHaloMat,
     aatroxBladeMat,
     aatroxCoreMat,
+    camilleBladeMat,
+    dariusAxeMat,
+    fioraRapierMat,
+    settKnuckleMat,
     footRing,
     aaRangeRing,
     aaRangeMat,

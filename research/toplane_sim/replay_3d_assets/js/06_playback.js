@@ -313,6 +313,24 @@ function triggerFrameEvents(fIdx) {
           const anchorW = ev.anchor_pos !== undefined ? laneToWorld(ev.anchor_pos, ev.anchor_lat || 0.0) : tw;
           spawnAatroxWCastVfx(wp.x, wp.z, anchorW.x, anchorW.z, aatroxDir, ev, !cFrame || cFrame.w_tether === undefined);
         }
+      } else if (castChamp === "Camille" && ev.skill === "Q1") {
+        spawnRingVfx(wp.x, wp.z, 0x38bdf8, 2.4, 0.45);
+      } else if (castChamp === "Camille" && ev.skill === "Q2") {
+        spawnRingVfx(wp.x, wp.z, ev.empowered_ready ? 0xe0f2fe : 0x38bdf8, 3.0, 0.5);
+      } else if (castChamp === "Camille" && ev.skill === "W") {
+        if (ev.phase === "impact") {
+          spawnCamilleWImpactVfx(wp.x, wp.z, wYaw, Boolean(ev.sweet_spot));
+          if (ev.sweet_spot) spawnFloatText(tw.x, 3.9, tw.z, "W OUTER · HEAL!", "#38bdf8", 13, 1.0);
+        }
+      } else if (castChamp === "Camille" && ev.skill === "E1") {
+        spawnCamilleE1HookVfx(wp.x, wp.z, tw.x, tw.z, Boolean(ev.hit));
+      } else if (castChamp === "Camille" && ev.skill === "E2") {
+        spawnCamilleE2DiveVfx(wp.x, wp.z, tw.x, tw.z, Boolean(ev.hit));
+        if (ev.hit) spawnFloatText(tw.x, 4.1, tw.z, "E2 STUN!", "#fde047", 13, 1.0);
+      } else if (castChamp === "Camille" && ev.skill === "R") {
+        spawnDashAfterimage(wp.x, wp.z, tw.x, tw.z, 0x38bdf8);
+        spawnRingVfx(tw.x, tw.z, 0x38bdf8, 5.8, 0.85);
+        spawnFloatText(tw.x, 4.4, tw.z, "HEXTECH ULTIMATUM!", "#7dd3fc", 14, 1.15);
       } else if (ev.skill === "Q" || ev.skill === "Q1") {
         if (castChamp === "Teemo") {
           spawnAaDartVfx(wp.x, wp.z, tw.x, tw.z, 0xc084fc, 0.24, 0.28);
@@ -864,6 +882,13 @@ function animate(now) {
   [0, 1].forEach((side) => {
     updateAatroxWCastAndProj(side, f0.champs[side], now);
     updateAatroxWTether(side, f0.champs[side], f0.champs[1 - side], champObjs[1 - side], now);
+    const cwPos = laneToWorld(f0.champs[side].pos, f0.champs[side].lat || 0);
+    const owPos = laneToWorld(f0.champs[1 - side].pos, f0.champs[1 - side].lat || 0);
+    updateCamilleWCone(side, f0.champs[side], f0.champs[side].pos, cwPos.x, cwPos.z, now, false);
+    updateDariusQWindup(side, f0.champs[side], cwPos.x, cwPos.z, now, false);
+    updateFioraVisuals(side, f0.champs[side], f0.champs[1 - side], cwPos.x, cwPos.z, owPos.x, owPos.z, now, false);
+    updateSettVisuals(side, f0.champs[side], cwPos.x, cwPos.z, now, false);
+    updateCamilleRZone(side, f0.champs[side], now);
   });
 
   // Update Minions along curved L-lane
