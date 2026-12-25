@@ -687,7 +687,7 @@ ITEMS: dict[int, ItemSpec] = {
         cost=3000,
         ap=70.0,
         hp=300.0,
-        replaces=(3147, 1052, 1028),
+        replaces=(3147, 1026, 1052, 1028),
     ),
     3057: ItemSpec(
         3057,
@@ -765,8 +765,21 @@ SETT_BUILD_PATHS: dict[str, tuple[int, ...]] = {
 }
 
 MORDEKAISER_BUILD_PATHS: dict[str, tuple[int, ...]] = {
-    "standard": (1001, 1052, 1028, 1026, 6653, 3047, 3115, 3742),
-    "aggressive": (1052, 1026, 3020, 6653, 3115, 4401),
+    "standard": (1001, 1052, 1028, 3147, 6653, 3047, 1026, 3115, 3742),
+    "aggressive": (1052, 3147, 3020, 6653, 1026, 3115, 4401),
+}
+
+DEFAULT_STARTING_ITEM: dict[str, int] = {
+    "Garen": 1054,
+    "Ambessa": 1055,
+    "KSante": 1054,
+    "Aatrox": 1055,
+    "Teemo": 1056,
+    "Camille": 1055,
+    "Darius": 1055,
+    "Fiora": 1055,
+    "Sett": 1054,
+    "Mordekaiser": 1056,
 }
 
 CHAMPION_BUILD_PATHS: dict[str, dict[str, tuple[int, ...]]] = {
@@ -841,7 +854,7 @@ CHAMPION_SHOP_BRANCHES: dict[str, dict[str, tuple[int, ...]]] = {
         "antiheal": (3076, 3123, 3075),
     },
     "Mordekaiser": {
-        "offense": (1001, 1052, 1028, 1026, 6653, 3115),
+        "offense": (1001, 1052, 1028, 3147, 1026, 6653, 3115),
         "armor": (1029, 1001, 3047, 1031, 3742),
         "mr": (1033, 1001, 3111, 1028, 3211, 4401),
         "antiheal": (3076, 3075),

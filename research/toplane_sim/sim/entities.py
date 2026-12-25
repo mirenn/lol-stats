@@ -140,15 +140,20 @@ class ChampionState:
     suppress_rem: float = 0.0
     poison_dot_rem: float = 0.0
     poison_dps: float = 0.0
+    teemo_shroom_dot_rem: float = 0.0
+    teemo_shroom_dps: float = 0.0
     teemo_w_active_rem: float = 0.0
     teemo_passive_as_rem: float = 0.0
     teemo_was_in_bush: bool = False
     garen_q_buff_rem: float = 0.0
     garen_q_ms_rem: float = 0.0
+    garen_w_tenacity_rem: float = 0.0
     w_shield_rem: float = 0.0
     w_dr_rem: float = 0.0
     w_counter_ready: bool = False
     e_spin_rem: float = 0.0
+    garen_e_hits: int = 0
+    garen_e_pr_credited: bool = False
     armor_shred_rem: float = 0.0
     passive_ooc_timer: float = 8.0
     ambessa_passive_charges: int = 0
@@ -162,6 +167,7 @@ class ChampionState:
     aatrox_passive_cd: float = 0.0
     aatrox_q_stage: int = 0
     aatrox_q_window: float = 0.0
+    aatrox_q_cast_start_t: float = 0.0
     aatrox_q_cast_rem: float = 0.0
     aatrox_q_cast_stage: int = 0
     aatrox_q_cast_facing: float = 0.0
@@ -186,6 +192,7 @@ class ChampionState:
     camille_q2_window_rem: float = 0.0
     camille_q2_elapsed: float = 0.0
     camille_q2_buff_rem: float = 0.0
+    camille_q2_locked_true: bool = False
     camille_q_ms_rem: float = 0.0
     camille_w_cast_rem: float = 0.0
     camille_w_cast_facing: float = 0.0
@@ -200,6 +207,8 @@ class ChampionState:
     darius_noxian_might_rem: float = 0.0
     darius_q_cast_rem: float = 0.0
     darius_w_buff_rem: float = 0.0
+    darius_r_reset_rem: float = 0.0
+    darius_r_saved_cd: float = 0.0
     fiora_vital_dir: int = -1       # -1=none, 0=East(+pos), 1=South(+lat), 2=West(-pos), 3=North(-lat)
     fiora_vital_rem: float = 0.0
     fiora_vital_arm_rem: float = 0.0
@@ -235,6 +244,8 @@ class ChampionState:
     morde_w_recast_rem: float = 0.0
     morde_e_cast_rem: float = 0.0
     morde_e_facing: float = 0.0
+    morde_e_origin_pos: float = 0.5
+    morde_e_origin_lat: float = 0.0
     morde_r_rem: float = 0.0
     morde_r_center_pos: float = 0.5
     morde_r_center_lat: float = 0.0
@@ -329,6 +340,8 @@ class ChampionState:
             return FIORA_E_RANGE
         if self.champion_key == "Sett" and self.sett_right_punch:
             return SETT_RIGHT_PUNCH_RANGE
+        if self.champion_key == "Aatrox" and self.aatrox_passive_cd <= 0.0:
+            return MELEE_RANGE + 0.005
         return MELEE_RANGE + (0.018 if self.ambessa_empowered_aa else 0.0)
 
     def total_ap(self) -> float:
@@ -526,6 +539,8 @@ class ChampionState:
 
     def tenacity_mult(self) -> float:
         mult = 0.90 if self.runes.shard_defense == "tenacity" else 1.0
+        if self.champion_key == "Garen" and self.garen_w_tenacity_rem > 0.0:
+            mult *= 0.40  # Official LoL Courage: 60% Tenacity for 0.75s
         for iid in self.items:
             spec = ITEMS.get(iid)
             if spec and spec.tenacity_pct > 0.0:

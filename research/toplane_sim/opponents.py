@@ -101,9 +101,9 @@ class ScriptedPolicy:
                 if mask is not None:
                     opp_ap = (obs[83] * 200.0) if len(obs) > 83 else 0.0
                     opp_key = engine.champs[1 - side].champion_key if engine is not None else ""
-                    if opp_ap >= 15.0 or opp_key == "Teemo":
+                    if opp_ap >= 15.0 or opp_key in ("Teemo", "Mordekaiser"):
                         pref = (Action.SHOP_MR, Action.SHOP_OFFENSE, Action.SHOP_ANTIHEAL, Action.SHOP_ARMOR)
-                    elif opp_key == "Aatrox" and self.profile != "passive_farmer":
+                    elif opp_key in ("Aatrox", "Darius", "Fiora") and self.profile != "passive_farmer":
                         pref = (Action.SHOP_ANTIHEAL, Action.SHOP_ARMOR, Action.SHOP_OFFENSE, Action.SHOP_MR)
                     elif self.profile == "passive_farmer":
                         pref = (Action.SHOP_ARMOR, Action.SHOP_OFFENSE, Action.SHOP_ANTIHEAL, Action.SHOP_MR)
@@ -123,10 +123,26 @@ class ScriptedPolicy:
             if dist_opp > 0.08 or opp_dead:
                 return _valid(Action.RECALL)
 
+        def _should_defensive_w() -> bool:
+            if not w_ready or (mask is not None and not mask[Action.DEFENSIVE_W]):
+                return False
+            c_st = engine.champs[side] if engine is not None else None
+            if self.champion_key == "Darius":
+                return False  # Darius W is an offensive AA-reset, never pop it to retreat
+            if self.champion_key == "Camille":
+                return 0.025 <= dist_opp <= 0.052
+            if self.champion_key == "Sett":
+                return c_st is not None and c_st.sett_grit >= c_st.max_hp * 0.12
+            if self.champion_key == "Mordekaiser":
+                return c_st is not None and c_st.morde_w_recast_rem <= 0.0 and c_st.morde_w_store >= c_st.max_hp * 0.10
+            if self.champion_key == "Fiora":
+                return opp_e_spinning or dist_opp <= 0.042
+            return True
+
         # Critical HP retreat / recall
         danger_hp = 0.42 if (opp_lvl >= 6.0 and opp_r_ready and opp_hp > self_hp + 0.08) else 0.34
         if self_hp < danger_hp and not opp_dead:
-            if dist_opp <= 0.055 and w_ready:
+            if dist_opp <= 0.055 and _should_defensive_w():
                 return _valid(Action.DEFENSIVE_W)
             if 0.20 <= self_pos < 0.35:
                 return _valid(Action.RECALL)
@@ -188,6 +204,18 @@ class ScriptedPolicy:
                         return _valid(Action.TRADE_Q)
                     if w_ready and 0.025 <= dist_opp <= 0.052 and self.rng.random() < 0.35:
                         return _valid(Action.DEFENSIVE_W)
+                elif self.champion_key == "Darius":
+                    if q_ready and 0.020 <= dist_opp <= 0.040 and self.rng.random() < 0.45:
+                        return _valid(Action.TRADE_Q)
+                elif self.champion_key == "Fiora":
+                    if q_ready and dist_opp <= 0.060 and self.rng.random() < 0.45:
+                        return _valid(Action.TRADE_Q)
+                elif self.champion_key == "Sett":
+                    if q_ready and dist_opp <= 0.038 and self.rng.random() < 0.45:
+                        return _valid(Action.TRADE_Q)
+                elif self.champion_key == "Mordekaiser":
+                    if q_ready and dist_opp <= 0.060 and self.rng.random() < 0.45:
+                        return _valid(Action.TRADE_Q)
                 else:
                     if q_ready and self.rng.random() < 0.35:
                         return _valid(Action.TRADE_Q)
@@ -248,6 +276,20 @@ class ScriptedPolicy:
             elif self.champion_key == "Camille":
                 if self_lvl >= 6.0 and r_ready and opp_hp < (0.55 if self.profile == "aggressive" else 0.45) and dist_opp <= 0.060:
                     return _valid(Action.ALL_IN_R)
+            elif self.champion_key == "Darius":
+                bleed = engine.champs[1 - side].darius_bleed_stacks if engine is not None else 0
+                darius_thresh = (0.42 if self.profile == "aggressive" else 0.34) + 0.05 * bleed
+                if self_lvl >= 6.0 and r_ready and dist_opp <= 0.048 and (bleed >= 4 or opp_hp < darius_thresh):
+                    return _valid(Action.ALL_IN_R)
+            elif self.champion_key == "Fiora":
+                if self_lvl >= 6.0 and r_ready and dist_opp <= 0.052 and opp_hp < (0.76 if self.profile == "aggressive" else 0.65):
+                    return _valid(Action.ALL_IN_R)
+            elif self.champion_key == "Sett":
+                if self_lvl >= 6.0 and r_ready and dist_opp <= 0.045 and opp_hp < (0.56 if self.profile == "aggressive" else 0.46):
+                    return _valid(Action.ALL_IN_R)
+            elif self.champion_key == "Mordekaiser":
+                if self_lvl >= 6.0 and r_ready and dist_opp <= 0.065 and opp_hp < (0.78 if self.profile == "aggressive" else 0.68):
+                    return _valid(Action.ALL_IN_R)
             else:
                 if self_lvl >= 6.0 and r_ready and opp_hp < (0.45 if self.profile == "aggressive" else 0.38):
                     return _valid(Action.ALL_IN_R)
@@ -255,7 +297,7 @@ class ScriptedPolicy:
                 return _valid(Action.TRADE_Q)
 
         # Absorb melee burst if mid-HP and opponent is right on top of us
-        if not opp_dead and self_hp < 0.55 and w_ready and dist_opp <= 0.055:
+        if not opp_dead and self_hp < 0.55 and dist_opp <= 0.055 and _should_defensive_w():
             return _valid(Action.DEFENSIVE_W)
 
         # Immediate turret aggro safety retreat if diving without lethal
@@ -418,6 +460,60 @@ class ScriptedPolicy:
                         return _valid(Action.EXTENDED_E)
                     if q_ready and dist_opp <= 0.036 and (mask is None or mask[Action.TRADE_Q]):
                         return _valid(Action.TRADE_Q)
+            elif self.champion_key == "Darius":
+                c_state = engine.champs[side] if engine is not None else None
+                opp_state = engine.champs[1 - side] if engine is not None else None
+                bleed = opp_state.darius_bleed_stacks if opp_state is not None else 0
+                has_might = c_state is not None and c_state.darius_noxian_might_rem > 0.0
+                if not opp_bp_mitigating and (ally_minions >= enemy_minions - wave_slack or has_might or bleed >= 3):
+                    if e_ready and 0.024 <= dist_opp <= 0.048 and (mask is None or mask[Action.EXTENDED_E]):
+                        return _valid(Action.EXTENDED_E)
+                    if q_ready and 0.018 <= dist_opp <= 0.042 and (mask is None or mask[Action.TRADE_Q]):
+                        return _valid(Action.TRADE_Q)
+                    if (has_might or bleed >= 3) and self_aa_ready and dist_opp <= 0.040 and (mask is None or mask[Action.POKE_AA]):
+                        return _valid(Action.POKE_AA)
+            elif self.champion_key == "Fiora":
+                c_state = engine.champs[side] if engine is not None else None
+                if opp_e_spinning and w_ready and dist_opp <= 0.062 and (mask is None or mask[Action.DEFENSIVE_W]):
+                    return _valid(Action.DEFENSIVE_W)
+                if not opp_bp_mitigating and ally_minions >= enemy_minions - wave_slack:
+                    if q_ready and dist_opp <= 0.064 and (mask is None or mask[Action.TRADE_Q]) and (
+                        self.profile == "aggressive" or self.rng.random() < 0.65
+                    ):
+                        return _valid(Action.TRADE_Q)
+                    if e_ready and dist_opp <= 0.038 and (mask is None or mask[Action.EXTENDED_E]):
+                        return _valid(Action.EXTENDED_E)
+                    if c_state is not None and c_state.fiora_r_rem > 0.0 and self_aa_ready and dist_opp <= 0.042 and (
+                        mask is None or mask[Action.POKE_AA]
+                    ):
+                        return _valid(Action.POKE_AA)
+            elif self.champion_key == "Sett":
+                c_state = engine.champs[side] if engine is not None else None
+                high_grit = c_state is not None and c_state.sett_grit >= c_state.max_hp * 0.20
+                if high_grit and w_ready and dist_opp <= 0.060 and (mask is None or mask[Action.DEFENSIVE_W]):
+                    return _valid(Action.DEFENSIVE_W)
+                if not opp_bp_mitigating and ally_minions >= enemy_minions - wave_slack:
+                    if e_ready and dist_opp <= 0.042 and (mask is None or mask[Action.EXTENDED_E]) and (
+                        self.profile == "aggressive" or self.rng.random() < 0.60
+                    ):
+                        return _valid(Action.EXTENDED_E)
+                    if q_ready and dist_opp <= 0.045 and (mask is None or mask[Action.TRADE_Q]):
+                        return _valid(Action.TRADE_Q)
+            elif self.champion_key == "Mordekaiser":
+                c_state = engine.champs[side] if engine is not None else None
+                p_active = c_state is not None and c_state.morde_p_active_rem > 0.0
+                w_stored = c_state is not None and c_state.morde_w_recast_rem <= 0.0 and c_state.morde_w_store >= c_state.max_hp * 0.16
+                if w_stored and self_hp < 0.72 and w_ready and dist_opp <= 0.055 and (mask is None or mask[Action.DEFENSIVE_W]):
+                    return _valid(Action.DEFENSIVE_W)
+                if not opp_bp_mitigating and (ally_minions >= enemy_minions - wave_slack or p_active):
+                    if e_ready and 0.026 <= dist_opp <= 0.072 and (mask is None or mask[Action.EXTENDED_E]) and (
+                        self.profile == "aggressive" or self.rng.random() < 0.55
+                    ):
+                        return _valid(Action.EXTENDED_E)
+                    if q_ready and dist_opp <= 0.064 and (mask is None or mask[Action.TRADE_Q]):
+                        return _valid(Action.TRADE_Q)
+                    if p_active and self_aa_ready and dist_opp <= 0.042 and (mask is None or mask[Action.POKE_AA]):
+                        return _valid(Action.POKE_AA)
             else:
                 if (
                     not opp_w_active_stance

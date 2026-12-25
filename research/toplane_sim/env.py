@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover - tested in environments without gymnasi
     np = None  # type: ignore[assignment]
     HAS_GYMNASIUM = False
 
-from .champions import CHAMPION_KITS, DEFAULT_RUNES, ChampionBaseStats, RuneConfig
+from .champions import CHAMPION_KITS, DEFAULT_RUNES, DEFAULT_STARTING_ITEM, ChampionBaseStats, RuneConfig
 from .mechanics import (
     BASE_OBS_DIM,
     DEFAULT_DECISION_DT,
@@ -76,7 +76,7 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
 
         cal = calibration_weights or {}
         if blue_starting_item is None:
-            blue_starting_item = int(cal.get("recommended_starting_item") or 1054)
+            blue_starting_item = int(cal.get("recommended_starting_item") or DEFAULT_STARTING_ITEM.get(blue_champ, 1054))
         if blue_skill_order is None and blue_champ == "Garen":
             rec_max = str(cal.get("recommended_first_max") or "E").upper()
             if rec_max == "Q":
@@ -108,7 +108,7 @@ class TopLaneMatchupEnv(_BaseEnv):  # type: ignore[misc]
         self._policies_by_red: dict[str, Callable[[list[float], list[bool], TopLaneSimEngine, int], int]] = {}
         for rc_idx, rc in enumerate(resolved_reds):
             rc_start = (
-                (1056 if rc == "Teemo" else (1054 if rc == "KSante" else 1055))
+                DEFAULT_STARTING_ITEM.get(rc, 1055)
                 if red_starting_item is None
                 else red_starting_item
             )

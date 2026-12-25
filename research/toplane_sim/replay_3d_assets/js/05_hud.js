@@ -259,7 +259,7 @@ function computePassiveState(champKey, p0, p1, alpha) {
     const remA = ps.rem || 0;
     const remB = ps1.rem !== undefined ? ps1.rem : remA;
     const rem = remB <= remA ? lerp(remA, remB, alpha) : remA;
-    const maxCd = ps.max_cd || 14;
+    const maxCd = ps.max || ps.max_cd || 14;
     if (st === "active" || rem > 0.05) {
       cls = "passive-active-regen";
       numTxt = rem.toFixed(1);
@@ -274,6 +274,84 @@ function computePassiveState(champKey, p0, p1, alpha) {
     } else {
       cls = "passive-ready-aa";
       tagTxt = "Adaptive Shield READY";
+    }
+  } else if (champKey === "Darius") {
+    const remA = ps.rem || 0;
+    const remB = ps1.rem !== undefined ? ps1.rem : remA;
+    const rem = remB <= remA ? lerp(remA, remB, alpha) : remA;
+    const stacks = ps.stacks || 0;
+    if (st === "active" || rem > 0.05 && stacks >= 5) {
+      cls = "passive-active-regen";
+      numTxt = rem.toFixed(1);
+      hudBadge = "5";
+      tagTxt = `Noxian Might ${rem.toFixed(1)}s`;
+    } else if (stacks > 0) {
+      cls = "passive-ready-aa";
+      numTxt = String(stacks);
+      hudBadge = String(stacks);
+      tagTxt = `Hemorrhage ${stacks}/5`;
+    } else {
+      dim = true;
+      tagTxt = "Hemorrhage 0/5";
+    }
+  } else if (champKey === "Fiora") {
+    const remA = ps.rem || 0;
+    const remB = ps1.rem !== undefined ? ps1.rem : remA;
+    const rem = remB <= remA ? lerp(remA, remB, alpha) : remA;
+    if (st === "active" || rem > 0.05) {
+      cls = "passive-active-regen";
+      numTxt = rem.toFixed(1);
+      hudBadge = ps.r_vitals ? "R" : "MS";
+      tagTxt = ps.r_vitals ? `Grand Challenge ${rem.toFixed(1)}s` : `Vital MS ${rem.toFixed(1)}s`;
+    } else if (st === "ready") {
+      cls = "passive-ready-aa";
+      hudBadge = "V";
+      tagTxt = "Vital READY";
+    } else {
+      dim = true;
+      tagTxt = "Vital arming";
+    }
+  } else if (champKey === "Sett") {
+    const grit = ps.grit || 0;
+    const maxG = ps.max || 1;
+    const pct = Math.round(Math.min(100, (grit / maxG) * 100));
+    if (st === "active" || pct >= 50) {
+      cls = "passive-active-regen";
+      numTxt = `${pct}%`;
+      hudBadge = `${pct}%`;
+      tagTxt = `Grit ${Math.round(grit)} (${pct}%)`;
+    } else if (ps.right) {
+      cls = "passive-ready-aa";
+      empAa = true;
+      hudBadge = "R";
+      tagTxt = `Right Punch${pct > 0 ? ` • Grit ${pct}%` : ""}`;
+    } else if (pct > 0) {
+      cls = "passive-ready-regen";
+      numTxt = `${pct}%`;
+      hudBadge = `${pct}%`;
+      tagTxt = `Grit ${Math.round(grit)} (${pct}%)`;
+    } else {
+      dim = true;
+      tagTxt = "Pit Grit 0%";
+    }
+  } else if (champKey === "Mordekaiser") {
+    const remA = ps.rem || 0;
+    const remB = ps1.rem !== undefined ? ps1.rem : remA;
+    const rem = remB <= remA ? lerp(remA, remB, alpha) : remA;
+    const stacks = ps.stacks || 0;
+    if (st === "active" || rem > 0.05) {
+      cls = "passive-active-regen";
+      numTxt = rem.toFixed(1);
+      hudBadge = rem.toFixed(1);
+      tagTxt = `Darkness Rise ${rem.toFixed(1)}s`;
+    } else if (stacks > 0) {
+      cls = "passive-ready-aa";
+      numTxt = String(stacks);
+      hudBadge = String(stacks);
+      tagTxt = `Darkness Rise ${stacks}/3`;
+    } else {
+      dim = true;
+      tagTxt = "Darkness Rise 0/3";
     }
   } else {
     dim = true;

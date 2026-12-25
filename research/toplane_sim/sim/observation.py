@@ -46,8 +46,7 @@ class ObservationMixin:
                 if len(hist) > self.frame_stack:
                     del hist[self.frame_stack :]
 
-    @staticmethod
-    def _passive_snapshot(c: ChampionState) -> dict[str, Any]:
+    def _passive_snapshot(self, c: ChampionState) -> dict[str, Any]:
         if c.champion_key == "Aatrox":
             p_max = max(12.0, 22.0 - 0.6 * (c.level - 1))
             return {
@@ -98,13 +97,21 @@ class ObservationMixin:
                 "max": p_max,
             }
         if c.champion_key == "Darius":
+            opp = self.champs[1 - c.side]
             if c.darius_noxian_might_rem > 0.0:
                 return {
                     "state": "active",
                     "rem": round(c.darius_noxian_might_rem, 1),
+                    "stacks": 5,
                     "max": 5.0,
                 }
-            return {"state": "idle"}
+            if opp.darius_bleed_stacks > 0:
+                return {
+                    "state": "ready",
+                    "stacks": opp.darius_bleed_stacks,
+                    "rem": round(opp.darius_bleed_rem, 1),
+                }
+            return {"state": "idle", "stacks": 0}
         if c.champion_key == "Fiora":
             if c.fiora_r_rem > 0.0:
                 return {
@@ -171,7 +178,7 @@ class ObservationMixin:
                         "silence": round(c.silence_rem, 1),
                         "suppress": round(c.suppress_rem, 2),
                         "blind": round(c.blind_rem, 1),
-                        "poison": round(c.poison_dot_rem, 1),
+                        "poison": round(max(c.poison_dot_rem, c.teemo_shroom_dot_rem), 1),
                         **(
                             {
                                 "q_stage": c.aatrox_q_stage,
@@ -428,23 +435,36 @@ class ObservationMixin:
         dist_opp = dist_2d(c.pos, c.lat, opp.pos, opp.lat) if not opp.is_dead else 1.0
         opp_visible = self._can_see(c, opp)
         at_fountain = c.at_fountain()
+        q_req = (
+            (25.0 + 5.0 * c.q_rank)
+            if c.champion_key == "Darius"
+            else ((15.0 + 5.0 * c.q_rank) if c.champion_key == "Fiora" else c.kit.q_cost)
+        )
         has_energy_q = (
             (c.champion_key == "Ambessa" and c.ambessa_q2_window > 0.0)
             or (c.champion_key == "Camille" and c.camille_q2_window_rem > 0.0)
-            or (c.resource >= c.kit.q_cost)
+            or (c.resource >= q_req)
         )
         w_req = (50.0 + 5.0 * max(0, c.w_rank - 1)) if c.champion_key == "Camille" else c.kit.w_cost
         has_energy_w = c.resource >= w_req
+        e_req = (80.0 - 10.0 * c.e_rank) if c.champion_key == "Darius" else c.kit.e_cost
         has_energy_e = (
             (c.champion_key == "Camille" and c.camille_e_wall_rem > 0.0)
-            or (c.resource >= c.kit.e_cost)
+            or (c.resource >= e_req)
         )
+        r_req = (
+            0.0
+            if (c.champion_key == "Darius" and (c.r_rank >= 3 or c.darius_r_reset_rem > 0.0))
+            else c.kit.r_cost
+        )
+        targeted_r_champ = c.champion_key in ("Garen", "KSante", "Camille", "Darius", "Fiora", "Sett", "Mordekaiser")
 
         mask = [True] * NUM_ACTIONS
         mask[Action.TRADE_Q] = (
             not opp.is_dead
             and c.q_rank > 0
             and c.q_cd <= 0.0
+            and not (c.champion_key == "Sett" and c.sett_q_charges > 0)
             and has_energy_q
             and c.silence_rem <= 0.0
             and dist_opp <= 0.16
@@ -469,9 +489,10 @@ class ObservationMixin:
             not opp.is_dead
             and c.r_rank > 0
             and c.r_cd <= 0.0
-            and c.resource >= c.kit.r_cost
+            and c.resource >= r_req
             and c.silence_rem <= 0.0
             and dist_opp <= 0.16
+            and (opp_visible or not targeted_r_champ)
         )
         s_self = self._s_self(c.pos, side)
         can_buy = self._can_afford_any_item(c)
@@ -500,6 +521,15 @@ class ObservationMixin:
             and opp_visible
             and not at_fountain
             and c.e_spin_rem <= 0.0
+            and c.blind_rem <= 0.0
+            and c.suppress_rem <= 0.0
+            and c.aatrox_q_cast_rem <= 0.0
+            and c.camille_w_cast_rem <= 0.0
+            and c.camille_e_wall_rem <= 0.0
+            and c.darius_q_cast_rem <= 0.0
+            and c.fiora_w_parry_rem <= 0.0
+            and c.sett_w_cast_rem <= 0.0
+            and c.morde_q_cast_rem <= 0.0
             and dist_opp <= max(0.095, c.aa_range() + 0.05)
             and c.aa_cd <= self.decision_dt + 1e-6
         )
@@ -612,11 +642,20 @@ class ObservationMixin:
         def _clip(v: float, lo: float = -2.0, hi: float = 2.0) -> float:
             return max(lo, min(hi, float(v)))
 
+        def _res_frac(ch: ChampionState) -> float:
+            if ch.max_resource > 0.0:
+                return _clip(ch.resource / ch.max_resource, 0.0, 1.0)
+            if ch.champion_key == "Sett":
+                return _clip(ch.sett_grit / max(1.0, ch.max_hp * 0.50), 0.0, 1.0)
+            if ch.champion_key == "Mordekaiser":
+                return _clip(ch.morde_w_store / max(1.0, ch.max_hp * 0.30), 0.0, 1.0)
+            return 1.0
+
         obs: list[float] = [
             _clip((self.t - 60.0) / 780.0, 0.0, 1.0),
             _clip(c.hp / max(1.0, c.max_hp), 0.0, 1.0),
             _clip((c.shield + c.camille_passive_shield) / max(1.0, c.max_hp), 0.0, 1.0),
-            1.0 if c.max_resource <= 0.0 else _clip(c.resource / c.max_resource, 0.0, 1.0),
+            _res_frac(c),
             _clip(s_self, 0.0, 1.0),
             _clip(c.level / 11.0, 0.0, 1.0),
             xp_prog,
@@ -631,12 +670,12 @@ class ObservationMixin:
             1.0 if c.flash_cd <= 0.0 else 0.0,
             1.0 if c.recall_channel > 0.0 else 0.0,
             1.0 if c.is_dead else 0.0,
-            1.0 if (c.silence_rem > 0.0 or c.blind_rem > 0.0) else 0.0,
+            1.0 if (c.silence_rem > 0.0 or c.blind_rem > 0.0 or c.suppress_rem > 0.0) else 0.0,
             1.0 if c.w_shield_rem > 0.0 else 0.0,
             1.0 if c.e_spin_rem > 0.0 else 0.0,
             _clip(opp.hp / max(1.0, opp.max_hp), 0.0, 1.0),
             _clip((opp.shield + opp.camille_passive_shield) / max(1.0, opp.max_hp), 0.0, 1.0),
-            1.0 if opp.max_resource <= 0.0 else _clip(opp.resource / opp.max_resource, 0.0, 1.0),
+            _res_frac(opp),
             _clip(s_opp, 0.0, 1.0),
             _clip(opp.level / 11.0, 0.0, 1.0),
             _clip(opp.item_gold_spent / 6000.0, 0.0, 2.0),
@@ -668,6 +707,9 @@ class ObservationMixin:
                 or (c.champion_key == "Teemo" and (c.teemo_passive_as_rem > 0.0 or (c.q_rank > 0 and c.q_cd <= 0.0)))
                 or (c.champion_key == "Camille" and (c.camille_passive_cd <= 0.0 or c.camille_q2_elapsed >= 1.5 or c.camille_r_zone_rem > 0.0))
                 or (c.champion_key == "Darius" and (c.darius_noxian_might_rem > 0.0 or opp.darius_bleed_stacks >= 3))
+                or (c.champion_key == "Fiora" and (c.fiora_r_rem > 0.0 or c.fiora_e_charges > 0 or (c.fiora_vital_dir >= 0 and c.fiora_vital_arm_rem <= 0.0)))
+                or (c.champion_key == "Sett" and (c.sett_grit >= c.max_hp * 0.20 or c.sett_q_charges > 0 or c.sett_right_punch))
+                or (c.champion_key == "Mordekaiser" and (c.morde_p_active_rem > 0.0 or c.morde_p_stacks >= 2 or c.morde_r_rem > 0.0 or c.morde_w_store >= c.max_hp * 0.15))
             )
             else 0.0,
             1.0 if c.champion_key == "Garen" else 0.0,
@@ -675,8 +717,8 @@ class ObservationMixin:
             _clip(opp.lat, -1.0, 1.0),
             1.0 if c.in_bush else 0.0,
             1.0 if opp.in_bush else 0.0,
-            1.0 if (opp.e_spin_rem > 0.0 or opp.ksante_all_out_rem > 0.0 or opp.aatrox_r_rem > 0.0 or opp.aatrox_q_stage >= 2 or opp.aatrox_q_cast_rem > 0.0 or opp.camille_e_as_rem > 0.0 or opp.camille_r_zone_rem > 0.0 or opp.darius_noxian_might_rem > 0.0 or opp.darius_q_cast_rem > 0.0) else 0.0,
-            1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0 or opp.aatrox_w_tether_rem > 0.0 or opp.teemo_w_active_rem > 0.0 or opp.camille_passive_shield_rem > 0.0 or opp.camille_w_cast_rem > 0.0 or opp.darius_w_buff_rem > 0.0) else 0.0,
+            1.0 if (opp.e_spin_rem > 0.0 or opp.ambessa_q2_window > 0.0 or opp.ksante_all_out_rem > 0.0 or opp.aatrox_r_rem > 0.0 or opp.aatrox_q_stage >= 2 or opp.aatrox_q_cast_rem > 0.0 or opp.camille_e_as_rem > 0.0 or opp.camille_r_zone_rem > 0.0 or opp.darius_noxian_might_rem > 0.0 or opp.darius_q_cast_rem > 0.0 or opp.fiora_r_rem > 0.0 or opp.sett_w_cast_rem > 0.0 or opp.sett_grit >= opp.max_hp * 0.25 or opp.morde_p_active_rem > 0.0 or opp.morde_q_cast_rem > 0.0 or opp.morde_e_cast_rem > 0.0 or opp.morde_r_rem > 0.0) else 0.0,
+            1.0 if (opp.w_shield_rem > 0.0 or opp.w_dr_rem > 0.0 or opp.aatrox_w_tether_rem > 0.0 or opp.teemo_w_active_rem > 0.0 or opp.camille_passive_shield_rem > 0.0 or opp.camille_w_cast_rem > 0.0 or opp.darius_w_buff_rem > 0.0 or opp.fiora_w_parry_rem > 0.0 or opp.sett_w_cast_rem > 0.0 or opp.morde_w_recast_rem > 0.0) else 0.0,
             (
                 1.0
                 if (opp.runes.secondary_defense == "bone_plating" and opp.bp_cd <= 0.0 and opp.bp_active_rem <= 0.0)

@@ -10,6 +10,7 @@ from ..champions import (
     ChampionBaseStats,
     DEFAULT_CHAMPION_STATS,
     DEFAULT_RUNES,
+    DEFAULT_STARTING_ITEM,
     ITEMS,
     RuneConfig,
 )
@@ -50,8 +51,8 @@ class TopLaneSimEngine(
         red_champ: str = "Ambessa",
         blue_skill_order: tuple[str, ...] | None = None,
         red_skill_order: tuple[str, ...] | None = None,
-        blue_starting_item: int = 1054,
-        red_starting_item: int = 1055,
+        blue_starting_item: int | None = None,
+        red_starting_item: int | None = None,
         blue_build_mode: str = "standard",
         red_build_mode: str = "standard",
         blue_runes: RuneConfig | None = None,
@@ -86,8 +87,12 @@ class TopLaneSimEngine(
 
         self.blue_skill_order = blue_skill_order or CHAMPION_KITS[blue_champ].default_skill_order
         self.red_skill_order = red_skill_order or CHAMPION_KITS[red_champ].default_skill_order
-        self.blue_starting_item = blue_starting_item
-        self.red_starting_item = red_starting_item
+        self.blue_starting_item = (
+            DEFAULT_STARTING_ITEM.get(blue_champ, 1054) if blue_starting_item is None else blue_starting_item
+        )
+        self.red_starting_item = (
+            DEFAULT_STARTING_ITEM.get(red_champ, 1055) if red_starting_item is None else red_starting_item
+        )
         self.blue_build_mode = blue_build_mode
         self.red_build_mode = red_build_mode
         self.blue_build_path = CHAMPION_BUILD_PATHS[blue_champ].get(

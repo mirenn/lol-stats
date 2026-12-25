@@ -1349,7 +1349,7 @@ def test_teemo_ranged_blind_poison_traps_replay_and_playbook(tmp_path: Path) -> 
     garen.pos, garen.lat = tr.pos, tr.lat
     eng._step_minions_and_turrets(0.5)
     assert len(eng.traps) == 0
-    assert garen.slow_rem > 2.0 and garen.poison_dot_rem > 2.0
+    assert garen.slow_rem > 2.0 and garen.teemo_shroom_dot_rem > 2.0
 
     # 5. Replay 3D & Playbook & 4-champion Universal Env sampling
     def make_teemo_eng(s: int) -> TopLaneSimEngine:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 
+from ..champions import ITEMS
 from .constants import (
     AATROX_E_DASH,
     AATROX_Q1_RANGE,
@@ -119,21 +120,18 @@ class ChampionKitsMixin:
         if c.resource < c.kit.q_cost:
             return
         c.resource -= c.kit.q_cost
-        base_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+        # Official LoL: Ntofo Strikes CD scales with bonus Armor + bonus MR (unaffected by AH)
+        res_bonus = c.bonus_armor() + c.bonus_mr()
+        base_cd = max(1.75, c.kit.q_cd[c.q_rank - 1] - 0.01 * res_bonus)
         c.q_cd = base_cd * (0.65 if c.ksante_all_out_rem > 0.0 else 1.0)
         is_q3 = c.ksante_q_stacks >= 2
-        if is_q3:
-            c.ksante_q_stacks = 0
-            c.ksante_q_window = 0.0
-        else:
-            c.ksante_q_stacks += 1
-            c.ksante_q_window = 6.0
 
         dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
         if not opp.is_dead:
             self._face_target(c, opp.pos, opp.lat)
 
         hit = False
+        minion_hit = False
         if not opp.is_dead and dist <= (KSANTE_Q_RANGE + (0.010 if is_q3 else 0.0)):
             hit = True
             raw = 50.0 + 25.0 * (c.q_rank - 1) + 0.35 * c.total_ad() + 0.30 * (c.bonus_armor() + c.bonus_mr())
@@ -145,23 +143,34 @@ class ChampionKitsMixin:
                 armor_pen_pct=0.20 if c.ksante_all_out_rem > 0.0 else 0.0,
             )
             if c.ksante_all_out_rem > 0.0 and dealt > 0.0:
-                c.hp = min(c.max_hp, c.hp + dealt * 0.10)
-            c.ksante_mark_rem = 4.0
-            ten = opp.tenacity_mult()
-            opp.slow_rem = max(opp.slow_rem, 0.6 * ten)
-            if is_q3:
-                # Airborne/knockup is immune to Tenacity in LoL
-                opp.suppress_rem = max(opp.suppress_rem, 0.45)
-                dx = c.pos - opp.pos
-                if abs(dx) > 1e-4:
-                    opp.pos = max(0.03, min(0.97, opp.pos + math.copysign(min(0.010, abs(dx)), dx)))
+                gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+                c.hp = min(c.max_hp, c.hp + dealt * 0.10 * gw_m)
+            if dealt > 0.0:
+                c.ksante_mark_rem = 4.0
+                if c.ksante_all_out_rem <= 0.0:
+                    ten = opp.tenacity_mult()
+                    opp.slow_rem = max(opp.slow_rem, 0.6 * ten)
+                if is_q3:
+                    # Airborne/knockup is immune to Tenacity in LoL
+                    opp.suppress_rem = max(opp.suppress_rem, 0.45)
+                    dx = c.pos - opp.pos
+                    if abs(dx) > 1e-4:
+                        opp.pos = max(0.03, min(0.97, opp.pos + math.copysign(min(0.010, abs(dx)), dx)))
 
         minion_dmg = 55.0 + 20.0 * (c.q_rank - 1) + 0.25 * (c.bonus_armor() + c.bonus_mr())
         for m in self.minions:
-            if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= KSANTE_Q_RANGE:
+            if m.side != c.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, c.pos, c.lat) <= KSANTE_Q_RANGE:
+                minion_hit = True
                 m.hp -= minion_dmg
                 if m.hp <= 0.0:
                     self._award_minion_death(m, killer_side=c.side)
+
+        if is_q3:
+            c.ksante_q_stacks = 0
+            c.ksante_q_window = 0.0
+        elif hit or minion_hit:
+            c.ksante_q_stacks += 1
+            c.ksante_q_window = 6.0
 
         self._log_replay_event({
             "type": "cast",
@@ -182,24 +191,28 @@ class ChampionKitsMixin:
         hit = False
         if not defensive and not opp.is_dead and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= 0.036:
             hit = True
+            all_out = c.ksante_all_out_rem > 0.0
             raw = (
                 40.0
                 + 20.0 * (c.w_rank - 1)
                 + 0.40 * (c.bonus_armor() + c.bonus_mr())
-                + 0.05 * opp.max_hp
+                + (0.50 * c.bonus_ad() if all_out else 0.0)
+                + (0.08 if all_out else 0.05) * opp.max_hp
             )
             dealt = self._deal_damage_to_champ(
                 c.side,
                 opp,
                 raw,
-                damage_type="physical",
-                armor_pen_pct=0.20 if c.ksante_all_out_rem > 0.0 else 0.0,
+                damage_type="true" if all_out else "physical",
+                armor_pen_pct=0.20 if all_out else 0.0,
             )
-            if c.ksante_all_out_rem > 0.0 and dealt > 0.0:
-                c.hp = min(c.max_hp, c.hp + dealt * 0.10)
-            c.ksante_mark_rem = 4.0
-            # Knockback/airborne is immune to Tenacity in LoL
-            opp.suppress_rem = max(opp.suppress_rem, 0.50)
+            if all_out and dealt > 0.0:
+                gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+                c.hp = min(c.max_hp, c.hp + dealt * 0.10 * gw_m)
+            if dealt > 0.0:
+                c.ksante_mark_rem = 4.0
+                # Knockback/airborne is immune to Tenacity in LoL
+                opp.suppress_rem = max(opp.suppress_rem, 0.50)
         self._log_replay_event({
             "type": "cast",
             "side": c.side,
@@ -238,7 +251,7 @@ class ChampionKitsMixin:
         c.ksante_r_bonus_ad = 12.0 * c.r_rank + 0.35 * res_pool
         c.max_hp = c.computed_max_hp()
         c.hp = min(c.hp, c.max_hp)
-        c.q_cd = 0.0
+        c.w_cd = 0.0  # Official LoL: All Out refreshes Path Maker (W)
         c.ksante_mark_rem = 4.0
 
         from_pos, from_lat = c.pos, c.lat
@@ -258,7 +271,9 @@ class ChampionKitsMixin:
             armor_pen_pct=0.20,
             is_targeted=True,
         )
-        c.hp = min(c.max_hp, c.hp + dealt * 0.10)
+        if dealt > 0.0:
+            gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+            c.hp = min(c.max_hp, c.hp + dealt * 0.10 * gw_m)
         self._try_cast_ignite(c, opp)
         self._log_replay_event({
             "type": "cast",
@@ -296,6 +311,8 @@ class ChampionKitsMixin:
         sweet_maxs = (AATROX_Q1_RANGE, AATROX_Q2_RANGE, AATROX_Q3_SWEET_RADIUS)
         q_range = q_ranges[stage]
 
+        if stage == 0:
+            c.aatrox_q_cast_start_t = self.t
         if stage < 2:
             c.aatrox_q_stage = stage + 1
             c.aatrox_q_window = 4.0 + AATROX_Q_CAST_TIME
@@ -571,7 +588,7 @@ class ChampionKitsMixin:
         if best_kind == "champ":
             c.aatrox_w_proj_active = False
             raw = 30.0 + 10.0 * max(0, c.w_rank - 1) + 0.40 * c.total_ad()
-            dealt = self._deal_damage_to_champ(c.side, opp, raw, damage_type="physical")
+            dealt = self._deal_damage_to_champ(c.side, opp, raw, damage_type="magic")
             self._aatrox_vamp_heal(c, dealt)
             self._apply_eclipse_proc(c, opp)
             c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - 2.0)
@@ -790,7 +807,7 @@ class ChampionKitsMixin:
         static_cd = 8.0 if c.level >= 13 else (11.0 if c.level >= 7 else 14.0)
         shield_type = (
             "magic"
-            if (target.champion_key == "Teemo" or target.total_ap() > target.bonus_ad() + 15.0)
+            if (target.champion_key in ("Teemo", "Mordekaiser") or target.total_ap() > target.bonus_ad() + 15.0)
             else "physical"
         )
         c.camille_passive_shield = c.max_hp * shield_pct
@@ -807,11 +824,12 @@ class ChampionKitsMixin:
         })
 
     def _cast_q_camille(self, c: ChampionState, opp: ChampionState) -> None:
-        # Q2 recast (0 mana, AA reset, triggers Spellblade; True Damage if >= 1.5s since Q1 hit)
+        # Q2 recast (0 mana, AA reset, triggers Spellblade; True Damage locked at cast time if >= 1.5s since Q1 hit)
         if c.camille_q2_window_rem > 0.0 and c.camille_q1_buff_rem <= 0.0 and c.camille_q2_buff_rem <= 0.0:
             aa_reset = c.aa_cd > 0.05
             c.aa_cd = 0.0
             c.camille_q2_buff_rem = c.camille_q2_window_rem
+            c.camille_q2_locked_true = c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME
             self._trigger_spellblade(c)
             self._log_replay_event({
                 "type": "cast",
@@ -821,7 +839,7 @@ class ChampionKitsMixin:
                 "lat": round(c.lat, 3),
                 "buff": True,
                 "aa_reset": aa_reset,
-                "empowered_ready": c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME,
+                "empowered_ready": c.camille_q2_locked_true,
             })
             return
         # Q1 cast (25 mana, AA reset, triggers Spellblade; CD starts only after Q2/window ends)
@@ -1167,7 +1185,7 @@ class ChampionKitsMixin:
         opp.recall_channel = 0.0
         zone_durs = (2.5, 3.25, 4.0)
         zone_dur = zone_durs[max(0, min(2, c.r_rank - 1))]
-        c.camille_r_zone_rem = zone_dur
+        c.camille_r_zone_rem = zone_dur + CAMILLE_R_UNTARGETABLE
         c.camille_r_zone_pos = opp.pos
         c.camille_r_zone_lat = opp.lat
         self._try_cast_ignite(c, opp)
@@ -1247,23 +1265,25 @@ class ChampionKitsMixin:
                 hit = True
                 outer_hit = dist >= DARIUS_Q_INNER_RANGE
                 raw = full_raw if outer_hit else full_raw * 0.35
-                self._deal_damage_to_champ(
+                dealt = self._deal_damage_to_champ(
                     c.side,
                     opp,
                     raw,
                     damage_type="physical",
                     armor_pen_pct=armor_pen,
                 )
-                if outer_hit:
+                if outer_hit and dealt > 0.0:
                     self._apply_darius_bleed(c, opp, 1)
                     gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
                     healed = max(0.0, c.max_hp - c.hp) * 0.15 * gw_m
                     c.hp = min(c.max_hp, c.hp + healed)
         for m in self.minions:
-            if m.side != c.side:
+            if m.side != c.side and m.hp > 0.0:
                 md = dist_2d(c.pos, c.lat, m.pos, m.lat)
                 if md <= DARIUS_Q_OUTER_RANGE:
                     m.hp -= full_raw if md >= DARIUS_Q_INNER_RANGE else full_raw * 0.35
+                    if m.hp <= 0.0:
+                        self._award_minion_death(m, killer_side=c.side)
         self._log_replay_event({
             "type": "cast",
             "side": c.side,
@@ -1314,7 +1334,7 @@ class ChampionKitsMixin:
         half_w = LANE_WIDTH_NORM * 0.5
         hit = False
         from_pos, from_lat = opp.pos, opp.lat
-        if not opp.is_dead:
+        if not opp.is_dead and opp.camille_r_untargetable_rem <= 0.0:
             dx = opp.pos - c.pos
             dy = (opp.lat - c.lat) * half_w
             dist = math.hypot(dx, dy)
@@ -1327,14 +1347,18 @@ class ChampionKitsMixin:
                     in_cone = diff <= DARIUS_E_HALF_ANGLE
                 if in_cone:
                     hit = True
-                    # Pull enemy champion right in front of Darius
-                    pull_d = 0.014
-                    opp.pos = max(0.03, min(0.97, c.pos + math.cos(aim_dir) * pull_d))
-                    opp.lat = max(-0.95, min(0.95, c.lat + (math.sin(aim_dir) * pull_d) / half_w))
-                    opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
-                    opp.recall_channel = 0.0
-                    opp.suppress_rem = max(opp.suppress_rem, 0.40)
-                    opp.slow_rem = max(opp.slow_rem, 1.0 * opp.tenacity_mult())
+                    c.attacked_enemy_champ_timer = 2.0
+                    if opp.champion_key == "Fiora" and opp.fiora_w_parry_rem > 0.0:
+                        opp.fiora_w_parried_cc = True
+                    else:
+                        # Pull enemy champion right in front of Darius
+                        pull_d = 0.014
+                        opp.pos = max(0.03, min(0.97, c.pos + math.cos(aim_dir) * pull_d))
+                        opp.lat = max(-0.95, min(0.95, c.lat + (math.sin(aim_dir) * pull_d) / half_w))
+                        opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
+                        opp.recall_channel = 0.0
+                        opp.suppress_rem = max(opp.suppress_rem, 0.40)
+                        opp.slow_rem = max(opp.slow_rem, 1.0 * opp.tenacity_mult())
         self._log_replay_event({
             "type": "cast",
             "side": c.side,
@@ -1352,11 +1376,14 @@ class ChampionKitsMixin:
             return
         if not self._can_see(c, opp) or dist_2d(c.pos, c.lat, opp.pos, opp.lat) > DARIUS_R_RANGE:
             return
-        r_cost = 0.0 if c.r_rank >= 3 else c.kit.r_cost
+        r_cost = 0.0 if (c.r_rank >= 3 or c.darius_r_reset_rem > 0.0) else c.kit.r_cost
         if c.resource < r_cost:
             return
         c.resource -= r_cost
-        c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
+        full_r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
+        c.r_cd = full_r_cd
+        c.darius_r_reset_rem = 0.0
+        c.darius_r_saved_cd = 0.0
         self._trigger_spellblade(c)
         self._face_target(c, opp.pos, opp.lat)
         stacks = opp.darius_bleed_stacks
@@ -1367,8 +1394,11 @@ class ChampionKitsMixin:
         executed = opp.is_dead
         if executed:
             c.r_cd = 0.0
+            if c.r_rank < 3:
+                c.darius_r_reset_rem = 20.0
+                c.darius_r_saved_cd = full_r_cd
             c.darius_noxian_might_rem = DARIUS_NOXIAN_MIGHT_DURATION
-        else:
+        elif dealt > 0.0:
             self._apply_darius_bleed(c, opp, 1)
         self._try_cast_ignite(c, opp)
         self._log_replay_event({
@@ -1453,6 +1483,8 @@ class ChampionKitsMixin:
         vital_pct = 0.03 + 0.04 * (c.bonus_ad() / 100.0)
         raw_true = vital_pct * opp.max_hp
         dealt = self._deal_damage_to_champ(c.side, opp, raw_true, damage_type="true", trigger_runes=False)
+        if dealt <= 0.0:
+            return 0.0
         gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
         heal_amt = (35.0 + (75.0 / 17.0) * (c.level - 1)) * gw_m
         c.hp = min(c.max_hp, c.hp + heal_amt)
@@ -1539,20 +1571,33 @@ class ChampionKitsMixin:
         dealt = 0.0
         strike_tx, strike_tlat = c.pos, c.lat
 
-        if not opp.is_dead and self._can_see(c, opp) and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= FIORA_Q_STRIKE_RANGE:
+        if (
+            not opp.is_dead
+            and opp.camille_r_untargetable_rem <= 0.0
+            and self._can_see(c, opp)
+            and dist_2d(c.pos, c.lat, opp.pos, opp.lat) <= FIORA_Q_STRIKE_RANGE
+        ):
             hit = True
             hit_target = "champ"
             strike_tx, strike_tlat = opp.pos, opp.lat
             self._face_target(c, opp.pos, opp.lat)
-            sb_bonus = 0.0
-            if c.spellblade_ready and (c.has_item(3078) or c.has_item(3057)):
-                sb_bonus = (2.0 if c.has_item(3078) else 1.0) * c.base_ad()
-                c.spellblade_ready = False
-                c.spellblade_cd = 1.5
-            dealt = self._deal_damage_to_champ(c.side, opp, q_raw + sb_bonus, damage_type="physical", is_aa=True, is_targeted=True)
-            self._apply_eclipse_proc(c, opp)
-            if not opp.is_dead:
-                self._try_proc_fiora_vital(c, opp)
+            if c.blind_rem > 0.0:
+                dealt = 0.0
+            else:
+                sb_bonus = 0.0
+                if c.spellblade_ready and (c.has_item(3078) or c.has_item(3057)):
+                    sb_bonus = (2.0 if c.has_item(3078) else 1.0) * c.base_ad()
+                    c.spellblade_ready = False
+                    c.spellblade_cd = 1.5
+                dealt = self._deal_damage_to_champ(c.side, opp, q_raw + sb_bonus, damage_type="physical", is_aa=True, is_targeted=True)
+                if dealt > 0.0:
+                    lifesteal = sum(ITEMS[iid].lifesteal for iid in c.items if iid in ITEMS)
+                    if lifesteal > 0.0:
+                        gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+                        c.hp = min(c.max_hp, c.hp + dealt * lifesteal * gw_m)
+                    self._apply_eclipse_proc(c, opp)
+                    if not opp.is_dead:
+                        self._try_proc_fiora_vital(c, opp)
         else:
             near_minions = [
                 m for m in self.minions
@@ -1699,6 +1744,8 @@ class ChampionKitsMixin:
     def _cast_r_fiora(self, c: ChampionState, opp: ChampionState) -> None:
         if c.r_rank <= 0 or c.r_cd > 0.0 or c.fiora_w_parry_rem > 0.0 or c.silence_rem > 0.0 or opp.is_dead:
             return
+        if opp.camille_r_untargetable_rem > 0.0:
+            return
         if not self._can_see(c, opp) or dist_2d(c.pos, c.lat, opp.pos, opp.lat) > FIORA_R_RANGE:
             return
         if c.resource < c.kit.r_cost:
@@ -1724,7 +1771,7 @@ class ChampionKitsMixin:
 
     # ---- Sett (Pit Grit / Knuckle Down / Haymaker / Facebreaker / The Show Stopper) ----
     def _cast_q_sett(self, c: ChampionState) -> None:
-        if c.q_rank <= 0 or c.q_cd > 0.0 or c.sett_w_cast_rem > 0.0 or c.silence_rem > 0.0:
+        if c.q_rank <= 0 or c.q_cd > 0.0 or c.sett_q_charges > 0 or c.sett_w_cast_rem > 0.0 or c.silence_rem > 0.0:
             return
         aa_reset = c.aa_cd > 0.05
         c.aa_cd = 0.0
@@ -1846,7 +1893,7 @@ class ChampionKitsMixin:
         champ_side_sign = 1.0
         hit_minions: list[tuple[object, float]] = []
 
-        if not opp.is_dead:
+        if not opp.is_dead and opp.camille_r_untargetable_rem <= 0.0:
             dx = opp.pos - c.pos
             dy = (opp.lat - c.lat) * half_w
             fwd_proj = dx * cos_f + dy * sin_f
@@ -1860,35 +1907,40 @@ class ChampionKitsMixin:
                     back_hit = True
                     champ_side_sign = -1.0
 
-        for m in self.minions:
-            if m.side != c.side and m.hp > 0.0:
-                dx = m.pos - c.pos
-                dy = (m.lat - c.lat) * half_w
-                fwd_proj = dx * cos_f + dy * sin_f
-                perp_dist = abs(-dx * sin_f + dy * cos_f)
-                if abs(fwd_proj) <= SETT_E_RANGE and perp_dist <= SETT_E_HALF_WIDTH:
-                    if fwd_proj >= 0.0:
-                        front_hit = True
-                        hit_minions.append((m, 1.0))
-                    else:
-                        back_hit = True
-                        hit_minions.append((m, -1.0))
+        in_death_realm = any(ch.morde_r_rem > 0.0 for ch in self.champs)
+        if not in_death_realm:
+            for m in self.minions:
+                if m.side != c.side and m.hp > 0.0:
+                    dx = m.pos - c.pos
+                    dy = (m.lat - c.lat) * half_w
+                    fwd_proj = dx * cos_f + dy * sin_f
+                    perp_dist = abs(-dx * sin_f + dy * cos_f)
+                    if abs(fwd_proj) <= SETT_E_RANGE and perp_dist <= SETT_E_HALF_WIDTH:
+                        if fwd_proj >= 0.0:
+                            front_hit = True
+                            hit_minions.append((m, 1.0))
+                        else:
+                            back_hit = True
+                            hit_minions.append((m, -1.0))
 
         stunned = front_hit and back_hit
         dealt = 0.0
         if champ_hit and not opp.is_dead:
-            pull_d = 0.012 * champ_side_sign
-            opp.pos = max(0.03, min(0.97, c.pos + cos_f * pull_d))
-            opp.lat = max(-0.95, min(0.95, c.lat + (sin_f * pull_d) / half_w))
-            opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
-            opp.recall_channel = 0.0
-            dealt = self._deal_damage_to_champ(c.side, opp, e_raw, damage_type="physical")
-            if not opp.is_dead:
-                ten = opp.tenacity_mult()
-                if stunned:
-                    opp.suppress_rem = max(opp.suppress_rem, 1.0 * ten)
-                else:
-                    opp.slow_rem = max(opp.slow_rem, 0.5 * ten)
+            if opp.champion_key == "Fiora" and opp.fiora_w_parry_rem > 0.0:
+                opp.fiora_w_parried_cc = True
+            else:
+                pull_d = 0.012 * champ_side_sign
+                opp.pos = max(0.03, min(0.97, c.pos + cos_f * pull_d))
+                opp.lat = max(-0.95, min(0.95, c.lat + (sin_f * pull_d) / half_w))
+                opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
+                opp.recall_channel = 0.0
+                dealt = self._deal_damage_to_champ(c.side, opp, e_raw, damage_type="physical")
+                if not opp.is_dead and dealt > 0.0:
+                    ten = opp.tenacity_mult()
+                    if stunned:
+                        opp.suppress_rem = max(opp.suppress_rem, 1.0 * ten)
+                    else:
+                        opp.slow_rem = max(opp.slow_rem, 0.5 * ten)
 
         for m, sign in hit_minions:
             pull_d = 0.012 * sign
@@ -1914,11 +1966,27 @@ class ChampionKitsMixin:
     def _cast_r_sett(self, c: ChampionState, opp: ChampionState) -> None:
         if c.r_rank <= 0 or c.r_cd > 0.0 or c.sett_w_cast_rem > 0.0 or c.silence_rem > 0.0 or opp.is_dead:
             return
+        if opp.camille_r_untargetable_rem > 0.0:
+            return
         if not self._can_see(c, opp) or dist_2d(c.pos, c.lat, opp.pos, opp.lat) > SETT_R_RANGE:
             return
         c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
         self._trigger_spellblade(c)
         self._face_target(c, opp.pos, opp.lat)
+        if opp.champion_key == "Fiora" and opp.fiora_w_parry_rem > 0.0:
+            opp.fiora_w_parried_cc = True
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "R",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+                "tx": round(opp.pos, 4),
+                "tlat": round(opp.lat, 3),
+                "hit": False,
+                "dmg": 0.0,
+            })
+            return
         half_w = LANE_WIDTH_NORM * 0.5
         from_pos, from_lat = c.pos, c.lat
         cos_f = math.cos(c.facing)
@@ -1930,8 +1998,9 @@ class ChampionKitsMixin:
         c.in_bush = bush_index(c.pos, c.lat) >= 0
         opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
         opp.recall_channel = 0.0
-        # Official LoL: 1.0s Suppression (immune to Tenacity) + slam physical damage scaling with target bonus HP
+        # Official LoL: 1.0s airborne carry suppresses target and locks Sett during carry animation
         opp.suppress_rem = max(opp.suppress_rem, 1.0)
+        c.suppress_rem = max(c.suppress_rem, 0.85)
         r_raw = (
             200.0
             + 100.0 * max(0, c.r_rank - 1)
@@ -2029,14 +2098,15 @@ class ChampionKitsMixin:
                 champ_hit = True
 
         hit_minions = []
-        for m in self.minions:
-            if m.side != c.side and m.hp > 0.0:
-                dx = m.pos - c.pos
-                dy = (m.lat - c.lat) * half_w
-                fwd_proj = dx * cos_f + dy * sin_f
-                perp_dist = abs(-dx * sin_f + dy * cos_f)
-                if -0.006 <= fwd_proj <= MORDE_Q_RANGE and perp_dist <= MORDE_Q_HALF_WIDTH:
-                    hit_minions.append(m)
+        if c.morde_r_rem <= 0.0:
+            for m in self.minions:
+                if m.side != c.side and m.hp > 0.0:
+                    dx = m.pos - c.pos
+                    dy = (m.lat - c.lat) * half_w
+                    fwd_proj = dx * cos_f + dy * sin_f
+                    perp_dist = abs(-dx * sin_f + dy * cos_f)
+                    if -0.006 <= fwd_proj <= MORDE_Q_RANGE and perp_dist <= MORDE_Q_HALF_WIDTH:
+                        hit_minions.append(m)
 
         total_hits = (1 if champ_hit else 0) + len(hit_minions)
         isolated = total_hits == 1
@@ -2117,6 +2187,8 @@ class ChampionKitsMixin:
         elif not opp.is_dead:
             self._face_target(c, opp.pos, opp.lat)
         c.morde_e_facing = c.facing
+        c.morde_e_origin_pos = c.pos
+        c.morde_e_origin_lat = c.lat
         c.morde_e_cast_rem = MORDE_E_DELAY
         self._log_replay_event({
             "type": "cast",
@@ -2130,6 +2202,8 @@ class ChampionKitsMixin:
 
     def _resolve_morde_e_impact(self, c: ChampionState, opp: ChampionState) -> None:
         aim_dir = c.morde_e_facing
+        orig_pos = c.morde_e_origin_pos
+        orig_lat = c.morde_e_origin_lat
         half_w = LANE_WIDTH_NORM * 0.5
         cos_f = math.cos(aim_dir)
         sin_f = math.sin(aim_dir)
@@ -2137,32 +2211,38 @@ class ChampionKitsMixin:
 
         champ_hit = False
         dealt = 0.0
-        if not opp.is_dead:
-            dx = opp.pos - c.pos
-            dy = (opp.lat - c.lat) * half_w
+        if not opp.is_dead and opp.camille_r_untargetable_rem <= 0.0:
+            dx = opp.pos - orig_pos
+            dy = (opp.lat - orig_lat) * half_w
             fwd_proj = dx * cos_f + dy * sin_f
             perp_dist = abs(-dx * sin_f + dy * cos_f)
             if 0.0 <= fwd_proj <= MORDE_E_RANGE and perp_dist <= MORDE_E_HALF_WIDTH:
                 champ_hit = True
-                opp.pos = max(0.03, min(0.97, opp.pos - cos_f * MORDE_E_PULL))
-                opp.lat = max(-0.95, min(0.95, opp.lat - (sin_f * MORDE_E_PULL) / half_w))
-                opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
-                opp.recall_channel = 0.0
-                dealt = self._deal_damage_to_champ(c.side, opp, e_raw, damage_type="magic")
-                self._add_morde_passive_stack(c, opp)
+                if opp.champion_key == "Fiora" and opp.fiora_w_parry_rem > 0.0:
+                    opp.fiora_w_parried_cc = True
+                else:
+                    opp.pos = max(0.03, min(0.97, opp.pos - cos_f * MORDE_E_PULL))
+                    opp.lat = max(-0.95, min(0.95, opp.lat - (sin_f * MORDE_E_PULL) / half_w))
+                    opp.in_bush = bush_index(opp.pos, opp.lat) >= 0
+                    opp.recall_channel = 0.0
+                    opp.suppress_rem = max(opp.suppress_rem, 0.25)
+                    dealt = self._deal_damage_to_champ(c.side, opp, e_raw, damage_type="magic")
+                    if dealt > 0.0:
+                        self._add_morde_passive_stack(c, opp)
 
-        for m in self.minions:
-            if m.side != c.side and m.hp > 0.0:
-                dx = m.pos - c.pos
-                dy = (m.lat - c.lat) * half_w
-                fwd_proj = dx * cos_f + dy * sin_f
-                perp_dist = abs(-dx * sin_f + dy * cos_f)
-                if 0.0 <= fwd_proj <= MORDE_E_RANGE and perp_dist <= MORDE_E_HALF_WIDTH:
-                    m.pos = max(0.05, min(0.95, m.pos - cos_f * MORDE_E_PULL))
-                    m.lat = max(-0.55, min(0.55, m.lat - (sin_f * MORDE_E_PULL) / half_w))
-                    m.hp -= e_raw
-                    if m.hp <= 0.0:
-                        self._award_minion_death(m, killer_side=c.side)
+        if c.morde_r_rem <= 0.0:
+            for m in self.minions:
+                if m.side != c.side and m.hp > 0.0:
+                    dx = m.pos - orig_pos
+                    dy = (m.lat - orig_lat) * half_w
+                    fwd_proj = dx * cos_f + dy * sin_f
+                    perp_dist = abs(-dx * sin_f + dy * cos_f)
+                    if 0.0 <= fwd_proj <= MORDE_E_RANGE and perp_dist <= MORDE_E_HALF_WIDTH:
+                        m.pos = max(0.05, min(0.95, m.pos - cos_f * MORDE_E_PULL))
+                        m.lat = max(-0.55, min(0.55, m.lat - (sin_f * MORDE_E_PULL) / half_w))
+                        m.hp -= e_raw
+                        if m.hp <= 0.0:
+                            self._award_minion_death(m, killer_side=c.side)
 
         self._log_replay_event({
             "type": "cast",
@@ -2178,11 +2258,26 @@ class ChampionKitsMixin:
     def _cast_r_mordekaiser(self, c: ChampionState, opp: ChampionState) -> None:
         if c.r_rank <= 0 or c.r_cd > 0.0 or c.silence_rem > 0.0 or opp.is_dead:
             return
+        if opp.camille_r_untargetable_rem > 0.0:
+            return
         if not self._can_see(c, opp) or dist_2d(c.pos, c.lat, opp.pos, opp.lat) > MORDE_R_RANGE:
             return
         c.r_cd = c.kit.r_cd[c.r_rank - 1] * c.cdr_mult()
         self._trigger_spellblade(c)
         self._face_target(c, opp.pos, opp.lat)
+        if opp.champion_key == "Fiora" and opp.fiora_w_parry_rem > 0.0:
+            opp.fiora_w_parried_cc = True
+            self._log_replay_event({
+                "type": "cast",
+                "side": c.side,
+                "skill": "R",
+                "pos": round(c.pos, 4),
+                "lat": round(c.lat, 3),
+                "tx": round(opp.pos, 4),
+                "tlat": round(opp.lat, 3),
+                "hit": False,
+            })
+            return
 
         # Official LoL: steal 10% of target's core stats for 7.0s (kept until respawn if killed in Realm)
         steal_hp = opp.computed_max_hp() * 0.10

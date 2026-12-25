@@ -507,6 +507,15 @@ class LiveMatchSession:
                 sc_z = CAMILLE_R_RADIUS / max(1e-6, d_z)
                 c.pos = max(0.03, min(0.97, opp_c.camille_r_zone_pos + dx_z * sc_z))
                 c.lat = max(-0.95, min(0.95, opp_c.camille_r_zone_lat + (dy_z * sc_z) / (LANE_WIDTH_NORM * 0.5)))
+        realm_caster = c if c.morde_r_rem > 0.0 else (opp_c if opp_c.morde_r_rem > 0.0 else None)
+        if realm_caster is not None:
+            dx_r = c.pos - realm_caster.morde_r_center_pos
+            dy_r = (c.lat - realm_caster.morde_r_center_lat) * (LANE_WIDTH_NORM * 0.5)
+            d_r = math.hypot(dx_r, dy_r)
+            if d_r > MORDE_R_RADIUS:
+                sc_r = MORDE_R_RADIUS / max(1e-6, d_r)
+                c.pos = max(0.03, min(0.97, realm_caster.morde_r_center_pos + dx_r * sc_r))
+                c.lat = max(-0.95, min(0.95, realm_caster.morde_r_center_lat + (dy_r * sc_r) / (LANE_WIDTH_NORM * 0.5)))
         act_dx = c.pos - old_pos
         act_dy = (c.lat - old_lat) * (LANE_WIDTH_NORM * 0.5)
         if math.hypot(act_dx, act_dy) > 1e-6:
@@ -711,6 +720,8 @@ class LiveMatchSession:
         darius_w_active = c.champion_key == "Darius" and c.darius_w_buff_rem > 0.0
         fiora_e1 = c.champion_key == "Fiora" and c.fiora_e_charges == 2 and c.fiora_e_buff_rem > 0.0
         fiora_e2 = c.champion_key == "Fiora" and c.fiora_e_charges == 1 and c.fiora_e_buff_rem > 0.0
+        sett_right = c.champion_key == "Sett" and c.sett_right_punch
+        sett_q_active = c.champion_key == "Sett" and c.sett_q_charges > 0 and c.sett_q_buff_rem > 0.0
         if garen_q_active:
             c.garen_q_buff_rem = 0.0
         if garen_q_active:
@@ -729,6 +740,14 @@ class LiveMatchSession:
             t_raw = (1.60 + 0.10 * max(0, c.e_rank - 1)) * c.total_ad()
         else:
             t_raw = c.total_ad()
+        if sett_right:
+            t_raw += 5.0 * c.level + 0.15 * c.total_ad()
+        if sett_q_active:
+            t_raw += 10.0 + 10.0 * max(0, c.q_rank - 1)
+            c.sett_q_charges = max(0, c.sett_q_charges - 1)
+            if c.sett_q_charges <= 0:
+                c.sett_q_buff_rem = 0.0
+                c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
         if camille_q1_active:
             c.camille_q1_buff_rem = 0.0
             c.camille_q2_window_rem = CAMILLE_Q2_WINDOW
@@ -737,20 +756,27 @@ class LiveMatchSession:
             t_raw += (0.20 + 0.05 * max(0, c.q_rank - 1)) * c.total_ad()
         elif camille_q2_active:
             c.camille_q2_buff_rem = 0.0
-            charged = c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME
+            charged = c.camille_q2_locked_true
             c.camille_q2_window_rem = 0.0
             c.camille_q2_elapsed = 0.0
+            c.camille_q2_locked_true = False
             c.camille_q_ms_rem = 1.0
             c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
             q2_ratio = (0.40 + 0.10 * max(0, c.q_rank - 1)) if charged else (0.20 + 0.05 * max(0, c.q_rank - 1))
             t_raw += q2_ratio * c.total_ad()
         if c.spellblade_ready:
             c.spellblade_ready = False
+            c.spellblade_cd = 1.5
             sb_mult = 2.0 if c.has_item(3078) else 1.0
             t_raw += sb_mult * c.base_ad()
         t_dmg = t_raw * 0.75
         dealt = eng._damage_turret(enemy_turret, t_dmg, c)
         c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+        if c.champion_key == "Sett":
+            c.sett_right_punch = not c.sett_right_punch
+            c.sett_punch_reset_rem = 2.0
+            if c.sett_right_punch:
+                c.aa_cd *= 0.50
         c.last_aa_target = "turret"
         eng._log_replay_event({
             "type": "aa",
@@ -759,7 +785,7 @@ class LiveMatchSession:
             "lat": round(c.lat, 3),
             "tx": round(enemy_turret.pos, 4),
             "tlat": round(enemy_turret.lat, 3),
-            "empowered": garen_q_active or camille_q1_active or camille_q2_active,
+            "empowered": garen_q_active or camille_q1_active or camille_q2_active or darius_w_active or fiora_e1 or fiora_e2 or sett_q_active or sett_right,
             **({"garen_q": True} if garen_q_active else {}),
             **({"camille_q": 2 if camille_q2_active else 1} if (camille_q1_active or camille_q2_active) else {}),
             "ranged": c.is_ranged(),
@@ -978,6 +1004,9 @@ class LiveMatchSession:
         else:
             t_pos = max(0.05, min(0.95, aim_pos))
             t_lat = max(-0.90, min(0.90, aim_lat))
+        side_traps = [tr for tr in eng.traps if tr.side == c.side]
+        if len(side_traps) >= 4:
+            eng.traps.remove(side_traps[0])
         eng.traps.append(
             TrapEntity(
                 uid=eng.next_trap_uid,

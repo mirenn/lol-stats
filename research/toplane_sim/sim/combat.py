@@ -109,6 +109,7 @@ class CombatMixin:
         dealt: float,
         *,
         is_aa: bool,
+        count_for_3hit: bool = True,
     ) -> None:
         heal_mult = 0.6 if attacker.grievous_rem > 0.0 else 1.0
         ks = attacker.runes.keystone
@@ -118,7 +119,7 @@ class CombatMixin:
             if attacker.conq_stacks >= 12 and dealt > 0.0:
                 attacker.hp = min(attacker.max_hp, attacker.hp + dealt * 0.08 * heal_mult)
         elif ks == "phase_rush":
-            if attacker.pr_cd <= 0.0 and attacker.pr_active_rem <= 0.0:
+            if count_for_3hit and attacker.pr_cd <= 0.0 and attacker.pr_active_rem <= 0.0:
                 attacker.pr_hits += 1
                 attacker.pr_window_rem = 4.0
                 if attacker.pr_hits >= 3:
@@ -134,14 +135,16 @@ class CombatMixin:
                         "lat": round(attacker.lat, 3),
                     })
         elif ks == "electrocute":
-            if attacker.elec_cd <= 0.0:
+            if count_for_3hit and attacker.elec_cd <= 0.0:
                 attacker.elec_hits += 1
                 attacker.elec_window_rem = 3.0
                 if attacker.elec_hits >= 3:
                     attacker.elec_cd = 20.0
                     attacker.elec_hits = 0
                     attacker.elec_window_rem = 0.0
-                    burst = 50.0 + 12.0 * (attacker.level - 1) + 0.10 * attacker.bonus_ad()
+                    is_ap = attacker.total_ap() > attacker.bonus_ad()
+                    scale = (0.05 * attacker.total_ap()) if is_ap else (0.10 * attacker.bonus_ad())
+                    burst = 50.0 + 12.0 * (attacker.level - 1) + scale
                     self._log_replay_event({
                         "type": "rune_proc",
                         "side": attacker.side,
@@ -154,7 +157,7 @@ class CombatMixin:
                         attacker.side,
                         target,
                         burst,
-                        damage_type="physical",
+                        damage_type="magic" if is_ap else "physical",
                         trigger_runes=False,
                     )
         elif ks == "grasp" and is_aa and attacker.grasp_combat_sec >= 4.0:
@@ -197,6 +200,8 @@ class CombatMixin:
         from_turret: bool = False,
         from_minion: bool = False,
         trigger_runes: bool = True,
+        count_for_3hit: bool = True,
+        apply_item_procs: bool = False,
         is_dot: bool = False,
     ) -> float:
         if target.is_dead or raw_amount <= 0.0:
@@ -286,7 +291,7 @@ class CombatMixin:
             and not is_aa
             and not from_minion
             and not from_turret
-            and trigger_runes
+            and (trigger_runes or apply_item_procs)
             and self.champs[attacker_side].has_item(6653)
         ):
             target.liandry_dot_rem = max(target.liandry_dot_rem, 3.0)
@@ -303,13 +308,16 @@ class CombatMixin:
             if dist_2d(target.pos, target.lat, attacker.pos, attacker.lat) <= AMBESSA_W_RANGE:
                 target.w_counter_ready = False
                 counter_raw = 65.0 + 35.0 * max(0, target.w_rank - 1) + 0.70 * target.bonus_ad()
-                self._deal_damage_to_champ(
+                c_dealt = self._deal_damage_to_champ(
                     target.side,
                     attacker,
                     counter_raw,
                     damage_type="physical",
-                    armor_pen_pct=0.12 * target.ambessa_r_passive,
+                    armor_pen_pct=0.10 * target.ambessa_r_passive,
                 )
+                if target.ambessa_r_passive > 0 and c_dealt > 0.0:
+                    gw_m = 0.60 if target.grievous_rem > 0.0 else 1.0
+                    target.hp = min(target.max_hp, target.hp + c_dealt * 0.10 * gw_m)
 
         # Bramble Vest / Thornmail thorns
         if is_aa and attacker_side is not None and (target.has_item(3076) or target.has_item(3075)):
@@ -382,7 +390,7 @@ class CombatMixin:
                         m.aggro_target = "champ"
                         m.aggro_timer = 2.5
             if trigger_runes:
-                self._on_champ_hit_runes(attacker, target, dmg, is_aa=is_aa)
+                self._on_champ_hit_runes(attacker, target, dmg, is_aa=is_aa, count_for_3hit=count_for_3hit)
 
         if target.hp <= 0.0:
             self._handle_champ_death(target, killer_side=attacker_side)
@@ -404,7 +412,16 @@ class CombatMixin:
         victim.tp_channel = 0.0
         victim.garen_q_buff_rem = 0.0
         victim.garen_q_ms_rem = 0.0
+        victim.garen_w_tenacity_rem = 0.0
+        victim.w_dr_rem = 0.0
+        victim.w_shield_rem = 0.0
+        victim.w_counter_ready = False
         victim.e_spin_rem = 0.0
+        victim.garen_e_hits = 0
+        victim.garen_e_pr_credited = False
+        victim.armor_shred_rem = 0.0
+        victim.ignite_dot_rem = 0.0
+        victim.ignite_dps = 0.0
         victim.ambessa_passive_charges = 0
         victim.ambessa_q2_window = 0.0
         victim.ksante_q_stacks = 0
@@ -439,6 +456,8 @@ class CombatMixin:
         victim.darius_noxian_might_rem = 0.0
         victim.darius_q_cast_rem = 0.0
         victim.darius_w_buff_rem = 0.0
+        victim.darius_r_reset_rem = 0.0
+        victim.darius_r_saved_cd = 0.0
         victim.fiora_vital_dir = -1
         victim.fiora_vital_arm_rem = 0.0
         victim.fiora_vital_rem = 0.0
@@ -485,6 +504,8 @@ class CombatMixin:
         victim.blind_rem = 0.0
         victim.poison_dot_rem = 0.0
         victim.poison_dps = 0.0
+        victim.teemo_shroom_dot_rem = 0.0
+        victim.teemo_shroom_dps = 0.0
         victim.teemo_w_active_rem = 0.0
         victim.teemo_passive_as_rem = 0.0
         victim.iceborn_cd = 0.0
@@ -510,6 +531,14 @@ class CombatMixin:
             killer.total_gold += 300.0
             self._grant_xp(killer, 140 + 40 * victim.level)
         opp_c = self.champs[1 - victim.side]
+        if victim.champion_key == "Mordekaiser" and opp_c.morde_r_debuff_rem > 0.0:
+            opp_c.morde_r_debuff_rem = 0.0
+            opp_c.morde_lost_hp = 0.0
+            opp_c.morde_lost_ad = 0.0
+            opp_c.morde_lost_ap = 0.0
+            opp_c.morde_lost_armor = 0.0
+            opp_c.morde_lost_mr = 0.0
+            opp_c.max_hp = opp_c.computed_max_hp()
         if opp_c.champion_key == "Fiora":
             if opp_c.fiora_r_rem > 0.0 and opp_c.fiora_r_procced_any:
                 self._trigger_fiora_victory_zone(opp_c, death_pos, death_lat)
@@ -538,7 +567,7 @@ class CombatMixin:
 
     def _branch_candidates(self, c: ChampionState, branch: str) -> tuple[int, ...]:
         champ_branches = CHAMPION_SHOP_BRANCHES.get(c.champion_key, CHAMPION_SHOP_BRANCHES["Garen"])
-        if branch == "antiheal" and c.champion_key in ("Garen", "Ambessa", "Aatrox", "Camille", "Fiora", "Sett"):
+        if branch == "antiheal" and c.champion_key in ("Garen", "Ambessa", "Aatrox", "Teemo", "Camille", "Darius", "Fiora", "Sett"):
             if c.has_item(3076):
                 return (3075,)
             if c.has_item(3123) or c.has_item(3075):
@@ -711,8 +740,11 @@ class CombatMixin:
             c.aa_cd > 0.0
             or c.suppress_rem > 0.0
             or c.e_spin_rem > 0.0
+            or c.aatrox_q_cast_rem > 0.0
+            or c.aatrox_w_cast_rem > 0.0
             or c.camille_w_cast_rem > 0.0
             or c.camille_e_wall_rem > 0.0
+            or c.camille_r_untargetable_rem > 0.0
             or c.darius_q_cast_rem > 0.0
             or c.fiora_w_parry_rem > 0.0
             or c.sett_w_cast_rem > 0.0
@@ -758,7 +790,14 @@ class CombatMixin:
                         if c.sett_q_charges <= 0:
                             c.sett_q_buff_rem = 0.0
                             c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
+                    if c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0:
+                        c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
                     c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                    if c.champion_key == "Sett":
+                        c.sett_right_punch = not c.sett_right_punch
+                        c.sett_punch_reset_rem = 2.0
+                        if c.sett_right_punch:
+                            c.aa_cd *= 0.50
                     c.last_aa_target = "champ"
                     self._log_replay_event({
                         "type": "aa",
@@ -821,8 +860,9 @@ class CombatMixin:
                         c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
                 armor_pen = self._darius_armor_pen(c) if c.champion_key == "Darius" else 0.0
                 aatrox_passive_bonus = 0.0
+                ksante_allout_true_mark = 0.0
                 if c.champion_key == "Ambessa":
-                    armor_pen = 0.12 * c.ambessa_r_passive
+                    armor_pen = 0.10 * c.ambessa_r_passive
                     if emp:
                         raw += 8.0 + 3.0 * c.level + 0.30 * c.bonus_ad()
                         c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
@@ -832,13 +872,14 @@ class CombatMixin:
                     if c.ksante_all_out_rem > 0.0:
                         armor_pen = 0.20
                     if c.ksante_mark_rem > 0.0:
-                        mark_pct = 0.02 if c.ksante_all_out_rem > 0.0 else 0.015
-                        raw += 15.0 + 3.0 * c.level + mark_pct * target_champ.max_hp
+                        if c.ksante_all_out_rem > 0.0:
+                            ksante_allout_true_mark = 15.0 + 3.0 * c.level + 0.02 * target_champ.max_hp
+                        else:
+                            raw += 15.0 + 3.0 * c.level + 0.015 * target_champ.max_hp
                         c.ksante_mark_rem = 0.0
                 elif c.champion_key == "Aatrox":
                     if emp:
                         aatrox_passive_bonus = (0.04 + 0.004 * (c.level - 1)) * target_champ.max_hp
-                        raw += aatrox_passive_bonus
                         c.aatrox_passive_cd = max(12.0, 22.0 - 0.6 * (c.level - 1))
                     else:
                         c.aatrox_passive_cd = max(0.0, c.aatrox_passive_cd - 2.0)
@@ -874,11 +915,12 @@ class CombatMixin:
                         armor_pen_pct=armor_pen,
                     )
                 elif camille_q2:
-                    empowered_q2 = c.camille_q2_elapsed >= CAMILLE_Q2_CHARGE_TIME
+                    empowered_q2 = c.camille_q2_locked_true
                     camille_q2_true = empowered_q2
                     c.camille_q2_buff_rem = 0.0
                     c.camille_q2_window_rem = 0.0
                     c.camille_q2_elapsed = 0.0
+                    c.camille_q2_locked_true = False
                     c.camille_q_ms_rem = 1.0
                     c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
                     q_mult = (
@@ -945,27 +987,34 @@ class CombatMixin:
                             damage_type="magic",
                             trigger_runes=False,
                         )
-                if garen_q_active and not target_champ.is_dead:
+                if garen_q_active and dealt > 0.0 and not target_champ.is_dead:
                     ten = target_champ.tenacity_mult()
                     target_champ.silence_rem = max(target_champ.silence_rem, 1.5 * ten)
                 if c.champion_key == "Darius":
-                    if not target_champ.is_dead:
+                    if not target_champ.is_dead and dealt > 0.0:
                         self._apply_darius_bleed(c, target_champ, 1)
                         if darius_w_active:
                             target_champ.slow_rem = max(target_champ.slow_rem, 1.0 * target_champ.tenacity_mult())
-                    elif darius_w_active:
+                    elif target_champ.is_dead and darius_w_active:
                         # W kill refunds 100% mana cost and 50% cooldown
                         c.resource = min(c.max_resource, c.resource + c.kit.w_cost)
                         c.w_cd *= 0.50
-                if c.champion_key == "Fiora" and not target_champ.is_dead:
+                if c.champion_key == "Fiora" and dealt > 0.0 and not target_champ.is_dead:
                     if fiora_e1:
                         target_champ.slow_rem = max(target_champ.slow_rem, 1.0 * target_champ.tenacity_mult())
                     self._try_proc_fiora_vital(c, target_champ)
+                if c.has_item(3115) and not target_champ.is_dead:
+                    nashor_dmg = 15.0 + 0.15 * c.total_ap()
+                    dealt += self._deal_damage_to_champ(
+                        c.side,
+                        target_champ,
+                        nashor_dmg,
+                        damage_type="magic",
+                        trigger_runes=False,
+                    )
                 if c.champion_key == "Teemo" and not target_champ.is_dead:
                     ap = c.total_ap()
                     onhit_magic = (14.0 + 13.0 * (c.e_rank - 1) + 0.30 * ap) if c.e_rank > 0 else 0.0
-                    if c.has_item(3115):
-                        onhit_magic += 15.0 + 0.15 * ap
                     if onhit_magic > 0.0:
                         dealt += self._deal_damage_to_champ(
                             c.side,
@@ -974,28 +1023,49 @@ class CombatMixin:
                             damage_type="magic",
                             trigger_runes=False,
                         )
-                    if c.e_rank > 0 and not target_champ.is_dead:
+                    if c.e_rank > 0 and not target_champ.is_dead and dealt > 0.0:
                         e_dps = 6.0 + 6.0 * (c.e_rank - 1) + 0.10 * ap
                         target_champ.poison_dot_rem = max(target_champ.poison_dot_rem, 4.0)
                         target_champ.poison_dps = max(target_champ.poison_dps, e_dps)
+                if ksante_allout_true_mark > 0.0 and not target_champ.is_dead:
+                    dealt += self._deal_damage_to_champ(
+                        c.side,
+                        target_champ,
+                        ksante_allout_true_mark,
+                        damage_type="true",
+                        trigger_runes=False,
+                    )
                 if c.champion_key == "KSante" and c.ksante_all_out_rem > 0.0 and dealt > 0.0:
-                    c.hp = min(c.max_hp, c.hp + dealt * 0.10)
-                if c.champion_key == "Aatrox" and dealt > 0.0:
-                    self._aatrox_vamp_heal(c, dealt)
-                    if aatrox_passive_bonus > 0.0:
+                    gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+                    c.hp = min(c.max_hp, c.hp + dealt * 0.10 * gw_m)
+                if c.champion_key == "Aatrox":
+                    p_dealt = 0.0
+                    if aatrox_passive_bonus > 0.0 and not target_champ.is_dead:
+                        p_dealt = self._deal_damage_to_champ(
+                            c.side,
+                            target_champ,
+                            aatrox_passive_bonus,
+                            damage_type="magic",
+                            trigger_runes=False,
+                        )
+                        dealt += p_dealt
+                    if dealt > 0.0:
+                        self._aatrox_vamp_heal(c, dealt)
+                    if p_dealt > 0.0:
                         r_mult = (1.25 + 0.10 * max(0, c.r_rank - 1)) if c.aatrox_r_rem > 0.0 else 1.0
                         gw_mult = 0.60 if c.grievous_rem > 0.0 else 1.0
-                        p_dealt = dealt * (aatrox_passive_bonus / max(1.0, raw))
                         c.hp = min(c.max_hp, c.hp + 0.80 * p_dealt * r_mult * gw_mult)
                 lifesteal = sum(ITEMS[iid].lifesteal for iid in c.items if iid in ITEMS)
-                if lifesteal > 0.0:
-                    heal = dealt * lifesteal * (0.6 if c.grievous_rem > 0.0 else 1.0)
+                if lifesteal > 0.0 and dealt > 0.0:
+                    r_heal_mult = (1.25 + 0.10 * max(0, c.r_rank - 1)) if (c.champion_key == "Aatrox" and c.aatrox_r_rem > 0.0) else 1.0
+                    heal = dealt * lifesteal * r_heal_mult * (0.6 if c.grievous_rem > 0.0 else 1.0)
                     c.hp = min(c.max_hp, c.hp + heal)
                 if c.champion_key == "Mordekaiser" and not target_champ.is_dead:
                     morde_onhit = 0.40 * c.total_ap()
                     if morde_onhit > 0.0:
-                        self._deal_damage_to_champ(c.side, target_champ, morde_onhit, damage_type="magic", trigger_runes=False)
-                    self._add_morde_passive_stack(c, target_champ)
+                        dealt += self._deal_damage_to_champ(c.side, target_champ, morde_onhit, damage_type="magic", trigger_runes=False)
+                    if dealt > 0.0:
+                        self._add_morde_passive_stack(c, target_champ)
                 c.aa_cd = 1.0 / max(0.5, c.attack_speed())
                 if c.champion_key == "Sett":
                     c.sett_right_punch = not c.sett_right_punch
@@ -1055,7 +1125,19 @@ class CombatMixin:
                         c.fiora_e_charges = 0
                         c.fiora_e_buff_rem = 0.0
                         c.e_cd = c.kit.e_cd[max(0, c.e_rank - 1)] * c.cdr_mult()
+                    if c.champion_key == "Sett" and c.sett_q_charges > 0 and c.sett_q_buff_rem > 0.0:
+                        c.sett_q_charges = max(0, c.sett_q_charges - 1)
+                        if c.sett_q_charges <= 0:
+                            c.sett_q_buff_rem = 0.0
+                            c.q_cd = c.kit.q_cd[max(0, c.q_rank - 1)] * c.cdr_mult()
+                    if c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0:
+                        c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
                     c.aa_cd = 1.0 / max(0.5, c.attack_speed())
+                    if c.champion_key == "Sett":
+                        c.sett_right_punch = not c.sett_right_punch
+                        c.sett_punch_reset_rem = 2.0
+                        if c.sett_right_punch:
+                            c.aa_cd *= 0.50
                     c.last_aa_target = "minion"
                     self._log_replay_event({
                         "type": "aa",
@@ -1134,11 +1216,16 @@ class CombatMixin:
                     )
                     dmg += q_mult * c.total_ad()
                 if c.champion_key == "Ambessa" and c.ambessa_passive_charges > 0:
-                    dmg += 18.0 + 4.5 * c.level
+                    dmg += 8.0 + 3.0 * c.level + 0.30 * c.bonus_ad()
                     c.ambessa_passive_charges = max(0, c.ambessa_passive_charges - 1)
-                    c.resource = min(c.max_resource, c.resource + 55.0)
+                    energy_restore = 40.0 + (10.0 if c.level >= 6 else 0.0) + (10.0 if c.level >= 11 else 0.0)
+                    c.resource = min(c.max_resource, c.resource + energy_restore)
                 elif c.champion_key == "Teemo" and c.e_rank > 0:
                     dmg += 14.0 + 13.0 * (c.e_rank - 1) + 0.30 * c.total_ap()
+                elif c.champion_key == "Mordekaiser":
+                    dmg += 0.40 * c.total_ap()
+                if c.has_item(3115):
+                    dmg += 15.0 + 0.15 * c.total_ap()
                 if last_hit_execute and target_minion.hp <= dmg * 1.45 + 15.0:
                     dmg = max(dmg, target_minion.hp)
                 target_minion.hp -= dmg

@@ -431,10 +431,9 @@ export function BrowserArenaView({
 
       // Camille W (Tactical Sweep) 1.1s cone telegraph (inner + outer sweet spot)
       if (c.key === "Camille" && (c.w_cast ?? 0) > 0) {
-        const facing = c.w_cast_facing ?? c.facing ?? 1;
-        const dirAngle = facing >= 0 ? 0 : Math.PI;
+        const dirAngle = c.w_cast_facing ?? c.facing ?? 0;
         const halfCone = (35 * Math.PI) / 180;
-        const outerR = 0.065 * scaleX;
+        const outerR = 0.051 * scaleX;
         const innerR = outerR * 0.5;
         ctx.beginPath();
         ctx.moveTo(pt.x, pt.y);
@@ -457,7 +456,7 @@ export function BrowserArenaView({
       // Camille R (Hextech Ultimatum) hexagonal cage
       if (c.key === "Camille" && (c.r_zone ?? 0) > 0 && c.r_zone_pos !== undefined && c.r_zone_lat !== undefined) {
         const zPt = worldToCanvas(c.r_zone_pos, c.r_zone_lat, minPos, maxPos);
-        const hexR = 0.045 * scaleX;
+        const hexR = 0.0375 * scaleX;
         ctx.beginPath();
         for (let k = 0; k < 6; k++) {
           const a = (Math.PI / 3) * k - Math.PI / 6;

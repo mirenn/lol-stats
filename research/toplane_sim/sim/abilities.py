@@ -132,8 +132,6 @@ class AbilitiesMixin:
             c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
         else:
             c.resource -= c.kit.q_cost
-            c.q_cd = 1.0
-            c.ambessa_q2_window = 3.5
 
         c.ambessa_passive_charges = min(3, c.ambessa_passive_charges + 1)
         dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
@@ -144,6 +142,7 @@ class AbilitiesMixin:
             self._face_target(c, ref_pos, ref_lat)
 
         hit = False
+        minion_hit = False
         sweet_spot = False
         if is_q2 and not opp.is_dead:
             dx = opp.pos - c.pos
@@ -178,15 +177,26 @@ class AbilitiesMixin:
                 opp,
                 raw,
                 damage_type="physical",
-                armor_pen_pct=0.12 * c.ambessa_r_passive,
+                armor_pen_pct=0.10 * c.ambessa_r_passive,
             )
-            if c.ambessa_r_passive > 0:
-                c.hp = min(c.max_hp, c.hp + dealt * 0.10)
+            if c.ambessa_r_passive > 0 and dealt > 0.0:
+                gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+                c.hp = min(c.max_hp, c.hp + dealt * 0.10 * gw_m)
             if is_q2:
                 self._apply_eclipse_proc(c, opp)
         for m in self.minions:
-            if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= AMBESSA_Q1_RANGE:
+            if m.side != c.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, c.pos, c.lat) <= AMBESSA_Q1_RANGE:
+                minion_hit = True
                 m.hp -= 52.0 + 22.0 * (c.q_rank - 1) + 0.55 * c.bonus_ad()
+                if m.hp <= 0.0:
+                    self._award_minion_death(m, killer_side=c.side)
+        if not is_q2:
+            if hit or minion_hit:
+                c.q_cd = 1.0
+                c.ambessa_q2_window = 3.5
+            else:
+                c.q_cd = c.kit.q_cd[c.q_rank - 1] * c.cdr_mult()
+                c.ambessa_q2_window = 0.0
         self._log_replay_event({
             "type": "cast",
             "side": c.side,
@@ -226,7 +236,8 @@ class AbilitiesMixin:
 
         if c.champion_key == "Garen":
             c.w_dr_rem = 4.0
-            c.w_shield_rem = 2.5
+            c.w_shield_rem = 0.75
+            c.garen_w_tenacity_rem = 0.75
             c.shield = max(c.shield, 65.0 + 20.0 * (c.w_rank - 1) + 0.18 * c.bonus_hp())
             self._log_replay_event({
                 "type": "cast",
@@ -238,6 +249,9 @@ class AbilitiesMixin:
         elif c.champion_key == "KSante":
             self._cast_w_ksante(c, self.champs[1 - c.side])
         elif c.champion_key == "Aatrox":
+            if c.aatrox_q_cast_rem > 0.0:
+                c.w_cd = 0.0
+                return
             self._cast_w_aatrox(c, self.champs[1 - c.side])
         elif c.champion_key == "Teemo":
             self._cast_w_teemo(c)
@@ -280,6 +294,8 @@ class AbilitiesMixin:
 
         if c.champion_key == "Garen":
             c.e_spin_rem = 3.0
+            c.garen_e_hits = 0
+            c.garen_e_pr_credited = False
             self._log_replay_event({
                 "type": "cast",
                 "side": c.side,
@@ -293,6 +309,7 @@ class AbilitiesMixin:
             self._cast_e_aatrox(c, opp)
         elif c.champion_key == "Teemo":
             # Toxic Shot is passive-only; EXTENDED_E represents sustained ranged kiting pressure
+            c.e_cd = 0.0
             return
         else:
             c.ambessa_passive_charges = min(3, c.ambessa_passive_charges + 1)
@@ -305,15 +322,18 @@ class AbilitiesMixin:
                     opp,
                     raw,
                     damage_type="physical",
-                    armor_pen_pct=0.12 * c.ambessa_r_passive,
+                    armor_pen_pct=0.10 * c.ambessa_r_passive,
                 )
                 opp.slow_rem = max(opp.slow_rem, 1.5 * opp.tenacity_mult())
-                if c.ambessa_r_passive > 0:
-                    c.hp = min(c.max_hp, c.hp + dealt * 0.10)
+                if c.ambessa_r_passive > 0 and dealt > 0.0:
+                    gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+                    c.hp = min(c.max_hp, c.hp + dealt * 0.10 * gw_m)
                 self._apply_eclipse_proc(c, opp)
             for m in self.minions:
-                if m.side != c.side and dist_2d(m.pos, m.lat, c.pos, c.lat) <= AMBESSA_E_RANGE:
+                if m.side != c.side and m.hp > 0.0 and dist_2d(m.pos, m.lat, c.pos, c.lat) <= AMBESSA_E_RANGE:
                     m.hp -= 50.0 + 22.0 * (c.e_rank - 1) + 0.50 * c.bonus_ad()
+                    if m.hp <= 0.0:
+                        self._award_minion_death(m, killer_side=c.side)
             self._log_replay_event({
                 "type": "cast",
                 "side": c.side,
@@ -340,7 +360,15 @@ class AbilitiesMixin:
             opp.grievous_rem = 5.0
 
     def _cast_r(self, c: ChampionState, opp: ChampionState) -> None:
-        if c.r_rank <= 0 or c.r_cd > 0.0 or c.silence_rem > 0.0 or opp.is_dead:
+        if c.r_rank <= 0 or c.r_cd > 0.0 or c.silence_rem > 0.0:
+            return
+        if c.champion_key == "Aatrox":
+            self._cast_r_aatrox(c, opp)
+            return
+        if c.champion_key == "Teemo":
+            self._cast_r_teemo(c, opp)
+            return
+        if opp.is_dead:
             return
         dist = dist_2d(c.pos, c.lat, opp.pos, opp.lat)
         if c.champion_key == "Garen":
@@ -365,12 +393,6 @@ class AbilitiesMixin:
             })
         elif c.champion_key == "KSante":
             self._cast_r_ksante(c, opp)
-        elif c.champion_key == "Aatrox":
-            if dist <= 0.14:
-                self._cast_r_aatrox(c, opp)
-        elif c.champion_key == "Teemo":
-            if dist <= 0.14:
-                self._cast_r_teemo(c, opp)
         elif c.champion_key == "Camille":
             self._cast_r_camille(c, opp)
         elif c.champion_key == "Darius":
@@ -390,8 +412,8 @@ class AbilitiesMixin:
             c.ambessa_passive_charges = min(3, c.ambessa_passive_charges + 1)
             from_pos, from_lat = c.pos, c.lat
             # Dash right behind/onto opponent in 2D
-            c.pos = opp.pos - 0.01 * self._dir_forward(c.side)
-            c.lat = opp.lat
+            c.pos = max(0.04, min(0.96, opp.pos + 0.01 * self._dir_forward(c.side)))
+            c.lat = max(-0.95, min(0.95, opp.lat))
             c.in_bush = bush_index(c.pos, c.lat) >= 0
             opp.suppress_rem = max(opp.suppress_rem, 0.75)
             raw = 125.0 + 100.0 * (c.r_rank - 1) + 0.80 * c.bonus_ad()
@@ -400,9 +422,11 @@ class AbilitiesMixin:
                 opp,
                 raw,
                 damage_type="physical",
-                armor_pen_pct=0.12 * c.ambessa_r_passive,
+                armor_pen_pct=0.10 * c.ambessa_r_passive,
             )
-            c.hp = min(c.max_hp, c.hp + dealt * 0.15)
+            if dealt > 0.0:
+                gw_m = 0.60 if c.grievous_rem > 0.0 else 1.0
+                c.hp = min(c.max_hp, c.hp + dealt * 0.15 * gw_m)
             self._try_cast_ignite(c, opp)
             self._apply_eclipse_proc(c, opp)
             self._log_replay_event({
