@@ -4,16 +4,16 @@ import json
 
 import pytest
 
-from research.toplane_sim.browser_bridge import BrowserArenaSession
-from research.toplane_sim.champions import CHAMPION_SLOT_ID, ITEMS
-from research.toplane_sim.live_play import LiveMatchSession, render_live_play_html
-from research.toplane_sim.sim.constants import (
+from toplane_sim.browser_bridge import BrowserArenaSession
+from toplane_sim.champions import CHAMPION_SLOT_ID, ITEMS
+from toplane_sim.live_play import LiveMatchSession, render_live_play_html
+from toplane_sim.sim.constants import (
     SETT_R_CARRY,
     SETT_RIGHT_PUNCH_RANGE,
     SETT_W_CAST_TIME,
 )
-from research.toplane_sim.sim.engine import TopLaneSimEngine
-from research.toplane_sim.sim.entities import MinionEntity
+from toplane_sim.sim.engine import TopLaneSimEngine
+from toplane_sim.sim.entities import MinionEntity
 
 
 def _make_engine(blue: str = "Sett", red: str = "Garen", *, level: int = 6) -> TopLaneSimEngine:

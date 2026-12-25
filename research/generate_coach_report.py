@@ -10,6 +10,7 @@ if str(RESEARCH_DIR) not in sys.path:
 
 from toplane_sim import (  # noqa: E402
     BASE_OBS_DIM,
+    CHAMPION_SLOT_ID,
     DEFAULT_DECISION_DT,
     CoachRecorder,
     ScriptedPolicy,
@@ -18,7 +19,7 @@ from toplane_sim import (  # noqa: E402
     make_ppo_eval_fn,
 )
 
-CHAMPS = ("Garen", "Aatrox", "Ambessa", "KSante", "Teemo")
+CHAMPS = tuple(CHAMPION_SLOT_ID.keys())
 
 
 def parse_args() -> argparse.Namespace:

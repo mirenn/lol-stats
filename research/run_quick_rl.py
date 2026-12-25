@@ -36,6 +36,7 @@ for p in (RESEARCH_DIR, COLLECTOR_SRC):
 from toplane_sim import (  # noqa: E402
     ACTION_NAMES,
     BASE_OBS_DIM,
+    CHAMPION_SLOT_ID,
     DEFAULT_DECISION_DT,
     DEFAULT_FRAME_STACK,
     DEFAULT_RUNES,
@@ -55,13 +56,21 @@ from toplane_sim import (  # noqa: E402
     render_replay_html,
 )
 
-VALID_RED_CHAMPS = ("Ambessa", "KSante", "Aatrox", "Teemo")
-DEFAULT_RED_RUNE_PRESET = {
+VALID_CHAMPS = tuple(CHAMPION_SLOT_ID.keys())
+VALID_RED_CHAMPS = VALID_CHAMPS
+DEFAULT_CHAMP_RUNE_PRESET = {
+    "Garen": "garen_phase_rush",
     "Ambessa": "ambessa_conqueror",
     "KSante": "ksante_grasp",
     "Aatrox": "aatrox_conqueror",
     "Teemo": "teemo_grasp",
+    "Camille": "camille_grasp",
+    "Darius": "darius_conqueror",
+    "Fiora": "fiora_conqueror",
+    "Sett": "sett_conqueror",
+    "Mordekaiser": "mordekaiser_conqueror",
 }
+DEFAULT_RED_RUNE_PRESET = DEFAULT_CHAMP_RUNE_PRESET
 
 
 def parse_args() -> argparse.Namespace:
@@ -78,12 +87,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--calibration", type=Path, default=None, help="Optional matchup_calibration.json")
     parser.add_argument("--output-dir", type=Path, default=RESEARCH_DIR / "outputs" / "quick_rl")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--blue-champ", default="Garen", choices=["Garen"])
+    parser.add_argument("--blue-champ", default="Garen", choices=list(VALID_CHAMPS))
     parser.add_argument("--red-champ", default="Ambessa", choices=list(VALID_RED_CHAMPS))
     parser.add_argument(
         "--red-champs",
         default=None,
-        help="Optional comma-separated opponents for universal multi-matchup training, e.g. Ambessa,KSante,Aatrox",
+        help="Optional comma-separated opponents for universal multi-matchup training (e.g. Ambessa,KSante,Aatrox,Darius or 'all')",
     )
     parser.add_argument(
         "--focus-champ",
@@ -119,7 +128,7 @@ def parse_args() -> argparse.Namespace:
         default=2.0,
         help="Step multiplier applied to Blue stages & Self-Play rounds in universal multi-matchup mode (default: 2.0)",
     )
-    parser.add_argument("--blue-rune-preset", default="garen_phase_rush", choices=sorted(RUNE_PRESETS))
+    parser.add_argument("--blue-rune-preset", default=None, choices=sorted(RUNE_PRESETS))
     parser.add_argument("--red-rune-preset", default=None, choices=sorted(RUNE_PRESETS))
     parser.add_argument("--blue-spell", default="tp", choices=["tp", "ignite"])
     parser.add_argument("--red-spell", default="tp", choices=["tp", "ignite"])
@@ -324,13 +333,16 @@ def main() -> int:
         raise ValueError(f"--universal-blue-step-mult must be > 0, got {args.universal_blue_step_mult}")
     blue_champ = args.blue_champ
     if args.red_champs:
-        raw_reds = [x.strip() for x in args.red_champs.split(",") if x.strip()]
-        red_champs: list[str] = []
-        for x in raw_reds:
-            if x not in VALID_RED_CHAMPS:
-                raise ValueError(f"Unsupported red champ {x!r}; expected one of {VALID_RED_CHAMPS}")
-            if x not in red_champs:
-                red_champs.append(x)
+        if args.red_champs.strip().lower() == "all":
+            red_champs = [c for c in VALID_RED_CHAMPS if c != blue_champ]
+        else:
+            raw_reds = [x.strip() for x in args.red_champs.split(",") if x.strip()]
+            red_champs = []
+            for x in raw_reds:
+                if x not in VALID_RED_CHAMPS:
+                    raise ValueError(f"Unsupported red champ {x!r}; expected one of {VALID_RED_CHAMPS}")
+                if x not in red_champs:
+                    red_champs.append(x)
         if not red_champs:
             raise ValueError("--red-champs must contain at least one champion.")
     else:
@@ -410,7 +422,8 @@ def main() -> int:
         red_runes_by_champ[rc] = RUNE_PRESETS[r_preset]
         stats_override[rc] = fetch_ddragon_champion_stats(rc)
 
-    blue_runes = RUNE_PRESETS[args.blue_rune_preset]
+    blue_rune_preset_name = args.blue_rune_preset or DEFAULT_CHAMP_RUNE_PRESET[blue_champ]
+    blue_runes = RUNE_PRESETS[blue_rune_preset_name]
     print(f"OBS_DIM={expected_obs_dim} (base={BASE_OBS_DIM} x stack={args.frame_stack}) | Blue={blue_champ} ({args.blue_spell.upper()}, {blue_runes.summary()})")
     for rc, w in zip(red_champs, champ_weights):
         st = stats_override[rc]
@@ -1328,7 +1341,7 @@ def main() -> int:
                 "ppo_n_steps": ppo_n_steps,
                 "n_envs": args.n_envs,
                 "device": device_label,
-                "blue_rune_preset": args.blue_rune_preset,
+                "blue_rune_preset": blue_rune_preset_name,
                 "red_rune_preset": red_rune_presets_map[primary_red],
                 "red_rune_presets": red_rune_presets_map,
                 "blue_spell": args.blue_spell,

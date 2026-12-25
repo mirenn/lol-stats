@@ -20,6 +20,7 @@ for p in (RESEARCH_DIR, COLLECTOR_SRC):
 
 from toplane_sim import (  # noqa: E402
     BASE_OBS_DIM,
+    CHAMPION_SLOT_ID,
     DEFAULT_DECISION_DT,
     DEFAULT_FRAME_STACK,
     ScriptedPolicy,
@@ -31,6 +32,8 @@ from toplane_sim import (  # noqa: E402
     render_replay_html,
 )
 
+CHAMPS = tuple(CHAMPION_SLOT_ID.keys())
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -40,7 +43,7 @@ def parse_args() -> argparse.Namespace:
         "--model",
         type=Path,
         default=None,
-        help="Path to trained MaskablePPO .zip for Blue Garen (omit to use Scripted Garen)",
+        help="Path to trained MaskablePPO .zip for Blue champion (omit to use ScriptedPolicy)",
     )
     parser.add_argument(
         "--opponent-profile",
@@ -51,7 +54,7 @@ def parse_args() -> argparse.Namespace:
         "--opponent-model",
         type=Path,
         default=None,
-        help="Optional trained MaskablePPO .zip for Red Ambessa",
+        help="Optional trained MaskablePPO .zip for Red champion",
     )
     parser.add_argument(
         "--calibration",
@@ -60,7 +63,8 @@ def parse_args() -> argparse.Namespace:
         help="Optional matchup_calibration.json",
     )
     parser.add_argument("--seed", type=int, default=2000)
-    parser.add_argument("--red-champ", choices=["Ambessa", "KSante", "Aatrox", "Teemo"], default="Ambessa")
+    parser.add_argument("--blue-champ", choices=CHAMPS, default="Garen")
+    parser.add_argument("--red-champ", choices=CHAMPS, default="Ambessa")
     parser.add_argument("--decision-dt", type=float, default=DEFAULT_DECISION_DT)
     parser.add_argument("--frame-stack", type=int, default=DEFAULT_FRAME_STACK)
     parser.add_argument(
@@ -123,7 +127,7 @@ def main() -> int:
     if args.calibration is not None and args.calibration.is_file():
         calibration_data = json.loads(args.calibration.read_text(encoding="utf-8"))
 
-    garen_stats = fetch_ddragon_champion_stats("Garen")
+    blue_stats = fetch_ddragon_champion_stats(args.blue_champ)
     red_stats = fetch_ddragon_champion_stats(args.red_champ)
 
     frame_stack = args.frame_stack
@@ -133,10 +137,10 @@ def main() -> int:
         if obs_n % BASE_OBS_DIM == 0 and obs_n >= BASE_OBS_DIM:
             frame_stack = obs_n // BASE_OBS_DIM
         blue_policy = _load_ppo_policy(args.model)
-        blue_label = f"MaskablePPO Garen ({args.model.name})"
+        blue_label = f"MaskablePPO {args.blue_champ} ({args.model.name})"
     else:
-        blue_policy = ScriptedPolicy("Garen", profile="standard", seed=1)
-        blue_label = "Scripted Garen"
+        blue_policy = ScriptedPolicy(args.blue_champ, profile="standard", seed=1)
+        blue_label = f"Scripted {args.blue_champ}"
 
     if args.opponent_model is not None:
         red_policy = _load_ppo_policy(args.opponent_model)
@@ -146,11 +150,11 @@ def main() -> int:
         red_label = f"Scripted {args.red_champ} ({args.opponent_profile})"
 
     env = TopLaneMatchupEnv(
-        blue_champ="Garen",
+        blue_champ=args.blue_champ,
         red_champ=args.red_champ,
         blue_build_mode="rl" if args.model is not None else "standard",
         red_build_mode="rl" if args.opponent_model is not None else "standard",
-        champion_stats_override={"Garen": garen_stats, args.red_champ: red_stats},
+        champion_stats_override={args.blue_champ: blue_stats, args.red_champ: red_stats},
         calibration_weights=calibration_data,
         decision_dt=args.decision_dt,
         frame_stack=frame_stack,

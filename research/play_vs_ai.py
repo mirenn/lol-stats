@@ -17,6 +17,7 @@ for p in (RESEARCH_DIR, COLLECTOR_SRC):
 
 from toplane_sim import (  # noqa: E402
     BASE_OBS_DIM,
+    CHAMPION_SLOT_ID,
     DEFAULT_DECISION_DT,
     DEFAULT_FRAME_STACK,
     LiveMatchSession,
@@ -27,7 +28,7 @@ from toplane_sim import (  # noqa: E402
     make_ppo_eval_fn,
 )
 
-CHAMPS = ("Garen", "Aatrox", "Ambessa", "KSante", "Teemo")
+CHAMPS = tuple(CHAMPION_SLOT_ID.keys())
 
 
 def parse_args() -> argparse.Namespace:
@@ -91,7 +92,9 @@ def _load_ppo_policy(model_path: Path):
 def _resolve_coach_model_path(explicit: Path | None, ai_model: Path | None, human_champ: str) -> Path | None:
     if explicit is not None and explicit.is_file():
         return explicit
-    fname = "model.zip" if human_champ == "Garen" else f"{human_champ.lower()}_model.zip"
+    fnames = [f"{human_champ.lower()}_model.zip"]
+    if human_champ == "Garen":
+        fnames.append("model.zip")
     search_dirs: list[Path] = []
     if ai_model is not None and ai_model.parent.is_dir():
         search_dirs.append(ai_model.parent)
@@ -99,9 +102,10 @@ def _resolve_coach_model_path(explicit: Path | None, ai_model: Path | None, huma
     if default_dir.is_dir():
         search_dirs.append(default_dir)
     for d in search_dirs:
-        cand = d / fname
-        if cand.is_file():
-            return cand
+        for fname in fnames:
+            cand = d / fname
+            if cand.is_file():
+                return cand
     if ai_model is not None and ai_model.is_file():
         return ai_model
     return None

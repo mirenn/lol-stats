@@ -4,11 +4,11 @@ import math
 
 import pytest
 
-from research.toplane_sim.browser_bridge import BrowserArenaSession
-from research.toplane_sim.champions import CHAMPION_SLOT_ID
-from research.toplane_sim.live_play import LiveMatchSession, render_live_play_html
-from research.toplane_sim.sim.constants import FIORA_Q_DASH, FIORA_W_CAST_TIME
-from research.toplane_sim.sim.engine import TopLaneSimEngine
+from toplane_sim.browser_bridge import BrowserArenaSession
+from toplane_sim.champions import CHAMPION_SLOT_ID
+from toplane_sim.live_play import LiveMatchSession, render_live_play_html
+from toplane_sim.sim.constants import FIORA_Q_DASH, FIORA_W_CAST_TIME
+from toplane_sim.sim.engine import TopLaneSimEngine
 
 
 def _make_engine(blue: str = "Fiora", red: str = "Garen", *, level: int = 6) -> TopLaneSimEngine:

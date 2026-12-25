@@ -3,7 +3,9 @@ param(
     [string]$Gpu = "T4",
     [ValidateSet("quick", "colab_pro", "deep", "custom")]
     [string]$Preset = "colab_pro",
-    [ValidateSet("Ambessa", "KSante", "Aatrox", "Teemo")]
+    [ValidateSet("Garen", "Ambessa", "KSante", "Aatrox", "Teemo", "Camille", "Darius", "Fiora", "Sett", "Mordekaiser")]
+    [string]$BlueChamp = "Garen",
+    [ValidateSet("Garen", "Ambessa", "KSante", "Aatrox", "Teemo", "Camille", "Darius", "Fiora", "Sett", "Mordekaiser")]
     [string]$RedChamp = "Ambessa",
     [string]$RedChamps = "",
     [string]$FocusChamp = "",
@@ -58,10 +60,10 @@ if ($MountDrive) {
 }
 
 if ($RedChamps) {
-    $Forwarded = @("--red-champs", $RedChamps)
+    $Forwarded = @("--blue-champ", $BlueChamp, "--red-champs", $RedChamps)
     if ($FocusChamp) { $Forwarded += @("--focus-champ", $FocusChamp) }
 } else {
-    $Forwarded = @("--red-champ", $RedChamp)
+    $Forwarded = @("--blue-champ", $BlueChamp, "--red-champ", $RedChamp)
 }
 if ($BlueRunePreset) { $Forwarded += @("--blue-rune-preset", $BlueRunePreset) }
 if ($RedRunePreset) { $Forwarded += @("--red-rune-preset", $RedRunePreset) }

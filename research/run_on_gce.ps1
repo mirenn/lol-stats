@@ -6,7 +6,9 @@ param(
     [int]$DiskSizeGb = 30,
     [ValidateSet("quick", "colab_pro", "deep", "custom")]
     [string]$Preset = "colab_pro",
-    [ValidateSet("Ambessa", "KSante", "Aatrox", "Teemo")]
+    [ValidateSet("Garen", "Ambessa", "KSante", "Aatrox", "Teemo", "Camille", "Darius", "Fiora", "Sett", "Mordekaiser")]
+    [string]$BlueChamp = "Garen",
+    [ValidateSet("Garen", "Ambessa", "KSante", "Aatrox", "Teemo", "Camille", "Darius", "Fiora", "Sett", "Mordekaiser")]
     [string]$RedChamp = "Ambessa",
     [string]$RedChamps = "",
     [string]$FocusChamp = "",
@@ -169,7 +171,7 @@ try {
     }
 
     $HasCkpt = $false
-    $TrainArgs = @("--preset", $Preset, "--n-envs", "$NEnvs")
+    $TrainArgs = @("--preset", $Preset, "--n-envs", "$NEnvs", "--blue-champ", $BlueChamp)
     if ($RedChamps) {
         $TrainArgs += @("--red-champs", $RedChamps)
         if ($FocusChamp) { $TrainArgs += @("--focus-champ", $FocusChamp) }

@@ -534,7 +534,7 @@ export function BrowserArenaView({
       // Fiora W Riposte parry stance & R Victory Heal Zone
       if (c.key === "Fiora") {
         if ((c.fiora_r_heal_zone ?? 0) > 0 && c.fiora_r_heal_pos !== undefined) {
-          const zp = toCanvas(c.fiora_r_heal_pos, c.fiora_r_heal_lat ?? 0, viewStart, viewEnd);
+          const zp = worldToCanvas(c.fiora_r_heal_pos, c.fiora_r_heal_lat ?? 0, minPos, maxPos);
           const zr = 0.046 * scaleX;
           ctx.beginPath();
           ctx.arc(zp.x, zp.y, zr, 0, Math.PI * 2);
@@ -582,7 +582,7 @@ export function BrowserArenaView({
       // Mordekaiser P Darkness Rise aura, Q telegraph, R Realm of Death arena
       if (c.key === "Mordekaiser") {
         if ((c.morde_r_rem ?? 0) > 0 && c.morde_r_cx !== undefined) {
-          const rp = toCanvas(c.morde_r_cx, c.morde_r_clat ?? 0, viewStart, viewEnd);
+          const rp = worldToCanvas(c.morde_r_cx, c.morde_r_clat ?? 0, minPos, maxPos);
           const rr = 0.085 * scaleX;
           ctx.beginPath();
           ctx.arc(rp.x, rp.y, rr, 0, Math.PI * 2);
