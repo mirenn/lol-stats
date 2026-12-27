@@ -14,6 +14,7 @@ interface UrlSelection {
   region: string | null;
   champId: number | null;
   role: Role | null;
+  vsId?: number | null;
 }
 
 function readUrlSelection(): UrlSelection {
@@ -22,11 +23,13 @@ function readUrlSelection(): UrlSelection {
   const regionRaw = params.get("region");
   const champRaw = params.get("champ");
   const roleRaw = params.get("role");
+  const vsRaw = params.get("vs");
   const region = regionRaw && regionRaw.trim() ? regionRaw.trim().toUpperCase() : null;
   const champId = champRaw && /^\d+$/.test(champRaw) ? Number(champRaw) : null;
   const role =
     roleRaw && ALL_ROLES.includes(roleRaw as Role) ? (roleRaw as Role) : null;
-  return { patch, region, champId, role };
+  const vsId = champId && vsRaw && /^\d+$/.test(vsRaw) ? Number(vsRaw) : null;
+  return { patch, region, champId, role, vsId };
 }
 
 function writeUrlSelection(selection: UrlSelection, replace = false): void {
@@ -35,6 +38,7 @@ function writeUrlSelection(selection: UrlSelection, replace = false): void {
   if (selection.region && selection.region !== "ALL") params.set("region", selection.region);
   if (selection.champId) params.set("champ", String(selection.champId));
   if (selection.role) params.set("role", selection.role);
+  if (selection.champId && selection.vsId) params.set("vs", String(selection.vsId));
   const query = params.toString();
   const nextUrl = query ? `${window.location.pathname}?${query}` : window.location.pathname;
   if (replace) {
@@ -59,6 +63,9 @@ export function useStatsData(preferredRole: RoleFilterValue) {
     initialUrl.current.champId
   );
   const [selectedRole, setSelectedRole] = useState<Role | null>(initialUrl.current.role);
+  const [selectedVsId, setSelectedVsId] = useState<number | null>(
+    initialUrl.current.vsId ?? null
+  );
   const [championDetail, setChampionDetail] = useState<ChampionDetailJson | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
@@ -213,6 +220,7 @@ export function useStatsData(preferredRole: RoleFilterValue) {
       setSelectedRegion(next.region ?? "ALL");
       setSelectedChampId(next.champId);
       setSelectedRole(next.role);
+      setSelectedVsId(next.vsId ?? null);
       setError(null);
     }
     window.addEventListener("popstate", onPopState);
@@ -220,24 +228,45 @@ export function useStatsData(preferredRole: RoleFilterValue) {
   }, []);
 
   const openChampion = useCallback(
-    (championId: number, role?: Role | null) => {
+    (championId: number, role?: Role | null, vsId?: number | null) => {
       setError(null);
       setSelectedChampId(championId);
       setSelectedRole(role ?? null);
+      setSelectedVsId(vsId ?? null);
       writeUrlSelection({
         patch: selectedPatch,
         region: selectedRegion,
         champId: championId,
         role: role ?? null,
+        vsId: vsId ?? null,
       });
       window.scrollTo({ top: 0, behavior: "smooth" });
     },
     [selectedPatch, selectedRegion]
   );
 
+  const changeVsOpponent = useCallback(
+    (vsId: number | null) => {
+      setSelectedVsId(vsId);
+      writeUrlSelection(
+        {
+          patch: selectedPatch,
+          region: selectedRegion,
+          champId: selectedChampId,
+          role: selectedRole,
+          vsId,
+        },
+        true
+      );
+    },
+    [selectedPatch, selectedRegion, selectedChampId, selectedRole]
+  );
+
   const changeDetailRole = useCallback(
     (role: Role) => {
+      // Matchup breakdowns are per-role lane opponents, so drop the vs filter.
       setSelectedRole(role);
+      setSelectedVsId(null);
       writeUrlSelection(
         {
           patch: selectedPatch,
@@ -255,6 +284,7 @@ export function useStatsData(preferredRole: RoleFilterValue) {
     setError(null);
     setSelectedChampId(null);
     setSelectedRole(null);
+    setSelectedVsId(null);
     writeUrlSelection({
       patch: selectedPatch,
       region: selectedRegion,
@@ -278,9 +308,10 @@ export function useStatsData(preferredRole: RoleFilterValue) {
         region: nextRegion,
         champId: selectedChampId,
         role: selectedRole,
+        vsId: selectedVsId,
       });
     },
-    [meta, selectedRegion, selectedChampId, selectedRole]
+    [meta, selectedRegion, selectedChampId, selectedRole, selectedVsId]
   );
 
   const changeRegion = useCallback(
@@ -292,9 +323,10 @@ export function useStatsData(preferredRole: RoleFilterValue) {
         region,
         champId: selectedChampId,
         role: selectedRole,
+        vsId: selectedVsId,
       });
     },
-    [selectedPatch, selectedChampId, selectedRole]
+    [selectedPatch, selectedChampId, selectedRole, selectedVsId]
   );
 
   return {
@@ -306,11 +338,13 @@ export function useStatsData(preferredRole: RoleFilterValue) {
     effectiveRegion,
     selectedChampId,
     selectedRole,
+    selectedVsId,
     championDetail,
     loading,
     detailLoading,
     error,
     openChampion,
+    changeVsOpponent,
     changeDetailRole,
     backToList,
     changePatch,

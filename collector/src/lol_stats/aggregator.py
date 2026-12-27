@@ -208,6 +208,30 @@ def _build_option_list(
     return items[:limit]
 
 
+# Max options kept per category for each lane-opponent build breakdown.
+MATCHUP_BUILD_LIMITS: dict[str, int] = {"r": 6, "s": 4, "b": 4, "i": 10, "c": 6}
+
+
+def _bump(bucket: dict[Any, list[int]], option: Any, win: int) -> None:
+    entry = bucket[option]
+    entry[0] += 1
+    entry[1] += win
+
+
+def _compact_options(counts: dict[Any, list[int]], limit: int) -> list[list[int]]:
+    """Encode option counts as compact `[*key, games, wins]` rows sorted by games desc.
+
+    Matchup-level breakdowns are embedded for every lane opponent, so the compact
+    tuple form keeps per-champion JSON files small.
+    """
+    rows: list[list[int]] = []
+    for option, (games, wins) in counts.items():
+        key_part = list(option) if isinstance(option, tuple) else [option]
+        rows.append([*(int(k) for k in key_part), int(games), int(wins)])
+    rows.sort(key=lambda row: (row[-2], row[-1]), reverse=True)
+    return rows[:limit]
+
+
 def _aggregate_scope(
     conn: sqlite3.Connection,
     assets: DDragonAssets,
@@ -278,6 +302,10 @@ def _aggregate_scope(
     )
     matchup_stats: dict[tuple[int, str], dict[int, list[int]]] = defaultdict(
         lambda: defaultdict(lambda: [0, 0])
+    )
+    # Per lane-opponent build accumulators: (champ, role) -> opponent -> category -> option -> [games, wins]
+    matchup_build_stats: dict[tuple[int, str], dict[int, dict[str, dict[Any, list[int]]]]] = (
+        defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: [0, 0]))))
     )
 
     # Team-context accumulators
@@ -391,6 +419,19 @@ def _aggregate_scope(
                     ms = matchup_stats[key][int(opp_id)]
                     ms[0] += 1
                     ms[1] += win
+
+                    mb = matchup_build_stats[key][int(opp_id)]
+                    if rune_key[0] > 0:
+                        _bump(mb["r"], rune_key, win)
+                    if s1 > 0 and s2 > 0:
+                        _bump(mb["s"], normalize_spell_pair(s1, s2), win)
+                    for boot_id in boots_found:
+                        _bump(mb["b"], boot_id, win)
+                    for item_id in completed_found:
+                        _bump(mb["i"], item_id, win)
+                    if len(completed_found) >= 2:
+                        for pair in combinations(completed_found, 2):
+                            _bump(mb["c"], pair, win)
 
                 for enemy_cid in enemy_champ_ids:
                     if enemy_cid > 0:
@@ -626,6 +667,22 @@ def _aggregate_scope(
                     2,
                 )
 
+            matchup_builds_payload: dict[str, Any] = {}
+            for m in matchups_raw:
+                opp_id = m["opponentChampionId"]
+                cats = matchup_build_stats[key].get(opp_id)
+                if not cats:
+                    continue
+                matchup_builds_payload[str(opp_id)] = {
+                    "g": m["games"],
+                    "w": m["wins"],
+                    "r": _compact_options(cats.get("r", {}), MATCHUP_BUILD_LIMITS["r"]),
+                    "s": _compact_options(cats.get("s", {}), MATCHUP_BUILD_LIMITS["s"]),
+                    "b": _compact_options(cats.get("b", {}), MATCHUP_BUILD_LIMITS["b"]),
+                    "i": _compact_options(cats.get("i", {}), MATCHUP_BUILD_LIMITS["i"]),
+                    "c": _compact_options(cats.get("c", {}), MATCHUP_BUILD_LIMITS["c"]),
+                }
+
             vs_comp_payload: dict[str, Any] = {}
             for bucket in COMP_BUCKETS:
                 c_games, c_wins = comp_totals[key].get(bucket, (0, 0))
@@ -695,6 +752,7 @@ def _aggregate_scope(
                     key_formatter=lambda k: {"itemId": k},
                 ),
                 "matchups": matchups_raw,
+                "matchupBuilds": matchup_builds_payload,
                 "vsCompBuilds": vs_comp_payload,
             }
 

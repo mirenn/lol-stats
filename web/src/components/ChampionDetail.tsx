@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ChevronDown,
   ChevronUp,
   Search,
@@ -9,6 +10,7 @@ import {
   Star,
   Swords,
   Users,
+  X,
   Zap,
 } from "lucide-react";
 import type {
@@ -16,8 +18,13 @@ import type {
   AssetsJson,
   ChampionDetailJson,
   CompBucket,
+  CoreBuildStat,
+  ItemStat,
+  MatchupBuildJson,
   MatchupStat,
   Role,
+  RuneStat,
+  SpellStat,
 } from "../types/stats";
 import {
   ALL_ROLES,
@@ -38,6 +45,10 @@ interface ChampionDetailProps {
   region: string;
   activeRole: Role;
   initialCompBucket?: CompBucket | null;
+  /** Lane opponent whose head-to-head build breakdown should be shown (lolalytics-style "vs"). */
+  vsOpponentId?: number | null;
+  onChangeVsOpponent: (opponentId: number | null) => void;
+  onOpenChampion: (championId: number, role: Role, vsId: number | null) => void;
   pinned: boolean;
   onTogglePin: () => void;
   onChangeRole: (role: Role) => void;
@@ -46,6 +57,69 @@ interface ChampionDetailProps {
 }
 
 type CompFilterOption = "all" | CompBucket;
+type VsSortMode = "winrate" | "pick";
+
+interface MatchupBuildView {
+  games: number;
+  wins: number;
+  winRate: number;
+  runes: RuneStat[];
+  spells: SpellStat[];
+  boots: ItemStat[];
+  items: ItemStat[];
+  coreBuilds: CoreBuildStat[];
+}
+
+/** Bayesian prior weight (in games) pulling small-sample options toward the matchup win rate. */
+const VS_SMOOTHING_GAMES = 5;
+
+function decodeMatchupBuild(raw: MatchupBuildJson, sortMode: VsSortMode): MatchupBuildView {
+  const total = Math.max(raw.g, 1);
+  const baseRate = raw.g > 0 ? raw.w / raw.g : 0.5;
+  const rate = (w: number, g: number) => (g > 0 ? (w / g) * 100 : 0);
+  const smoothed = (w: number, g: number) =>
+    (w + VS_SMOOTHING_GAMES * baseRate) / (g + VS_SMOOTHING_GAMES);
+  function sortOptions<T extends { games: number; wins: number }>(list: T[]): T[] {
+    return [...list].sort((a, b) =>
+      sortMode === "winrate"
+        ? smoothed(b.wins, b.games) - smoothed(a.wins, a.games) || b.games - a.games
+        : b.games - a.games || b.wins - a.wins
+    );
+  }
+  const stat = (games: number, wins: number) => ({
+    games,
+    wins,
+    winRate: rate(wins, games),
+    pickRate: (games / total) * 100,
+  });
+  return {
+    games: raw.g,
+    wins: raw.w,
+    winRate: rate(raw.w, raw.g),
+    runes: sortOptions(
+      raw.r.map(([keystoneId, primaryStyleId, subStyleId, g, w]) => ({
+        keystoneId,
+        primaryStyleId,
+        subStyleId,
+        ...stat(g, w),
+      }))
+    ),
+    spells: sortOptions(
+      raw.s.map(([s1, s2, g, w]) => ({
+        spellIds: [s1, s2] as [number, number],
+        ...stat(g, w),
+      }))
+    ),
+    boots: sortOptions(raw.b.map(([itemId, g, w]) => ({ itemId, ...stat(g, w) }))),
+    items: sortOptions(raw.i.map(([itemId, g, w]) => ({ itemId, ...stat(g, w) }))),
+    coreBuilds: sortOptions(
+      raw.c.map(([i1, i2, g, w]) => ({
+        itemIds: [i1, i2] as [number, number],
+        ...stat(g, w),
+      }))
+    ),
+  };
+}
 
 function getSmoothedMatchupWinRate(m: MatchupStat, baseWinRatePct: number): number {
   if (typeof m.smoothedWinRate === "number") {
@@ -70,6 +144,9 @@ export function ChampionDetail({
   region,
   activeRole,
   initialCompBucket = null,
+  vsOpponentId = null,
+  onChangeVsOpponent,
+  onOpenChampion,
   pinned,
   onTogglePin,
   onChangeRole,
@@ -82,6 +159,7 @@ export function ChampionDetail({
   const [compFilter, setCompFilter] = useState<CompFilterOption>(
     initialCompBucket ?? "all"
   );
+  const [vsSort, setVsSort] = useState<VsSortMode>("winrate");
   const champ = assets.champions[String(detail.championId)];
   const roleStats = detail.roles[activeRole] ?? detail.roles[detail.defaultRole];
 
@@ -157,16 +235,39 @@ export function ChampionDetail({
     };
   }, [roleStats, assets.champions, matchupQuery]);
 
+  const vsChamp = vsOpponentId ? assets.champions[String(vsOpponentId)] : undefined;
+  const vsRaw =
+    vsOpponentId && roleStats ? roleStats.matchupBuilds?.[String(vsOpponentId)] : undefined;
+  const vsView = useMemo(
+    () => (vsRaw ? decodeMatchupBuild(vsRaw, vsSort) : null),
+    [vsRaw, vsSort]
+  );
+  const vsMatchupStat =
+    vsOpponentId && roleStats
+      ? roleStats.matchups.find((m) => m.opponentChampionId === vsOpponentId)
+      : undefined;
+
   if (!champ || !roleStats) {
     return null;
   }
 
+  const isVsMode = Boolean(vsView);
   const activeCompData =
-    compFilter === "all" ? null : roleStats.vsCompBuilds?.[compFilter] ?? null;
-  const displayedBoots =
-    compFilter === "all" ? roleStats.boots : activeCompData?.boots ?? [];
-  const displayedItems =
-    compFilter === "all" ? roleStats.items : activeCompData?.items ?? [];
+    isVsMode || compFilter === "all" ? null : roleStats.vsCompBuilds?.[compFilter] ?? null;
+  const displayedRunes = vsView ? vsView.runes : roleStats.runes;
+  const displayedSpells = vsView ? vsView.spells : roleStats.spells;
+  const displayedCores = vsView ? vsView.coreBuilds : roleStats.coreBuilds;
+  const displayedBoots = vsView
+    ? vsView.boots
+    : compFilter === "all"
+      ? roleStats.boots
+      : activeCompData?.boots ?? [];
+  const displayedItems = vsView
+    ? vsView.items
+    : compFilter === "all"
+      ? roleStats.items
+      : activeCompData?.items ?? [];
+  const showGames = isVsMode || compFilter !== "all";
   const partnerRole: Role = activeRole === "BOTTOM" ? "UTILITY" : "BOTTOM";
   const partnerList =
     (activeRole === "BOTTOM" || activeRole === "UTILITY") && roleStats.synergies
@@ -280,6 +381,23 @@ export function ChampionDetail({
         </div>
       </section>
 
+      {vsOpponentId && (
+        <VsMatchupBanner
+          assets={assets}
+          champName={champ.name}
+          champImage={champ.image}
+          opponentId={vsOpponentId}
+          opponentName={vsChamp?.name ?? `#${vsOpponentId}`}
+          opponentImage={vsChamp?.image}
+          view={vsView}
+          fallbackStat={vsMatchupStat}
+          sortMode={vsSort}
+          onChangeSort={setVsSort}
+          onSwap={() => onOpenChampion(vsOpponentId, activeRole, detail.championId)}
+          onClear={() => onChangeVsOpponent(null)}
+        />
+      )}
+
       {roleStats.aiGuide && (
         <AiGuideCard
           guide={roleStats.aiGuide}
@@ -295,9 +413,10 @@ export function ChampionDetail({
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
             <h2 className="mb-3 text-sm font-bold text-slate-900">
               ルーン構成（キーストーン + パス）
+              {isVsMode && <VsHeadingTag name={vsChamp?.name} />}
             </h2>
             <div className="space-y-2">
-              {roleStats.runes.slice(0, 4).map((r, idx) => {
+              {displayedRunes.slice(0, 4).map((r, idx) => {
                 const keystone = assets.runes[String(r.keystoneId)];
                 const primary = assets.runeTrees[String(r.primaryStyleId)];
                 const sub = assets.runeTrees[String(r.subStyleId)];
@@ -344,9 +463,12 @@ export function ChampionDetail({
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <h2 className="mb-3 text-sm font-bold text-slate-900">サモナースペル</h2>
+            <h2 className="mb-3 text-sm font-bold text-slate-900">
+              サモナースペル
+              {isVsMode && <VsHeadingTag name={vsChamp?.name} />}
+            </h2>
             <div className="grid gap-2 sm:grid-cols-2">
-              {roleStats.spells.slice(0, 4).map((sp, idx) => {
+              {displayedSpells.slice(0, 4).map((sp, idx) => {
                 const s1 = assets.spells[String(sp.spellIds[0])];
                 const s2 = assets.spells[String(sp.spellIds[1])];
                 return (
@@ -379,7 +501,11 @@ export function ChampionDetail({
                         {s1?.name ?? ""} + {s2?.name ?? ""}
                       </span>
                     </div>
-                    <StatRatePair winRate={sp.winRate} pickRate={sp.pickRate} />
+                    <StatRatePair
+                      winRate={sp.winRate}
+                      pickRate={sp.pickRate}
+                      games={isVsMode ? sp.games : undefined}
+                    />
                   </div>
                 );
               })}
@@ -390,8 +516,9 @@ export function ChampionDetail({
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-slate-900">
                 ブーツ & 2コアビルド（完成品組み合わせ）
+                {isVsMode && <VsHeadingTag name={vsChamp?.name} />}
               </h2>
-              {compFilter !== "all" && activeCompData && (
+              {!isVsMode && compFilter !== "all" && activeCompData && (
                 <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 ring-1 ring-blue-200">
                   {COMP_FILTER_TABS.find((t) => t.key === compFilter)?.label}:{" "}
                   {activeCompData.games}試合 · 勝率 {activeCompData.winRate.toFixed(1)}%
@@ -399,6 +526,7 @@ export function ChampionDetail({
               )}
             </div>
 
+            {!isVsMode && (
             <div className="mb-3 flex flex-wrap gap-1">
               {COMP_FILTER_TABS.map((tab) => {
                 const active = compFilter === tab.key;
@@ -427,6 +555,7 @@ export function ChampionDetail({
                 );
               })}
             </div>
+            )}
 
             {displayedBoots.length > 0 ? (
               <div className="mb-4 grid gap-2 sm:grid-cols-2">
@@ -447,7 +576,11 @@ export function ChampionDetail({
                           {item?.name ?? `Item ${boot.itemId}`}
                         </span>
                       </div>
-                      <StatRatePair winRate={boot.winRate} pickRate={boot.pickRate} />
+                      <StatRatePair
+                        winRate={boot.winRate}
+                        pickRate={boot.pickRate}
+                        games={isVsMode ? boot.games : undefined}
+                      />
                     </div>
                   );
                 })}
@@ -461,7 +594,7 @@ export function ChampionDetail({
             )}
 
             <div className="space-y-2">
-              {roleStats.coreBuilds.slice(0, 5).map((core, idx) => {
+              {displayedCores.slice(0, 5).map((core, idx) => {
                 const i1 = assets.items[String(core.itemIds[0])];
                 const i2 = assets.items[String(core.itemIds[1])];
                 return (
@@ -510,9 +643,11 @@ export function ChampionDetail({
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-slate-900">
                 主要完成アイテム（
-                {compFilter === "all"
-                  ? "採用率順"
-                  : COMP_FILTER_TABS.find((t) => t.key === compFilter)?.label}
+                {isVsMode
+                  ? `vs ${vsChamp?.name ?? ""}・${vsSort === "winrate" ? "勝率順" : "採用率順"}`
+                  : compFilter === "all"
+                    ? "採用率順"
+                    : COMP_FILTER_TABS.find((t) => t.key === compFilter)?.label}
                 ）
               </h2>
             </div>
@@ -538,7 +673,7 @@ export function ChampionDetail({
                       <StatRatePair
                         winRate={it.winRate}
                         pickRate={it.pickRate}
-                        games={compFilter !== "all" ? it.games : undefined}
+                        games={showGames ? it.games : undefined}
                       />
                     </div>
                   );
@@ -546,7 +681,7 @@ export function ChampionDetail({
               </div>
             ) : (
               <p className="rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-4 text-center text-xs text-slate-500">
-                この相手構成タイプの試合データはまだ蓄積中です（「標準」タブで通常ビルドを確認できます）。
+                この{isVsMode ? "対面" : "相手構成タイプ"}の試合データはまだ蓄積中です（「標準」タブで通常ビルドを確認できます）。
               </p>
             )}
           </div>
@@ -565,7 +700,7 @@ export function ChampionDetail({
                     <button
                       key={partner.partnerId}
                       type="button"
-                      onClick={() => onSelectOpponent(partner.partnerId, partnerRole)}
+                      onClick={() => onOpenChampion(partner.partnerId, partnerRole, null)}
                       className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-2.5 py-2 text-left transition hover:border-blue-300 hover:bg-blue-50/40"
                     >
                       <div className="flex min-w-0 items-center gap-2">
@@ -641,6 +776,8 @@ export function ChampionDetail({
                       games={m.games}
                       assets={assets}
                       onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                      onShowOwnBuild={() => onChangeVsOpponent(m.opponentChampionId)}
+                      ownBuildActive={vsOpponentId === m.opponentChampionId}
                     />
                   ))
                 )}
@@ -677,6 +814,8 @@ export function ChampionDetail({
                             games={m.games}
                             assets={assets}
                             onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                            onShowOwnBuild={() => onChangeVsOpponent(m.opponentChampionId)}
+                            ownBuildActive={vsOpponentId === m.opponentChampionId}
                           />
                         ))}
                         {hardCounters.length > INITIAL_MATCHUP_LIMIT && (
@@ -733,6 +872,8 @@ export function ChampionDetail({
                             games={m.games}
                             assets={assets}
                             onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
+                            onShowOwnBuild={() => onChangeVsOpponent(m.opponentChampionId)}
+                            ownBuildActive={vsOpponentId === m.opponentChampionId}
                           />
                         ))}
                         {easyMatchups.length > INITIAL_MATCHUP_LIMIT && (
@@ -920,6 +1061,141 @@ function AiGuideCard({
   );
 }
 
+function VsHeadingTag({ name }: { name?: string }) {
+  return (
+    <span className="ml-2 rounded-md bg-violet-50 px-1.5 py-0.5 align-middle text-[11px] font-semibold text-violet-700 ring-1 ring-violet-200">
+      vs {name ?? ""}
+    </span>
+  );
+}
+
+function VsMatchupBanner({
+  assets,
+  champName,
+  champImage,
+  opponentName,
+  opponentImage,
+  view,
+  fallbackStat,
+  sortMode,
+  onChangeSort,
+  onSwap,
+  onClear,
+}: {
+  assets: AssetsJson;
+  champName: string;
+  champImage: string;
+  opponentId: number;
+  opponentName: string;
+  opponentImage?: string;
+  view: MatchupBuildView | null;
+  fallbackStat?: MatchupStat;
+  sortMode: VsSortMode;
+  onChangeSort: (mode: VsSortMode) => void;
+  onSwap: () => void;
+  onClear: () => void;
+}) {
+  const games = view?.games ?? fallbackStat?.games ?? 0;
+  const winRate = view?.winRate ?? fallbackStat?.winRate ?? null;
+  return (
+    <section className="rounded-2xl border border-violet-200 bg-violet-50/40 p-3 shadow-xs sm:p-4">
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div className="flex items-center gap-3">
+          <img
+            src={championIconUrl(assets.version, champImage)}
+            alt={champName}
+            className="h-10 w-10 rounded-lg object-cover ring-1 ring-slate-200"
+          />
+          <span className="text-xs font-bold text-violet-600">VS</span>
+          {opponentImage ? (
+            <img
+              src={championIconUrl(assets.version, opponentImage)}
+              alt={opponentName}
+              className="h-10 w-10 rounded-lg object-cover ring-1 ring-slate-200"
+            />
+          ) : (
+            <div className="h-10 w-10 rounded-lg bg-slate-200" />
+          )}
+          <div>
+            <div className="text-sm font-bold text-slate-900">
+              {champName} vs {opponentName}
+            </div>
+            <div className="text-[11px] text-slate-600">
+              {winRate !== null ? (
+                <>
+                  対面勝率{" "}
+                  <span className={`font-semibold ${winRateTextClass(winRate)}`}>
+                    {winRate.toFixed(1)}%
+                  </span>{" "}
+                  · {games.toLocaleString()}試合
+                  {games < 30 ? " · サンプル少なめ（参考値）" : ""}
+                </>
+              ) : (
+                "対面データなし"
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {view && (
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+              {(
+                [
+                  { key: "winrate", label: "勝率順" },
+                  { key: "pick", label: "採用率順" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => onChangeSort(opt.key)}
+                  className={`rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                    sortMode === opt.key
+                      ? "bg-violet-600 text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onSwap}
+            title={`${opponentName} 視点で見る`}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-violet-300 hover:bg-violet-50"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+            視点を入れ替え
+          </button>
+          <button
+            type="button"
+            onClick={onClear}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-rose-300 hover:bg-rose-50"
+          >
+            <X className="h-3.5 w-3.5" />
+            全体ビルドに戻す
+          </button>
+        </div>
+      </div>
+      {view ? (
+        <p className="mt-2 text-[11px] text-slate-500">
+          {champName} が {opponentName} と対面した試合だけで集計したルーン・スペル・ビルドを表示しています。
+          {sortMode === "winrate"
+            ? " 勝率順は試合数の少ない選択肢を対面勝率へ補正（ベイズ平滑化）して並べています。"
+            : ""}
+        </p>
+      ) : (
+        <p className="mt-2 text-[11px] text-amber-700">
+          この対面のビルド内訳はまだ十分な試合数がないため、全体のビルドを表示しています。
+        </p>
+      )}
+    </section>
+  );
+}
+
 function KpiBox({
   label,
   value,
@@ -966,20 +1242,32 @@ function MatchupRow({
   games,
   assets,
   onClick,
+  onShowOwnBuild,
+  ownBuildActive = false,
 }: {
   opponentId: number;
   winRate: number;
   games: number;
   assets: AssetsJson;
   onClick: () => void;
+  onShowOwnBuild?: () => void;
+  ownBuildActive?: boolean;
 }) {
   const opp = assets.champions[String(opponentId)];
   if (!opp) return null;
   return (
+    <div
+      className={`flex w-full items-stretch overflow-hidden rounded-xl border transition ${
+        ownBuildActive
+          ? "border-violet-300 bg-violet-50/60"
+          : "border-slate-200/80 bg-slate-50/50 hover:border-blue-300"
+      }`}
+    >
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 px-2.5 py-1.5 text-left transition hover:border-blue-300 hover:bg-blue-50/40"
+      title={`${opp.name} の対面ビルド（vs このチャンピオン）を見る`}
+      className="flex min-w-0 flex-1 items-center justify-between px-2.5 py-1.5 text-left transition hover:bg-blue-50/40"
     >
       <div className="flex min-w-0 items-center gap-2">
         <img
@@ -1000,5 +1288,21 @@ function MatchupRow({
         </div>
       </div>
     </button>
+    {onShowOwnBuild && (
+      <button
+        type="button"
+        onClick={onShowOwnBuild}
+        title={`このチャンピオンの vs ${opp.name} ビルドを表示`}
+        aria-label={`vs ${opp.name} の自分のビルドを表示`}
+        className={`flex shrink-0 items-center border-l px-2 transition ${
+          ownBuildActive
+            ? "border-violet-200 bg-violet-600 text-white"
+            : "border-slate-200/80 text-slate-400 hover:bg-violet-50 hover:text-violet-600"
+        }`}
+      >
+        <Swords className="h-3.5 w-3.5" />
+      </button>
+    )}
+    </div>
   );
 }

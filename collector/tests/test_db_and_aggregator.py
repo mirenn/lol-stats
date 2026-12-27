@@ -143,6 +143,14 @@ def test_aggregate_computes_exact_rates_and_dedupes_bans(tmp_path: Path) -> None
     assert mid["coreBuilds"][0]["itemIds"] == [3031, 3153]
     assert mid["matchups"][0]["opponentChampionId"] == 238
 
+    # Lane-opponent specific build breakdown (compact `[*key, games, wins]` rows)
+    vs_zed = mid["matchupBuilds"]["238"]
+    assert vs_zed["g"] == 2 and vs_zed["w"] == 1
+    assert vs_zed["s"][0] == [4, 14, 2, 1]
+    assert {row[0] for row in vs_zed["i"]} == {3031, 3153}
+    assert vs_zed["c"][0][:2] == [3031, 3153]
+    assert all(row[-2] >= row[-1] for row in vs_zed["r"] + vs_zed["b"])
+
     conn.close()
 
 

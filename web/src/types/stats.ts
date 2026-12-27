@@ -132,6 +132,20 @@ export interface VsCompBuildStat {
   items: ItemStat[];
 }
 
+/**
+ * Compact build breakdown for games against one specific lane opponent.
+ * Each row is `[...key, games, wins]`.
+ */
+export interface MatchupBuildJson {
+  g: number;
+  w: number;
+  r: [keystoneId: number, primaryStyleId: number, subStyleId: number, games: number, wins: number][];
+  s: [spell1: number, spell2: number, games: number, wins: number][];
+  b: [itemId: number, games: number, wins: number][];
+  i: [itemId: number, games: number, wins: number][];
+  c: [itemId1: number, itemId2: number, games: number, wins: number][];
+}
+
 export interface AiMatchupTip {
   opponentId: number;
   opponentName: string;
@@ -168,6 +182,7 @@ export interface RoleStats {
   coreBuilds: CoreBuildStat[];
   items: ItemStat[];
   matchups: MatchupStat[];
+  matchupBuilds?: Record<string, MatchupBuildJson>;
   synergies?: SynergyPartnerStat[];
   vsCompBuilds?: Partial<Record<CompBucket, VsCompBuildStat>>;
   aiGuide?: AiChampionGuide;

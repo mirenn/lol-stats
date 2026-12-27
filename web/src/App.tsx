@@ -38,11 +38,13 @@ export default function App() {
     effectiveRegion,
     selectedChampId,
     selectedRole,
+    selectedVsId,
     championDetail,
     loading,
     detailLoading,
     error,
     openChampion,
+    changeVsOpponent,
     changeDetailRole,
     backToList,
     changePatch,
@@ -52,10 +54,11 @@ export default function App() {
   function handleOpenChampion(
     championId: number,
     role?: Role | null,
-    compBucket: CompBucket | null = null
+    compBucket: CompBucket | null = null,
+    vsId: number | null = null
   ) {
     setInitialCompBucket(compBucket);
-    openChampion(championId, role);
+    openChampion(championId, role, vsId);
   }
 
   return (
@@ -110,11 +113,16 @@ export default function App() {
             region={selectedRegion}
             activeRole={selectedRole ?? championDetail.defaultRole}
             initialCompBucket={initialCompBucket}
+            vsOpponentId={selectedVsId}
+            onChangeVsOpponent={changeVsOpponent}
             pinned={isPinned(championDetail.championId)}
             onTogglePin={() => togglePin(championDetail.championId)}
             onChangeRole={changeDetailRole}
             onBack={backToList}
-            onSelectOpponent={(oppId, role) => handleOpenChampion(oppId, role)}
+            onSelectOpponent={(oppId, role) =>
+              handleOpenChampion(oppId, role, null, championDetail.championId)
+            }
+            onOpenChampion={(id, role, vsId) => handleOpenChampion(id, role, null, vsId)}
           />
         ) : (
           <div className="space-y-4">
