@@ -18,6 +18,7 @@ const TIER_RANK: Record<Tier, number> = {
   B: 3,
   C: 2,
   D: 1,
+  "?": 0,
 };
 
 interface ChampionTableProps {
@@ -180,6 +181,7 @@ export function ChampionTable({
                     className={`inline-flex w-8 items-center justify-center rounded border px-1.5 py-0.5 text-xs font-bold ${tierBadgeClass(
                       row.tier
                     )}`}
+                    title={row.tier === "?" ? "サンプル不足（ピック率0.5%未満）のためティア対象外" : undefined}
                   >
                     {row.tier}
                   </span>

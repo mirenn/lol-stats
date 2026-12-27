@@ -1,6 +1,7 @@
 export type Role = "TOP" | "JUNGLE" | "MIDDLE" | "BOTTOM" | "UTILITY";
 export type RoleFilterValue = Role | "ALL";
-export type Tier = "S+" | "S" | "A" | "B" | "C" | "D";
+/** "?" = sample too small (role pick rate below threshold) to assign a reliable tier. */
+export type Tier = "S+" | "S" | "A" | "B" | "C" | "D" | "?";
 export type CompBucket = "heavy_ad" | "heavy_ap" | "tanky" | "assassin";
 
 export interface MetaJson {

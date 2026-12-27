@@ -139,44 +139,67 @@ def classify_team_comp_buckets(
     return buckets
 
 
+# Tier-list tuning (lolalytics-style).
+# Minimum role pick rate (% of matches) for a champion/role to receive a real tier.
+TIER_MIN_PICK_RATE = 0.5
+# Pseudo-games of the role-average win rate blended into each champion's record
+# (Bayesian shrinkage) so tiny samples cannot produce extreme win rates.
+TIER_PRIOR_GAMES = 200
+# Absolute score thresholds (≈ win-rate points above the role average).
+TIER_THRESHOLDS: tuple[tuple[float, str], ...] = (
+    (2.5, "S+"),
+    (1.5, "S"),
+    (0.5, "A"),
+    (-0.5, "B"),
+    (-1.5, "C"),
+)
+LOW_SAMPLE_TIER = "?"
+
+
 def _compute_tier_map(
     entries: list[dict[str, Any]],
     total_matches: int,
 ) -> dict[tuple[int, str], str]:
-    min_games = 1 if total_matches < 50 else min(30, max(5, int(total_matches * 0.005)))
-    eligible = [e for e in entries if e["games"] >= min_games]
-    if not eligible:
-        eligible = list(entries)
+    """Assign tiers from shrunk win rate, role pick rate and role-attributed ban rate.
 
-    scored: list[tuple[float, tuple[int, str]]] = []
-    for e in eligible:
-        score = (e["winRate"] - 50.0) * 1.4 + (e["pickRate"] * 0.45) + (e["banRate"] * 0.2)
-        scored.append((score, (e["championId"], e["role"])))
+    - Win rate is shrunk toward the role average with ``TIER_PRIOR_GAMES`` pseudo-games.
+    - Ban rate is champion-wide, so it is attributed to each role by that role's play share.
+    - Champion/roles below the sample thresholds get ``LOW_SAMPLE_TIER`` instead of a tier.
+    """
+    small_dataset = total_matches < 50
+    min_games = 1 if small_dataset else min(30, max(5, int(total_matches * 0.005)))
+    min_pick_rate = 0.0 if small_dataset else TIER_MIN_PICK_RATE
 
-    scored.sort(key=lambda item: item[0], reverse=True)
-    n = len(scored)
+    role_games: dict[str, int] = defaultdict(int)
+    role_wins: dict[str, int] = defaultdict(int)
+    champ_games: dict[int, int] = defaultdict(int)
+    for e in entries:
+        role_games[e["role"]] += e["games"]
+        role_wins[e["role"]] += e.get("wins", round(e["games"] * e["winRate"] / 100.0))
+        champ_games[e["championId"]] += e["games"]
+
     tier_map: dict[tuple[int, str], str] = {}
-
-    for idx, (_, key) in enumerate(scored):
-        pct = idx / max(n, 1)
-        if pct < 0.08:
-            tier = "S+"
-        elif pct < 0.25:
-            tier = "S"
-        elif pct < 0.50:
-            tier = "A"
-        elif pct < 0.75:
-            tier = "B"
-        elif pct < 0.90:
-            tier = "C"
-        else:
-            tier = "D"
-        tier_map[key] = tier
-
     for e in entries:
         key = (e["championId"], e["role"])
-        if key not in tier_map:
-            tier_map[key] = "C"
+        games = e["games"]
+        if games < min_games or e["pickRate"] < min_pick_rate:
+            tier_map[key] = LOW_SAMPLE_TIER
+            continue
+
+        role_avg = role_wins[e["role"]] / role_games[e["role"]] if role_games[e["role"]] else 0.5
+        wins = e.get("wins", games * e["winRate"] / 100.0)
+        shrunk_wr = (wins + TIER_PRIOR_GAMES * role_avg) / (games + TIER_PRIOR_GAMES) * 100.0
+        role_share = games / champ_games[e["championId"]] if champ_games[e["championId"]] else 0.0
+        role_ban_rate = e["banRate"] * role_share
+
+        score = (shrunk_wr - role_avg * 100.0) + e["pickRate"] * 0.1 + role_ban_rate * 0.05
+
+        tier = "D"
+        for threshold, label in TIER_THRESHOLDS:
+            if score >= threshold:
+                tier = label
+                break
+        tier_map[key] = tier
 
     return tier_map
 

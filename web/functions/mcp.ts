@@ -56,6 +56,7 @@ const TIER_RANK: Record<Tier, number> = {
   B: 3,
   C: 2,
   D: 1,
+  "?": 0,
 };
 
 const ROLE_ALIASES: Record<string, Role | "ALL"> = {

@@ -322,6 +322,8 @@ export function tierBadgeClass(tier: Tier): string {
       return "bg-orange-50 text-orange-700 border-orange-200";
     case "D":
       return "bg-rose-50 text-rose-700 border-rose-200";
+    case "?":
+      return "bg-slate-50 text-slate-400 border-slate-200 border-dashed";
   }
 }
 
