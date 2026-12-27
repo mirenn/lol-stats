@@ -1,15 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
-  Cpu,
   FileJson,
   Flame,
   Lightbulb,
-  RotateCcw,
   Sparkles,
-  Swords,
   Target,
   TrendingDown,
   Upload,
@@ -18,8 +15,6 @@ import type {
   CoachBlunder,
   CoachBucketStat,
   CoachingReportJson,
-  PpoPrediction,
-  WebModelManifestJson,
 } from "../types/coach";
 import {
   ACTION_LABELS_JA,
@@ -27,11 +22,8 @@ import {
   formatActionJa,
   formatMatchTime,
 } from "../utils/coachSampleData";
-import { loadWebPpoModel, type WebPpoModel } from "../utils/ppoInference";
-import { BrowserArenaView, type PendingDrillRequest } from "./BrowserArenaView";
 
 type BucketCategory = CoachBucketStat["category"];
-type CoachSubTab = "arena" | "review";
 
 const CATEGORY_TABS: Array<{ id: BucketCategory; label: string }> = [
   { id: "wave", label: "ウェーブ状況別" },
@@ -213,43 +205,13 @@ function ValueChart({
 }
 
 export function CoachReviewView() {
-  const [subTab, setSubTab] = useState<CoachSubTab>("arena");
   const [report, setReport] = useState<CoachingReportJson>(SAMPLE_COACHING_REPORT);
   const [isSample, setIsSample] = useState(true);
-  const [hasLiveSnapshots, setHasLiveSnapshots] = useState(false);
-  const [pendingDrill, setPendingDrill] = useState<PendingDrillRequest | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedBlunderRank, setSelectedBlunderRank] = useState<number>(1);
   const [bucketTab, setBucketTab] = useState<BucketCategory>("wave");
 
-  // Browser PPO model check (Step 1 integration)
-  const [manifest, setManifest] = useState<WebModelManifestJson | null>(null);
-  const [selectedModelId, setSelectedModelId] = useState<string>("");
-  const [loadedModel, setLoadedModel] = useState<WebPpoModel | null>(null);
-  const [modelLoading, setModelLoading] = useState(false);
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [benchResult, setBenchResult] = useState<PpoPrediction | null>(null);
-
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    fetch("/models/manifest.json")
-      .then((res) => (res.ok ? (res.json() as Promise<WebModelManifestJson>) : null))
-      .then((data) => {
-        if (!active || !data || !Array.isArray(data.models) || data.models.length === 0) {
-          return;
-        }
-        setManifest(data);
-        setSelectedModelId(data.models[0].id);
-      })
-      .catch(() => {
-        // Manifest not exported yet — UI will show export command
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const selectedBlunder = useMemo(
     () =>
@@ -283,87 +245,10 @@ export function CoachReviewView() {
     }
   }
 
-  async function handleRunBrowserInference() {
-    if (!manifest || !selectedModelId) return;
-    const entry = manifest.models.find((m) => m.id === selectedModelId);
-    if (!entry) return;
-
-    setModelLoading(true);
-    setModelError(null);
-    try {
-      let model = loadedModel;
-      if (!model || model.meta.champion !== entry.champion) {
-        model = await loadWebPpoModel(`/models/${entry.file}`);
-        setLoadedModel(model);
-      }
-      const zeroObs = new Float32Array(model.meta.obs_dim);
-      const mask = new Array<boolean>(model.meta.num_actions).fill(true);
-      const pred = model.predict(zeroObs, mask);
-      setBenchResult(pred);
-    } catch (err) {
-      setModelError(err instanceof Error ? err.message : "推論テストに失敗しました");
-    } finally {
-      setModelLoading(false);
-    }
-  }
-
   const { summary } = report.match;
 
   return (
     <div className="space-y-5">
-      {/* Sub-navigation: Browser Arena vs Coach Review */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
-          <button
-            type="button"
-            onClick={() => setSubTab("arena")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              subTab === "arena"
-                ? "bg-blue-600 text-white shadow-xs"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            }`}
-          >
-            <Swords className="h-3.5 w-3.5" />
-            ブラウザで AI と対戦
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("review")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
-              subTab === "review"
-                ? "bg-blue-600 text-white shadow-xs"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            }`}
-          >
-            <Activity className="h-3.5 w-3.5" />
-            振り返り・悪手分析
-          </button>
-        </div>
-        {hasLiveSnapshots && (
-          <span className="text-[11px] font-medium text-emerald-700">
-            直前のブラウザ対戦スナップショット保持中（悪手からのやり直しドリル可）
-          </span>
-        )}
-      </div>
-
-      {/* Keep BrowserArenaView mounted so Pyodide session & snapshots persist across sub-tabs */}
-      <div className={subTab === "arena" ? "block" : "hidden"}>
-        <BrowserArenaView
-          manifest={manifest}
-          pendingDrill={pendingDrill}
-          onDrillConsumed={() => setPendingDrill(null)}
-          onMatchFinished={(newReport, hasSnaps) => {
-            setReport(newReport);
-            setIsSample(false);
-            setHasLiveSnapshots(hasSnaps);
-            setSelectedBlunderRank(newReport.blunders[0]?.rank ?? 1);
-            setSubTab("review");
-          }}
-        />
-      </div>
-
-      {subTab === "review" && (
-        <div className="space-y-5">
       {/* Header & File Upload Bar */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -383,7 +268,7 @@ export function CoachReviewView() {
               )}
             </div>
             <p className="text-xs text-slate-500">
-              強化学習モデル（Actor + Critic）の評価値推移から「悪手ポイント」と「局面別の癖」を抽出し、次の試合で直すポイントを可視化します。
+              ローカルの 3D 対戦（play_vs_ai.py）等で出力した振り返り JSON を読み込み、強化学習モデル（Actor + Critic）の評価値推移から「悪手ポイント」と「局面別の癖」を可視化します。
             </p>
           </div>
 
@@ -698,25 +583,6 @@ export function CoachReviewView() {
                       {selectedBlunder.advice}
                     </span>
                   </div>
-                  {hasLiveSnapshots && (
-                    <div className="pt-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPendingDrill({
-                            id: Date.now(),
-                            targetT: selectedBlunder.t,
-                            origDrop: selectedBlunder.valueDrop,
-                          });
-                          setSubTab("arena");
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        この場面（{formatMatchTime(selectedBlunder.t)}）から 15 秒間やり直す（ドリル）
-                      </button>
-                    </div>
-                  )}
                 </div>
               </div>
             )}
@@ -804,90 +670,6 @@ export function CoachReviewView() {
           </table>
         </div>
       </section>
-
-      {/* Step 1: Browser PPO Model Runtime Check */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Cpu className="h-4 w-4 text-blue-600" />
-            <h3 className="text-sm font-bold text-slate-900">
-              ブラウザ内 AI モデル推論エンジン（Step 1 動作確認）
-            </h3>
-          </div>
-          {manifest ? (
-            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-              {manifest.models.length} モデル検出済み
-            </span>
-          ) : (
-            <span className="rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
-              未エクスポート
-            </span>
-          )}
-        </div>
-
-        {manifest ? (
-          <div className="mt-3 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={selectedModelId}
-                onChange={(e) => {
-                  setSelectedModelId(e.target.value);
-                  setBenchResult(null);
-                }}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
-              >
-                {manifest.models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.champion} ({m.sim_version}, {m.size_kb} KB, obs={m.obs_dim})
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={modelLoading}
-                onClick={handleRunBrowserInference}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {modelLoading ? "読み込み中..." : "ブラウザ上で推論テストを実行"}
-              </button>
-            </div>
-
-            {modelError && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                {modelError}
-              </div>
-            )}
-
-            {benchResult && (
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3 text-xs text-slate-800">
-                <div className="font-semibold text-emerald-900">
-                  推論成功（{benchResult.latencyMs.toFixed(2)} ms / サーバー通信なし）
-                </div>
-                <div className="mt-1">
-                  最有力行動:{" "}
-                  <span className="font-bold">
-                    {formatActionJa(benchResult.actionName)}
-                  </span>{" "}
-                  ({(benchResult.topActions[0]?.prob * 100).toFixed(1)}%) · Critic 評価値 V ={" "}
-                  <span className="font-bold">{benchResult.value.toFixed(4)}</span>
-                </div>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-            <p>
-              まだブラウザ用モデルが <code className="rounded bg-white px-1 py-0.5 text-slate-800">web/public/models/</code> に書き出されていません。ローカルで次のコマンドを実行すると、学習済みモデルがブラウザ内で直接推論できるようになります。
-            </p>
-            <pre className="mt-2 overflow-x-auto rounded-lg bg-slate-900 p-2.5 text-[11px] text-slate-100">
-              cd research{"\n"}
-              uv run python export_web_model.py --dir outputs/gce_v3_universal_rebal_r2
-            </pre>
-          </div>
-        )}
-      </section>
-        </div>
-      )}
     </div>
   );
 }

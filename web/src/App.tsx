@@ -177,7 +177,7 @@ export default function App() {
                   }`}
                 >
                   <GraduationCap className="h-3.5 w-3.5" />
-                  対戦・振り返り
+                  振り返り・悪手分析
                 </button>
               </nav>
 

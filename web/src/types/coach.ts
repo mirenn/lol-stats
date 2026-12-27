@@ -1,67 +1,7 @@
-export interface WebMlpLayer {
-  in: number;
-  out: number;
-  activation: "tanh" | "relu" | "elu" | "gelu" | "silu" | "leaky_relu" | "none";
-  weight_b64: string;
-  bias_b64: string;
-}
-
-export interface WebPpoModelJson {
-  format: "lol_stats_ppo_mlp_v1";
-  champion: string;
-  source_file: string;
-  sim_version: string;
-  exported_at: string;
-  dtype: "float16" | "float32";
-  obs_dim: number;
-  base_obs_dim: number;
-  frame_stack: number;
-  num_actions: number;
-  action_names: string[];
-  shared_layers: WebMlpLayer[];
-  policy_layers: WebMlpLayer[];
-  value_layers: WebMlpLayer[];
-  verification?: {
-    samples: number;
-    max_logit_abs_err: number;
-    max_value_abs_err: number;
-    argmax_match_rate: number;
-  };
-}
-
-export interface WebModelManifestEntry {
-  id: string;
-  champion: string;
-  file: string;
-  size_kb: number;
-  obs_dim: number;
-  frame_stack: number;
-  num_actions: number;
-  dtype: "float16" | "float32";
-  sim_version: string;
-}
-
-export interface WebModelManifestJson {
-  generated_at: string;
-  source_dir: string;
-  sim_version: string;
-  models: WebModelManifestEntry[];
-}
-
 export interface ActionProb {
   action: number;
   name: string;
   prob: number;
-}
-
-export interface PpoPrediction {
-  action: number;
-  actionName: string;
-  probs: number[];
-  logits: number[];
-  value: number;
-  topActions: ActionProb[];
-  latencyMs: number;
 }
 
 export interface CoachTimelinePoint {
