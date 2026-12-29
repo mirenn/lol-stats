@@ -9,12 +9,16 @@ import type {
 } from "../types/stats";
 import { ALL_ROLES, buildDataPath } from "../utils/search";
 
+export type MainTab = "tier" | "duos" | "draft" | "coach";
+const VALID_TABS: readonly MainTab[] = ["tier", "duos", "draft", "coach"];
+
 interface UrlSelection {
   patch: string | null;
   region: string | null;
   champId: number | null;
   role: Role | null;
   vsId?: number | null;
+  tab: MainTab;
 }
 
 function readUrlSelection(): UrlSelection {
@@ -24,21 +28,28 @@ function readUrlSelection(): UrlSelection {
   const champRaw = params.get("champ");
   const roleRaw = params.get("role");
   const vsRaw = params.get("vs");
+  const tabRaw = params.get("tab");
   const region = regionRaw && regionRaw.trim() ? regionRaw.trim().toUpperCase() : null;
   const champId = champRaw && /^\d+$/.test(champRaw) ? Number(champRaw) : null;
   const role =
     roleRaw && ALL_ROLES.includes(roleRaw as Role) ? (roleRaw as Role) : null;
   const vsId = champId && vsRaw && /^\d+$/.test(vsRaw) ? Number(vsRaw) : null;
-  return { patch, region, champId, role, vsId };
+  const tab: MainTab =
+    tabRaw && VALID_TABS.includes(tabRaw as MainTab) ? (tabRaw as MainTab) : "tier";
+  return { patch, region, champId, role, vsId, tab };
 }
 
 function writeUrlSelection(selection: UrlSelection, replace = false): void {
   const params = new URLSearchParams();
   if (selection.patch) params.set("patch", selection.patch);
   if (selection.region && selection.region !== "ALL") params.set("region", selection.region);
-  if (selection.champId) params.set("champ", String(selection.champId));
-  if (selection.role) params.set("role", selection.role);
-  if (selection.champId && selection.vsId) params.set("vs", String(selection.vsId));
+  if (selection.champId) {
+    params.set("champ", String(selection.champId));
+    if (selection.role) params.set("role", selection.role);
+    if (selection.vsId) params.set("vs", String(selection.vsId));
+  } else if (selection.tab && selection.tab !== "tier") {
+    params.set("tab", selection.tab);
+  }
   const query = params.toString();
   const nextUrl = query ? `${window.location.pathname}?${query}` : window.location.pathname;
   if (replace) {
@@ -66,6 +77,7 @@ export function useStatsData(preferredRole: RoleFilterValue) {
   const [selectedVsId, setSelectedVsId] = useState<number | null>(
     initialUrl.current.vsId ?? null
   );
+  const [activeTab, setActiveTab] = useState<MainTab>(initialUrl.current.tab);
   const [championDetail, setChampionDetail] = useState<ChampionDetailJson | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
@@ -221,11 +233,30 @@ export function useStatsData(preferredRole: RoleFilterValue) {
       setSelectedChampId(next.champId);
       setSelectedRole(next.role);
       setSelectedVsId(next.vsId ?? null);
+      setActiveTab(next.tab);
       setError(null);
     }
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  const changeTab = useCallback(
+    (tab: MainTab) => {
+      setError(null);
+      setActiveTab(tab);
+      setSelectedChampId(null);
+      setSelectedRole(null);
+      setSelectedVsId(null);
+      writeUrlSelection({
+        patch: selectedPatch,
+        region: selectedRegion,
+        champId: null,
+        role: null,
+        tab,
+      });
+    },
+    [selectedPatch, selectedRegion]
+  );
 
   const openChampion = useCallback(
     (championId: number, role?: Role | null, vsId?: number | null) => {
@@ -239,10 +270,11 @@ export function useStatsData(preferredRole: RoleFilterValue) {
         champId: championId,
         role: role ?? null,
         vsId: vsId ?? null,
+        tab: activeTab,
       });
       window.scrollTo({ top: 0, behavior: "smooth" });
     },
-    [selectedPatch, selectedRegion]
+    [selectedPatch, selectedRegion, activeTab]
   );
 
   const changeVsOpponent = useCallback(
@@ -255,11 +287,12 @@ export function useStatsData(preferredRole: RoleFilterValue) {
           champId: selectedChampId,
           role: selectedRole,
           vsId,
+          tab: activeTab,
         },
         true
       );
     },
-    [selectedPatch, selectedRegion, selectedChampId, selectedRole]
+    [selectedPatch, selectedRegion, selectedChampId, selectedRole, activeTab]
   );
 
   const changeDetailRole = useCallback(
@@ -273,11 +306,12 @@ export function useStatsData(preferredRole: RoleFilterValue) {
           region: selectedRegion,
           champId: selectedChampId,
           role,
+          tab: activeTab,
         },
         true
       );
     },
-    [selectedPatch, selectedRegion, selectedChampId]
+    [selectedPatch, selectedRegion, selectedChampId, activeTab]
   );
 
   const backToList = useCallback(() => {
@@ -290,8 +324,9 @@ export function useStatsData(preferredRole: RoleFilterValue) {
       region: selectedRegion,
       champId: null,
       role: null,
+      tab: activeTab,
     });
-  }, [selectedPatch, selectedRegion]);
+  }, [selectedPatch, selectedRegion, activeTab]);
 
   const changePatch = useCallback(
     (patch: string) => {
@@ -309,9 +344,10 @@ export function useStatsData(preferredRole: RoleFilterValue) {
         champId: selectedChampId,
         role: selectedRole,
         vsId: selectedVsId,
+        tab: activeTab,
       });
     },
-    [meta, selectedRegion, selectedChampId, selectedRole, selectedVsId]
+    [meta, selectedRegion, selectedChampId, selectedRole, selectedVsId, activeTab]
   );
 
   const changeRegion = useCallback(
@@ -324,9 +360,10 @@ export function useStatsData(preferredRole: RoleFilterValue) {
         champId: selectedChampId,
         role: selectedRole,
         vsId: selectedVsId,
+        tab: activeTab,
       });
     },
-    [selectedPatch, selectedChampId, selectedRole, selectedVsId]
+    [selectedPatch, selectedChampId, selectedRole, selectedVsId, activeTab]
   );
 
   return {
@@ -339,10 +376,12 @@ export function useStatsData(preferredRole: RoleFilterValue) {
     selectedChampId,
     selectedRole,
     selectedVsId,
+    activeTab,
     championDetail,
     loading,
     detailLoading,
     error,
+    changeTab,
     openChampion,
     changeVsOpponent,
     changeDetailRole,

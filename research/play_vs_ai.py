@@ -98,9 +98,10 @@ def _resolve_coach_model_path(explicit: Path | None, ai_model: Path | None, huma
     search_dirs: list[Path] = []
     if ai_model is not None and ai_model.parent.is_dir():
         search_dirs.append(ai_model.parent)
-    default_dir = RESEARCH_DIR / "outputs" / "gce_v3_universal_rebal_r2"
-    if default_dir.is_dir():
-        search_dirs.append(default_dir)
+    for dir_name in ("gce_v3_all10", "gce_v3_universal_rebal_r2"):
+        cand_dir = RESEARCH_DIR / "outputs" / dir_name
+        if cand_dir.is_dir():
+            search_dirs.append(cand_dir)
     for d in search_dirs:
         for fname in fnames:
             cand = d / fname

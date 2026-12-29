@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BarChart3, GraduationCap, Swords, Users } from "lucide-react";
 import { BotDuoView } from "./components/BotDuoView";
 import { ChampionDetail } from "./components/ChampionDetail";
@@ -11,14 +11,19 @@ import { PinnedBar } from "./components/PinnedBar";
 import { RoleFilter } from "./components/RoleFilter";
 import { SampleBanner } from "./components/SampleBanner";
 import { useFavorites } from "./hooks/useFavorites";
-import { useStatsData } from "./hooks/useStatsData";
+import { useStatsData, type MainTab } from "./hooks/useStatsData";
 import type { CompBucket, Role } from "./types/stats";
+import { ROLE_SHORT_LABELS } from "./utils/search";
 
-type MainTab = "tier" | "duos" | "draft" | "coach";
+const TAB_TITLES: Record<MainTab, string> = {
+  tier: "LoL Stats JP - 超軽量ビルド・相性サイト",
+  duos: "ボット相性 (ADC×SUP) - LoL Stats JP",
+  draft: "ドラフト・対構成相談 - LoL Stats JP",
+  coach: "振り返り・悪手分析 - LoL Stats JP",
+};
 
 export default function App() {
   const [searchQuery, setSearchQuery] = useState("");
-  const [mainTab, setMainTab] = useState<MainTab>("tier");
   const [initialCompBucket, setInitialCompBucket] = useState<CompBucket | null>(null);
 
   const {
@@ -39,10 +44,12 @@ export default function App() {
     selectedChampId,
     selectedRole,
     selectedVsId,
+    activeTab: mainTab,
     championDetail,
     loading,
     detailLoading,
     error,
+    changeTab,
     openChampion,
     changeVsOpponent,
     changeDetailRole,
@@ -50,6 +57,24 @@ export default function App() {
     changePatch,
     changeRegion,
   } = useStatsData(preferredRole);
+
+  useEffect(() => {
+    if (selectedChampId && assets) {
+      const champ = assets.champions[String(selectedChampId)];
+      const vsChamp = selectedVsId ? assets.champions[String(selectedVsId)] : undefined;
+      const role = selectedRole ?? championDetail?.defaultRole;
+      const roleTag = role ? ` (${ROLE_SHORT_LABELS[role]})` : "";
+      if (champ && vsChamp) {
+        document.title = `${champ.name} vs ${vsChamp.name}${roleTag} - LoL Stats JP`;
+        return;
+      }
+      if (champ) {
+        document.title = `${champ.name}${roleTag} ビルド・相性 - LoL Stats JP`;
+        return;
+      }
+    }
+    document.title = TAB_TITLES[mainTab];
+  }, [selectedChampId, selectedVsId, selectedRole, championDetail, assets, mainTab]);
 
   function handleOpenChampion(
     championId: number,
@@ -74,10 +99,11 @@ export default function App() {
         onSearchChange={setSearchQuery}
         onPatchChange={changePatch}
         onRegionChange={changeRegion}
-        onSelectChampion={(id, role) => handleOpenChampion(id, role)}
+        onSelectChampion={(id, role, vsId) =>
+          handleOpenChampion(id, role, null, vsId ?? null)
+        }
         onGoHome={() => {
-          setMainTab("tier");
-          backToList();
+          changeTab("tier");
         }}
       />
 
@@ -133,7 +159,7 @@ export default function App() {
               >
                 <button
                   type="button"
-                  onClick={() => setMainTab("tier")}
+                  onClick={() => changeTab("tier")}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                     mainTab === "tier"
                       ? "bg-blue-600 text-white shadow-xs"
@@ -145,7 +171,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMainTab("duos")}
+                  onClick={() => changeTab("duos")}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                     mainTab === "duos"
                       ? "bg-blue-600 text-white shadow-xs"
@@ -157,7 +183,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMainTab("draft")}
+                  onClick={() => changeTab("draft")}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                     mainTab === "draft"
                       ? "bg-blue-600 text-white shadow-xs"
@@ -169,7 +195,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMainTab("coach")}
+                  onClick={() => changeTab("coach")}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                     mainTab === "coach"
                       ? "bg-blue-600 text-white shadow-xs"

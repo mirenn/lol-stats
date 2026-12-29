@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   ArrowLeftRight,
+  Check,
   ChevronDown,
   ChevronUp,
+  Link2,
   Search,
   ShieldAlert,
   Sparkles,
@@ -88,6 +90,7 @@ export function ChampionDetail({
   const [matchupQuery, setMatchupQuery] = useState("");
   const [vsPickerQuery, setVsPickerQuery] = useState("");
   const [vsPickerOpen, setVsPickerOpen] = useState(false);
+  const [urlCopied, setUrlCopied] = useState(false);
   const [showAllHardCounters, setShowAllHardCounters] = useState(false);
   const [showAllEasyMatchups, setShowAllEasyMatchups] = useState(false);
   const [compFilter, setCompFilter] = useState<CompFilterOption>(
@@ -206,6 +209,16 @@ export function ChampionDetail({
     vsOpponentId && roleStats?.aiGuide?.counterTips
       ? roleStats.aiGuide.counterTips.find((t) => t.opponentId === vsOpponentId)?.tip ?? null
       : null;
+
+  function handleCopyShareUrl() {
+    const url = window.location.href;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).then(() => {
+        setUrlCopied(true);
+        window.setTimeout(() => setUrlCopied(false), 2000);
+      });
+    }
+  }
 
   function handleSelectVsOpponent(opponentId: number | null, scrollToTop = false) {
     onChangeVsOpponent(opponentId);
@@ -328,6 +341,24 @@ export function ChampionDetail({
                     }`}
                   />
                   {pinned ? "ピン済" : "ピン留め"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyShareUrl}
+                  title="現在のビルドURLをクリップボードにコピー"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50/40"
+                >
+                  {urlCopied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <span className="text-emerald-700">コピー済</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="h-3.5 w-3.5 text-slate-400" />
+                      共有
+                    </>
+                  )}
                 </button>
               </div>
               <p className="mt-0.5 text-xs text-slate-500">

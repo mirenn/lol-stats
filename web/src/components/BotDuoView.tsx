@@ -25,8 +25,23 @@ export function BotDuoView({ patch, region, assets, onSelectChampion }: BotDuoVi
 
   const [query, setQuery] = useState("");
   const [minGames, setMinGames] = useState<number>(1);
+  const minGamesTouchedRef = useRef<boolean>(false);
   const [sortField, setSortField] = useState<DuoSortField>("smoothedWinRate");
   const [sortDesc, setSortDesc] = useState<boolean>(true);
+
+  const minGamesPresets = useMemo(() => {
+    const total = data?.totalMatches ?? 0;
+    if (total >= 5000) return [1, 10, 30, 100];
+    if (total >= 500) return [1, 5, 15, 50];
+    return [1, 2, 5];
+  }, [data?.totalMatches]);
+
+  useEffect(() => {
+    if (!data || minGamesTouchedRef.current) return;
+    const total = data.totalMatches;
+    const autoMin = total >= 5000 ? 30 : total >= 500 ? 15 : 1;
+    setMinGames(autoMin);
+  }, [data]);
 
   useEffect(() => {
     const cacheKey = `${patch}:${region}`;
@@ -152,11 +167,14 @@ export function BotDuoView({ patch, region, assets, onSelectChampion }: BotDuoVi
           </div>
 
           <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
-            {[1, 2, 5].map((n) => (
+            {minGamesPresets.map((n) => (
               <button
                 key={n}
                 type="button"
-                onClick={() => setMinGames(n)}
+                onClick={() => {
+                  minGamesTouchedRef.current = true;
+                  setMinGames(n);
+                }}
                 className={`rounded-md px-2 py-1 font-medium transition ${
                   minGames === n
                     ? "bg-blue-600 text-white"
@@ -185,6 +203,7 @@ export function BotDuoView({ patch, region, assets, onSelectChampion }: BotDuoVi
                   <button
                     type="button"
                     onClick={() => handleSort("smoothedWinRate")}
+                    title="試合数の少ないデュオを50%方向へベイズ平滑化した安定勝率スコア"
                     className="inline-flex items-center gap-1 font-semibold hover:text-slate-800"
                   >
                     おすすめスコア {renderSortIcon("smoothedWinRate")}
@@ -194,6 +213,7 @@ export function BotDuoView({ patch, region, assets, onSelectChampion }: BotDuoVi
                   <button
                     type="button"
                     onClick={() => handleSort("synergyDelta")}
+                    title="ADC単体勝率とSUP単体勝率から予測される期待勝率に対する上乗せ幅"
                     className="inline-flex items-center gap-1 font-semibold hover:text-slate-800"
                   >
                     シナジー補正 {renderSortIcon("synergyDelta")}
