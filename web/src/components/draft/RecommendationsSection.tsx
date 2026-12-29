@@ -6,7 +6,7 @@ import {
   tierBadgeClass,
   winRateTextClass,
 } from "../../utils/search";
-import type { DraftRecommendation } from "./constants";
+import type { DraftRecommendation, EstimatedLaneOpponent } from "./constants";
 
 interface RecommendationsSectionProps {
   myRole: Role;
@@ -18,10 +18,12 @@ interface RecommendationsSectionProps {
   enemyCount: number;
   allyCount: number;
   primaryBucket: CompBucket | null;
+  primaryLaneOpponent?: EstimatedLaneOpponent | null;
   onSelectChampion: (
     championId: number,
     role: Role,
-    compBucket?: CompBucket | null
+    compBucket?: CompBucket | null,
+    vsId?: number | null
   ) => void;
 }
 
@@ -35,6 +37,7 @@ export function RecommendationsSection({
   enemyCount,
   allyCount,
   primaryBucket,
+  primaryLaneOpponent = null,
   onSelectChampion,
 }: RecommendationsSectionProps) {
   return (
@@ -157,11 +160,18 @@ export function RecommendationsSection({
                     <button
                       type="button"
                       onClick={() =>
-                        onSelectChampion(entry.championId, myRole, primaryBucket)
+                        onSelectChampion(
+                          entry.championId,
+                          myRole,
+                          primaryBucket,
+                          primaryLaneOpponent?.id ?? null
+                        )
                       }
                       className="shrink-0 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-blue-700"
                     >
-                      ビルド・対策を見る
+                      {primaryLaneOpponent
+                        ? `vs ${primaryLaneOpponent.name} ビルド`
+                        : "ビルド・対策を見る"}
                     </button>
                   </div>
                 </div>

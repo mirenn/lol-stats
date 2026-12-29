@@ -42,11 +42,19 @@ export function ChampionTable({
 }: ChampionTableProps) {
   const [sortField, setSortField] = useState<SortField>("tier");
   const [sortDesc, setSortDesc] = useState<boolean>(true);
+  const [hideLowSample, setHideLowSample] = useState<boolean>(true);
 
-  const filteredAndSorted = useMemo(() => {
+  const { filteredAndSorted, lowSampleCount, hasRatedRows } = useMemo(() => {
     const hasQuery = searchQuery.trim().length > 0;
-    const scored = rows
-      .filter((row) => roleFilter === "ALL" || row.role === roleFilter)
+    const roleRows = rows.filter(
+      (row) => roleFilter === "ALL" || row.role === roleFilter
+    );
+    const lowCount = roleRows.filter((row) => row.tier === "?").length;
+    const ratedExist = lowCount < roleRows.length;
+    const shouldHideLow = hideLowSample && !hasQuery && ratedExist;
+
+    const scored = roleRows
+      .filter((row) => !shouldHideLow || row.tier !== "?")
       .map((row) => {
         const champ = assets.champions[String(row.championId)];
         if (!champ) return null;
@@ -75,8 +83,12 @@ export function ChampionTable({
       return sortDesc ? -diff : diff;
     });
 
-    return scored.map((item) => item.row);
-  }, [rows, assets, roleFilter, searchQuery, sortField, sortDesc]);
+    return {
+      filteredAndSorted: scored.map((item) => item.row),
+      lowSampleCount: lowCount,
+      hasRatedRows: ratedExist,
+    };
+  }, [rows, assets, roleFilter, searchQuery, sortField, sortDesc, hideLowSample]);
 
   function handleSort(field: SortField) {
     if (sortField === field) {
@@ -107,7 +119,28 @@ export function ChampionTable({
   }
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+      {lowSampleCount > 0 && hasRatedRows && !searchQuery.trim() && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 text-xs text-slate-500">
+          <span>
+            表示中: <strong className="font-semibold text-slate-700">{filteredAndSorted.length}</strong>件
+          </span>
+          <button
+            type="button"
+            onClick={() => setHideLowSample((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+              hideLowSample
+                ? "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            {hideLowSample
+              ? `サンプル不足 (?) を除外中（${lowSampleCount}件を表示）`
+              : `サンプル不足 (?) も表示中（${lowSampleCount}件を隠す）`}
+          </button>
+        </div>
+      )}
+      <div className="overflow-x-auto">
       <table className="w-full border-collapse text-left text-sm">
         <thead>
           <tr className="border-b border-slate-200 bg-slate-50/90 text-xs uppercase tracking-wider text-slate-500">
@@ -241,6 +274,7 @@ export function ChampionTable({
           })}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

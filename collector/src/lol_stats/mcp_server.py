@@ -12,12 +12,14 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver import MCPServer
 
+from .aggregator import DAMAGE_TYPE_OVERRIDES
 from .config import find_repo_root
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://lol-stats-jp.pages.dev/data"
 DEFAULT_CACHE_TTL_SECONDS = 600.0
+VS_SMOOTHING_GAMES = 5.0
 
 TIER_RANK: dict[str, int] = {
     "S+": 6,
@@ -26,7 +28,90 @@ TIER_RANK: dict[str, int] = {
     "B": 3,
     "C": 2,
     "D": 1,
+    "?": 0,
 }
+
+TANK_KEYS: frozenset[str] = frozenset(
+    {
+        "Alistar",
+        "Amumu",
+        "Blitzcrank",
+        "Braum",
+        "Chogath",
+        "DrMundo",
+        "Galio",
+        "KSante",
+        "Leona",
+        "Malphite",
+        "Maokai",
+        "Nautilus",
+        "Nunu",
+        "Ornn",
+        "Poppy",
+        "Rammus",
+        "Rell",
+        "Sejuani",
+        "Shen",
+        "Singed",
+        "Sion",
+        "Skarner",
+        "TahmKench",
+        "Taric",
+        "Thresh",
+        "Zac",
+    }
+)
+
+BRUISER_KEYS: frozenset[str] = frozenset(
+    {
+        "Aatrox",
+        "Ambessa",
+        "Briar",
+        "Camille",
+        "Darius",
+        "Fiora",
+        "Garen",
+        "Gnar",
+        "Gragas",
+        "Gwen",
+        "Hecarim",
+        "Illaoi",
+        "Irelia",
+        "JarvanIV",
+        "Jax",
+        "Kayn",
+        "Kled",
+        "LeeSin",
+        "MonkeyKing",
+        "Mordekaiser",
+        "Nasus",
+        "Nocturne",
+        "Olaf",
+        "Pantheon",
+        "RekSai",
+        "Renekton",
+        "Rengar",
+        "Riven",
+        "Rumble",
+        "Sett",
+        "Shyvana",
+        "Swain",
+        "Sylas",
+        "Trundle",
+        "Tryndamere",
+        "Udyr",
+        "Urgot",
+        "Vi",
+        "Viego",
+        "Volibear",
+        "Warwick",
+        "XinZhao",
+        "Yasuo",
+        "Yone",
+        "Yorick",
+        "Zaahen",
+    }
+)
 
 ROLE_ALIASES: dict[str, str] = {
     "ALL": "ALL",
@@ -426,12 +511,147 @@ def query_patch_overview(
     }
 
 
+def _get_champion_profile(champ_meta: dict[str, Any]) -> dict[str, Any]:
+    tags = [str(t) for t in (champ_meta.get("tags") or [])]
+    key = str(champ_meta.get("key") or "")
+    damage_type = DAMAGE_TYPE_OVERRIDES.get(key) or champ_meta.get("damageType") or "MIXED"
+    is_tank = (key in TANK_KEYS) or (bool(champ_meta.get("isTank")) and key not in BRUISER_KEYS)
+    is_assassin = bool(champ_meta.get("isAssassin")) or ("Assassin" in tags)
+    if is_tank:
+        frontline_tier = "tank"
+    elif key in BRUISER_KEYS or "Fighter" in tags:
+        frontline_tier = "bruiser"
+    else:
+        frontline_tier = "backline"
+    return {
+        "damageType": damage_type,
+        "frontlineTier": frontline_tier,
+        "isTank": is_tank,
+        "isAssassin": is_assassin,
+    }
+
+
+def _get_smoothed_matchup_wr(matchup: dict[str, Any], base_win_rate_pct: float) -> float:
+    raw = matchup.get("smoothedWinRate")
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    games = int(matchup.get("games", 0))
+    wins = int(matchup.get("wins", 0))
+    return ((wins + 10.0 * (base_win_rate_pct / 100.0)) / (games + 10.0)) * 100.0
+
+
+def _rank_matchups(
+    matchups: list[dict[str, Any]],
+    role_games: int,
+    base_win_rate_pct: float,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    min_ranking_games = 10 if role_games >= 300 else (5 if role_games >= 100 else 3)
+    min_eligible = [m for m in matchups if int(m.get("games", 0)) >= min_ranking_games]
+    eligible = min_eligible if len(min_eligible) >= 4 else matchups
+
+    hard_counters = sorted(
+        (m for m in eligible if float(m.get("winRate", 0.0)) < 50.0),
+        key=lambda m: (_get_smoothed_matchup_wr(m, base_win_rate_pct), -int(m.get("games", 0))),
+    )
+    favorable = sorted(
+        (m for m in eligible if float(m.get("winRate", 0.0)) >= 50.0),
+        key=lambda m: (-_get_smoothed_matchup_wr(m, base_win_rate_pct), -int(m.get("games", 0))),
+    )
+    return hard_counters, favorable
+
+
+def _decode_matchup_build(
+    raw: dict[str, Any],
+    sort_mode: str,
+) -> dict[str, Any]:
+    total_games = int(raw.get("g", 0))
+    total_wins = int(raw.get("w", 0))
+    denom = max(total_games, 1)
+    base_rate = (total_wins / total_games) if total_games > 0 else 0.5
+
+    def _rate(w: int, g: int) -> float:
+        return round((w / g) * 100.0, 2) if g > 0 else 0.0
+
+    def _smoothed(w: int, g: int) -> float:
+        return (w + VS_SMOOTHING_GAMES * base_rate) / (g + VS_SMOOTHING_GAMES)
+
+    def _sort_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if sort_mode == "winrate":
+            return sorted(
+                rows,
+                key=lambda x: (_smoothed(x["wins"], x["games"]), x["games"]),
+                reverse=True,
+            )
+        return sorted(rows, key=lambda x: (x["games"], x["wins"]), reverse=True)
+
+    def _stat(g: int, w: int) -> dict[str, Any]:
+        return {
+            "games": g,
+            "wins": w,
+            "winRate": _rate(w, g),
+            "pickRate": round((g / denom) * 100.0, 2),
+        }
+
+    runes = _sort_rows(
+        [
+            {
+                "keystoneId": int(row[0]),
+                "primaryStyleId": int(row[1]),
+                "subStyleId": int(row[2]),
+                **_stat(int(row[3]), int(row[4])),
+            }
+            for row in raw.get("r", [])
+        ]
+    )
+    spells = _sort_rows(
+        [
+            {
+                "spellIds": [int(row[0]), int(row[1])],
+                **_stat(int(row[2]), int(row[3])),
+            }
+            for row in raw.get("s", [])
+        ]
+    )
+    boots = _sort_rows(
+        [
+            {"itemId": int(row[0]), **_stat(int(row[1]), int(row[2]))}
+            for row in raw.get("b", [])
+        ]
+    )
+    items = _sort_rows(
+        [
+            {"itemId": int(row[0]), **_stat(int(row[1]), int(row[2]))}
+            for row in raw.get("i", [])
+        ]
+    )
+    core_builds = _sort_rows(
+        [
+            {
+                "itemIds": [int(row[0]), int(row[1])],
+                **_stat(int(row[2]), int(row[3])),
+            }
+            for row in raw.get("c", [])
+        ]
+    )
+    return {
+        "games": total_games,
+        "wins": total_wins,
+        "winRate": _rate(total_wins, total_games),
+        "runes": runes,
+        "spells": spells,
+        "boots": boots,
+        "items": items,
+        "coreBuilds": core_builds,
+    }
+
+
 def query_tier_list(
     provider: StatsDataProvider,
     *,
     role: str = "ALL",
     sort_by: str = "tier",
     min_games: int = 1,
+    exclude_low_sample: bool = False,
     limit: int = 20,
     patch: str | None = None,
     region: str | None = None,
@@ -445,7 +665,9 @@ def query_tier_list(
     rows = [
         r
         for r in summary.get("rows", [])
-        if (norm_role == "ALL" or r["role"] == norm_role) and r["games"] >= min_games
+        if (norm_role == "ALL" or r["role"] == norm_role)
+        and r["games"] >= min_games
+        and (not exclude_low_sample or r["tier"] != "?")
     ]
 
     if sort_by == "winRate":
@@ -494,10 +716,18 @@ def query_champion_build(
     *,
     champion: str,
     role: str | None = None,
+    vs_opponent: str | None = None,
+    vs_sort: str = "winrate",
     vs_comp: str | None = None,
     patch: str | None = None,
     region: str | None = None,
 ) -> dict[str, Any]:
+    vs_sort_norm = (vs_sort or "winrate").strip().lower()
+    if vs_sort_norm not in ("winrate", "pick"):
+        raise ValueError(
+            f"不明な vs_sort '{vs_sort}' です。winrate / pick のいずれかを指定してください。"
+        )
+
     assets = provider.get_assets()
     champions = assets["champions"]
     items_map = assets["items"]
@@ -523,60 +753,62 @@ def query_champion_build(
             {
                 "itemId": it["itemId"],
                 "name": items_map.get(str(it["itemId"]), {}).get("name", str(it["itemId"])),
-                "winRate": it["winRate"],
-                "pickRate": it["pickRate"],
+                "winRate": round(float(it["winRate"]), 2),
+                "pickRate": round(float(it["pickRate"]), 2),
                 "games": it["games"],
             }
             for it in item_list
         ]
 
-    runes_out = [
-        {
-            "keystone": runes_map.get(str(r["keystoneId"]), {}).get(
-                "name", str(r["keystoneId"])
-            ),
-            "primaryStyle": trees_map.get(str(r["primaryStyleId"]), {}).get(
-                "name", str(r["primaryStyleId"])
-            ),
-            "subStyle": trees_map.get(str(r["subStyleId"]), {}).get(
-                "name", str(r["subStyleId"])
-            ),
-            "winRate": r["winRate"],
-            "pickRate": r["pickRate"],
-            "games": r["games"],
-        }
-        for r in rs.get("runes", [])[:4]
-    ]
+    def fmt_runes(rune_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "keystone": runes_map.get(str(r["keystoneId"]), {}).get(
+                    "name", str(r["keystoneId"])
+                ),
+                "primaryStyle": trees_map.get(str(r["primaryStyleId"]), {}).get(
+                    "name", str(r["primaryStyleId"])
+                ),
+                "subStyle": trees_map.get(str(r["subStyleId"]), {}).get(
+                    "name", str(r["subStyleId"])
+                ),
+                "winRate": round(float(r["winRate"]), 2),
+                "pickRate": round(float(r["pickRate"]), 2),
+                "games": r["games"],
+            }
+            for r in rune_list
+        ]
 
-    spells_out = [
-        {
-            "spells": [
-                spells_map.get(str(sid), {}).get("name", str(sid))
-                for sid in sp["spellIds"]
-            ],
-            "winRate": sp["winRate"],
-            "pickRate": sp["pickRate"],
-            "games": sp["games"],
-        }
-        for sp in rs.get("spells", [])[:4]
-    ]
+    def fmt_spells(spell_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "spells": [
+                    spells_map.get(str(sid), {}).get("name", str(sid))
+                    for sid in sp["spellIds"]
+                ],
+                "winRate": round(float(sp["winRate"]), 2),
+                "pickRate": round(float(sp["pickRate"]), 2),
+                "games": sp["games"],
+            }
+            for sp in spell_list
+        ]
 
-    cores_out = [
-        {
-            "items": [
-                items_map.get(str(iid), {}).get("name", str(iid))
-                for iid in cb["itemIds"]
-            ],
-            "winRate": cb["winRate"],
-            "pickRate": cb["pickRate"],
-            "games": cb["games"],
-        }
-        for cb in rs.get("coreBuilds", [])[:5]
-    ]
+    def fmt_cores(core_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "items": [
+                    items_map.get(str(iid), {}).get("name", str(iid))
+                    for iid in cb["itemIds"]
+                ],
+                "winRate": round(float(cb["winRate"]), 2),
+                "pickRate": round(float(cb["pickRate"]), 2),
+                "games": cb["games"],
+            }
+            for cb in core_list
+        ]
 
     matchups_raw = rs.get("matchups", [])
-    by_worst = sorted(matchups_raw, key=lambda m: (m["winRate"], -m["games"]))
-    by_best = sorted(matchups_raw, key=lambda m: (-m["winRate"], -m["games"]))
+    by_worst, by_best = _rank_matchups(matchups_raw, int(rs["games"]), float(rs["winRate"]))
 
     def fmt_matchups(ms: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return [
@@ -585,11 +817,85 @@ def query_champion_build(
                 "name": champions.get(str(m["opponentChampionId"]), {}).get(
                     "name", str(m["opponentChampionId"])
                 ),
-                "winRate": m["winRate"],
+                "winRate": round(float(m["winRate"]), 2),
+                "smoothedWinRate": round(_get_smoothed_matchup_wr(m, float(rs["winRate"])), 2),
                 "games": m["games"],
             }
             for m in ms
         ]
+
+    matchup_builds_map = rs.get("matchupBuilds") or {}
+    vs_opponent_section: dict[str, Any] | None = None
+    if vs_opponent and vs_opponent.strip():
+        opp_id, opp_meta = resolve_champion_id(vs_opponent.strip(), champions)
+        raw_build = matchup_builds_map.get(str(opp_id))
+        match_stat = next(
+            (m for m in matchups_raw if int(m["opponentChampionId"]) == opp_id),
+            None,
+        )
+        ai_guide = rs.get("aiGuide") or {}
+        ai_counter_tip = next(
+            (
+                t.get("tip")
+                for t in (ai_guide.get("counterTips") or [])
+                if int(t.get("opponentId", -1)) == opp_id
+            ),
+            None,
+        )
+        if raw_build:
+            view = _decode_matchup_build(raw_build, vs_sort_norm)
+            if match_stat is not None:
+                smoothed_wr = _get_smoothed_matchup_wr(match_stat, float(rs["winRate"]))
+            else:
+                smoothed_wr = (
+                    (view["wins"] + 10.0 * (float(rs["winRate"]) / 100.0))
+                    / (view["games"] + 10.0)
+                ) * 100.0
+            vs_opponent_section = {
+                "opponent": {
+                    "championId": opp_id,
+                    "name": opp_meta["name"],
+                    "key": opp_meta["key"],
+                },
+                "games": view["games"],
+                "wins": view["wins"],
+                "winRate": view["winRate"],
+                "smoothedWinRate": round(smoothed_wr, 2),
+                "lowSample": view["games"] < 30,
+                "sortBy": vs_sort_norm,
+                "hasBuildBreakdown": True,
+                "runes": fmt_runes(view["runes"][:4]),
+                "spells": fmt_spells(view["spells"][:4]),
+                "boots": fmt_items(view["boots"][:4]),
+                "coreBuilds": fmt_cores(view["coreBuilds"][:5]),
+                "items": fmt_items(view["items"][:10]),
+                "aiCounterTip": ai_counter_tip,
+            }
+        else:
+            vs_opponent_section = {
+                "opponent": {
+                    "championId": opp_id,
+                    "name": opp_meta["name"],
+                    "key": opp_meta["key"],
+                },
+                "games": int(match_stat["games"]) if match_stat else 0,
+                "wins": int(match_stat["wins"]) if match_stat else 0,
+                "winRate": round(float(match_stat["winRate"]), 2) if match_stat else None,
+                "smoothedWinRate": (
+                    round(_get_smoothed_matchup_wr(match_stat, float(rs["winRate"])), 2)
+                    if match_stat
+                    else None
+                ),
+                "lowSample": True,
+                "sortBy": vs_sort_norm,
+                "hasBuildBreakdown": False,
+                "runes": [],
+                "spells": [],
+                "boots": [],
+                "coreBuilds": [],
+                "items": [],
+                "aiCounterTip": ai_counter_tip,
+            }
 
     vs_comp_builds = rs.get("vsCompBuilds") or {}
     comp_section: dict[str, Any] | None = None
@@ -632,18 +938,22 @@ def query_champion_build(
         "banRate": detail["banRate"],
         "games": rs["games"],
         "kda": rs["kda"],
-        "runes": runes_out,
-        "spells": spells_out,
+        "runes": fmt_runes(rs.get("runes", [])[:4]),
+        "spells": fmt_spells(rs.get("spells", [])[:4]),
         "boots": fmt_items(rs.get("boots", [])[:4]),
-        "coreBuilds": cores_out,
+        "coreBuilds": fmt_cores(rs.get("coreBuilds", [])[:5]),
         "items": fmt_items(rs.get("items", [])[:10]),
         "hardCounters": fmt_matchups(by_worst[:5]),
         "favorableMatchups": fmt_matchups(by_best[:5]),
+        "availableMatchupBuildCount": len(matchup_builds_map),
         "availableVsCompBuckets": {
             k: {"games": v["games"], "winRate": v["winRate"]}
             for k, v in vs_comp_builds.items()
         },
     }
+    if vs_opponent_section is not None:
+        result["vsOpponentBuild"] = vs_opponent_section
+
     if comp_section is not None:
         result["vsCompBuild"] = comp_section
 
@@ -733,6 +1043,8 @@ def query_recommend_draft_pick(
     role: str,
     enemies: list[str] | None = None,
     allies: list[str] | None = None,
+    bans: list[str] | None = None,
+    champion_pool: list[str] | None = None,
     limit: int = 10,
     patch: str | None = None,
     region: str | None = None,
@@ -752,15 +1064,24 @@ def query_recommend_draft_pick(
     resolved_allies: list[tuple[int, dict[str, Any]]] = [
         resolve_champion_id(name, champions) for name in (allies or []) if str(name).strip()
     ]
+    resolved_bans: list[tuple[int, dict[str, Any]]] = [
+        resolve_champion_id(name, champions) for name in (bans or []) if str(name).strip()
+    ]
+    resolved_pool: list[tuple[int, dict[str, Any]]] = [
+        resolve_champion_id(name, champions) for name in (champion_pool or []) if str(name).strip()
+    ]
 
     enemy_ids = [cid for cid, _ in resolved_enemies]
     ally_ids = [cid for cid, _ in resolved_allies]
-    excluded = set(enemy_ids) | set(ally_ids)
+    ban_ids = [cid for cid, _ in resolved_bans]
+    pool_set = {cid for cid, _ in resolved_pool}
+    excluded = set(enemy_ids) | set(ally_ids) | set(ban_ids)
 
-    ad_count = sum(1 for _, c in resolved_enemies if c.get("damageType") == "AD")
-    ap_count = sum(1 for _, c in resolved_enemies if c.get("damageType") == "AP")
-    tank_count = sum(1 for _, c in resolved_enemies if c.get("isTank"))
-    assassin_count = sum(1 for _, c in resolved_enemies if c.get("isAssassin"))
+    enemy_profiles = [_get_champion_profile(c) for _, c in resolved_enemies]
+    ad_count = sum(1 for p in enemy_profiles if p["damageType"] == "AD")
+    ap_count = sum(1 for p in enemy_profiles if p["damageType"] == "AP")
+    tank_count = sum(1 for p in enemy_profiles if p["isTank"])
+    assassin_count = sum(1 for p in enemy_profiles if p["isAssassin"])
 
     active_buckets: list[str] = []
     if ad_count >= 4 or (len(enemy_ids) >= 3 and ad_count >= 3 and ap_count == 0):
@@ -772,6 +1093,91 @@ def query_recommend_draft_pick(
     if assassin_count >= 2:
         active_buckets.append("assassin")
 
+    ally_profiles = [_get_champion_profile(c) for _, c in resolved_allies]
+    ally_ad = sum(1 for p in ally_profiles if p["damageType"] == "AD")
+    ally_ap = sum(1 for p in ally_profiles if p["damageType"] == "AP")
+    ally_tanks = sum(1 for p in ally_profiles if p["frontlineTier"] == "tank")
+    ally_bruisers = sum(1 for p in ally_profiles if p["frontlineTier"] == "bruiser")
+
+    need_ap = len(ally_ids) >= 2 and ally_ap == 0 and ally_ad >= min(3, len(ally_ids))
+    need_ad = len(ally_ids) >= 2 and ally_ad == 0 and ally_ap >= min(3, len(ally_ids))
+    need_frontline = len(ally_ids) >= 3 and ally_tanks == 0 and ally_bruisers == 0
+    need_pure_tank = (
+        len(ally_ids) >= 3
+        and ally_tanks == 0
+        and ally_bruisers == 1
+        and norm_role in ("TOP", "JUNGLE", "UTILITY")
+    )
+
+    ally_flags: list[dict[str, str]] = []
+    if need_ap:
+        ally_flags.append(
+            {
+                "id": "need_ap",
+                "label": "味方がAD偏重",
+                "tip": "APダメージ枠を出すと相手の物理防御固めを牽制できます。",
+            }
+        )
+    if need_ad:
+        ally_flags.append(
+            {
+                "id": "need_ad",
+                "label": "味方がAP偏重",
+                "tip": "ADダメージ枠を出すと相手の魔法防御固めを牽制できます。",
+            }
+        )
+    if need_frontline:
+        ally_flags.append(
+            {
+                "id": "need_frontline",
+                "label": "味方に前衛不在",
+                "tip": "タンク・前衛ファイターを補うと集団戦の立ち回りが安定します。",
+            }
+        )
+    elif need_pure_tank:
+        ally_flags.append(
+            {
+                "id": "need_tank",
+                "label": "味方に純タンク不在",
+                "tip": "純タンクを補うとエンゲージと前線維持が安定します。",
+            }
+        )
+
+    total_games_by_champ: dict[int, int] = {}
+    role_games_by_champ: dict[int, int] = {}
+    for entry in matrix.get("entries", []):
+        cid = int(entry["championId"])
+        g = int(entry["games"])
+        total_games_by_champ[cid] = total_games_by_champ.get(cid, 0) + g
+        if entry["role"] == norm_role:
+            role_games_by_champ[cid] = role_games_by_champ.get(cid, 0) + g
+
+    role_share_by_champ: dict[int, float] = {
+        cid: (role_games_by_champ.get(cid, 0) / tot) if tot > 0 else 0.0
+        for cid, tot in total_games_by_champ.items()
+    }
+
+    ranked_enemies = sorted(
+        (
+            {
+                "championId": eid,
+                "name": emeta["name"],
+                "share": role_share_by_champ.get(eid, 0.0),
+            }
+            for eid, emeta in resolved_enemies
+        ),
+        key=lambda x: x["share"],
+        reverse=True,
+    )
+    strong_lane = [x for x in ranked_enemies if x["share"] >= 0.25]
+    if strong_lane:
+        est_lane_opponents = strong_lane
+    elif ranked_enemies and ranked_enemies[0]["share"] >= 0.1:
+        est_lane_opponents = [ranked_enemies[0]]
+    else:
+        est_lane_opponents = []
+
+    max_enemy_role_share = max((role_share_by_champ.get(eid, 0.0) for eid in enemy_ids), default=0.0)
     ally_weight = 1.3 if norm_role in ("BOTTOM", "UTILITY") else 0.8
     scored: list[dict[str, Any]] = []
 
@@ -792,16 +1198,26 @@ def query_recommend_draft_pick(
 
         for eid, emeta in resolved_enemies:
             ename = emeta["name"]
-            if eid in lane_map:
+            enemy_share = role_share_by_champ.get(eid, 0.0)
+            has_lane = eid in lane_map
+            has_team = eid in enemy_map
+
+            if has_lane:
                 g, w = lane_map[eid]
                 lift = (w + 4.0 * base_wr) / (g + 4.0) - base_wr
-                weighted_lift += lift * 1.6
-                evidence.append(f"対面 {ename} {w}勝{g - w}敗")
-            if eid in enemy_map:
+                lane_factor = (
+                    min(1.0, max(0.2, enemy_share / max_enemy_role_share))
+                    if (enemy_share >= 0.08 and max_enemy_role_share > 0.0)
+                    else 0.25
+                )
+                weighted_lift += lift * (1.8 * lane_factor)
+                if enemy_share >= 0.2 or not has_team:
+                    evidence.append(f"対面 {ename} {w}勝{g - w}敗")
+            if has_team:
                 g, w = enemy_map[eid]
                 lift = (w + 4.0 * base_wr) / (g + 4.0) - base_wr
                 weighted_lift += lift * 1.0
-                if eid not in lane_map and g >= 2:
+                if (not has_lane or enemy_share < 0.2) and g >= 2:
                     evidence.append(f"vs {ename} {w}勝{g - w}敗")
 
         for aid, ameta in resolved_allies:
@@ -812,9 +1228,38 @@ def query_recommend_draft_pick(
                 weighted_lift += lift * ally_weight
                 evidence.append(f"味方 {aname} {w}勝{g - w}敗")
 
-        est_wr = min(0.9, max(0.1, base_wr + weighted_lift)) * 100.0
-        comp_delta = est_wr - (base_wr * 100.0)
+        comp_bonus = 0.0
+        comp_tags: list[str] = []
         champ_meta = champions.get(str(entry["championId"]), {})
+        if champ_meta:
+            cand_prof = _get_champion_profile(champ_meta)
+            if need_ap:
+                if cand_prof["damageType"] == "AP":
+                    comp_bonus += 0.015
+                    comp_tags.append("AP補完")
+                elif cand_prof["damageType"] == "MIXED":
+                    comp_bonus += 0.006
+                    comp_tags.append("混合火力")
+            if need_ad:
+                if cand_prof["damageType"] == "AD":
+                    comp_bonus += 0.015
+                    comp_tags.append("AD補完")
+                elif cand_prof["damageType"] == "MIXED":
+                    comp_bonus += 0.006
+                    comp_tags.append("混合火力")
+            if need_frontline:
+                if cand_prof["frontlineTier"] == "tank":
+                    comp_bonus += 0.015
+                    comp_tags.append("前衛タンク補完")
+                elif cand_prof["frontlineTier"] == "bruiser":
+                    comp_bonus += 0.008
+                    comp_tags.append("前衛補完")
+            elif need_pure_tank and cand_prof["frontlineTier"] == "tank":
+                comp_bonus += 0.009
+                comp_tags.append("タンク補完")
+
+        est_wr = min(0.9, max(0.1, base_wr + weighted_lift + comp_bonus)) * 100.0
+        comp_delta = est_wr - (base_wr * 100.0)
 
         scored.append(
             {
@@ -826,11 +1271,14 @@ def query_recommend_draft_pick(
                 "compDelta": round(comp_delta, 2),
                 "baseWinRate": entry["winRate"],
                 "games": games,
-                "evidence": evidence[:5],
+                "compTags": comp_tags,
+                "evidence": evidence[:4],
             }
         )
 
     scored.sort(key=lambda x: (x["estimatedWinRate"], x["games"]), reverse=True)
+    if pool_set:
+        scored = [x for x in scored if x["championId"] in pool_set]
 
     return {
         "patch": matrix["patch"],
@@ -839,9 +1287,20 @@ def query_recommend_draft_pick(
         "role": norm_role,
         "enemies": [{"championId": cid, "name": c["name"]} for cid, c in resolved_enemies],
         "allies": [{"championId": cid, "name": c["name"]} for cid, c in resolved_allies],
+        "bans": [{"championId": cid, "name": c["name"]} for cid, c in resolved_bans],
+        "championPool": [{"championId": cid, "name": c["name"]} for cid, c in resolved_pool],
+        "estimatedLaneOpponents": [
+            {
+                "championId": x["championId"],
+                "name": x["name"],
+                "roleSharePct": round(x["share"] * 100.0, 2),
+            }
+            for x in est_lane_opponents
+        ],
         "enemyCompDiagnosis": [
             {"bucket": b, **COMP_ADVICE[b]} for b in active_buckets
         ],
+        "allyCompDiagnosis": ally_flags,
         "recommendations": scored[: max(1, min(limit, 25))],
     }
 
@@ -860,8 +1319,9 @@ mcp = MCPServer(
     "lol-stats-jp",
     instructions=(
         "Multi-region (JP1/KR/EUW1/NA1) Emerald+ League of Legends pre-game statistics server. "
-        "Provides live tier lists, champion runes/spells/items, anti-composition builds, "
-        "bot-lane duo synergies, and draft counter-pick recommendations."
+        "Provides live tier lists, champion runes/spells/items, head-to-head vs_opponent matchup builds, "
+        "anti-composition builds, bot-lane duo synergies, and draft counter-pick recommendations "
+        "with bans and champion pool filtering."
     ),
 )
 
@@ -880,16 +1340,18 @@ def get_tier_list(
     role: str = "ALL",
     sort_by: str = "tier",
     min_games: int = 1,
+    exclude_low_sample: bool = False,
     limit: int = 20,
     patch: str | None = None,
     region: str = "ALL",
 ) -> dict[str, Any]:
-    """Get the Emerald+ champion tier list filtered by role (ALL/TOP/JG/MID/BOT/SUP) and optional region (ALL/JP1/KR/EUW1/NA1)."""
+    """Get the Emerald+ champion tier list filtered by role (ALL/TOP/JG/MID/BOT/SUP) and optional region (ALL/JP1/KR/EUW1/NA1). Set exclude_low_sample=True to omit '?' low-sample entries."""
     return query_tier_list(
         get_provider(),
         role=role,
         sort_by=sort_by,
         min_games=min_games,
+        exclude_low_sample=exclude_low_sample,
         limit=limit,
         patch=patch,
         region=region,
@@ -900,15 +1362,19 @@ def get_tier_list(
 def get_champion_build(
     champion: str,
     role: str | None = None,
+    vs_opponent: str | None = None,
+    vs_sort: str = "winrate",
     vs_comp: str | None = None,
     patch: str | None = None,
     region: str = "ALL",
 ) -> dict[str, Any]:
-    """Get runes, summoner spells, boots, 2-core builds, items, matchups, and optional vs_comp (heavy_ad/heavy_ap/tanky/assassin) builds for a champion."""
+    """Get runes, summoner spells, boots, 2-core builds, items, smoothed matchups, head-to-head vs_opponent matchup builds, and optional vs_comp (heavy_ad/heavy_ap/tanky/assassin) builds for a champion."""
     return query_champion_build(
         get_provider(),
         champion=champion,
         role=role,
+        vs_opponent=vs_opponent,
+        vs_sort=vs_sort,
         vs_comp=vs_comp,
         patch=patch,
         region=region,
@@ -941,16 +1407,20 @@ def recommend_draft_pick(
     role: str,
     enemies: list[str] | None = None,
     allies: list[str] | None = None,
+    bans: list[str] | None = None,
+    champion_pool: list[str] | None = None,
     limit: int = 10,
     patch: str | None = None,
     region: str = "ALL",
 ) -> dict[str, Any]:
-    """Diagnose an enemy team composition and recommend counter-picks for the requested role based on lane, enemy-team, and ally synergy stats."""
+    """Diagnose enemy and ally compositions, estimate likely lane opponents, and recommend counter-picks for the requested role (supporting bans and champion_pool filtering)."""
     return query_recommend_draft_pick(
         get_provider(),
         role=role,
         enemies=enemies,
         allies=allies,
+        bans=bans,
+        champion_pool=champion_pool,
         limit=limit,
         patch=patch,
         region=region,

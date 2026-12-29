@@ -185,6 +185,7 @@ def test_mcp_stdio_server_handshake_and_tool_call(sample_data_dir: Path) -> None
                         "role": "TOP",
                         "enemies": ["だりうす", "ぜど", "けいとりん"],
                         "allies": ["じんくす"],
+                        "bans": ["あーり"],
                     },
                 )
                 assert not call_resp.is_error
@@ -193,6 +194,27 @@ def test_mcp_stdio_server_handshake_and_tool_call(sample_data_dir: Path) -> None
                 )
                 parsed = json.loads(text_payload)
                 assert parsed["recommendations"][0]["name"] == "ガレン"
+                assert parsed["estimatedLaneOpponents"][0]["name"] == "ダリウス"
+                assert parsed["bans"][0]["name"] == "アーリ"
+
+                vs_resp = await session.call_tool(
+                    "get_champion_build",
+                    {
+                        "champion": "がれん",
+                        "role": "TOP",
+                        "vs_opponent": "だりうす",
+                    },
+                )
+                assert not vs_resp.is_error
+                vs_payload = json.loads(
+                    "".join(
+                        block.text for block in vs_resp.content if hasattr(block, "text")
+                    )
+                )
+                assert vs_payload["vsOpponentBuild"]["hasBuildBreakdown"] is True
+                assert vs_payload["vsOpponentBuild"]["opponent"]["name"] == "ダリウス"
+                assert vs_payload["vsOpponentBuild"]["games"] == 1
+                assert vs_payload["vsOpponentBuild"]["boots"][0]["name"] == "プレート スチールキャップ"
 
     asyncio.run(_run())
 
@@ -241,3 +263,143 @@ def test_mcp_region_filtering(tmp_path: Path) -> None:
     )
     assert kr_draft["region"] == "KR"
     assert kr_draft["recommendations"][0]["name"] == "ダリウス"
+
+
+def test_mcp_vs_opponent_builds_and_sorting(tmp_path: Path) -> None:
+    db_path = tmp_path / "mcp_vs.db"
+    out_dir = tmp_path / "data"
+    conn = connect_db(db_path)
+    init_db(conn)
+    assets = build_minimal_test_assets()
+
+    # 3 matches Garen vs Darius:
+    # - 2 matches with Steelcaps (3047) -> 1W 1L (50% WR, higher pick rate)
+    # - 1 match with Berserker's Greaves (3006) -> 1W 0L (100% WR, lower pick rate)
+    for idx, (boot_id, win_flag) in enumerate([(3047, 1), (3047, 0), (3006, 1)], start=1):
+        m = _make_sample_5v5_match(f"JP1_VS_{idx}", blue_win=win_flag)
+        m.participants[0].item0 = boot_id
+        save_parsed_match(conn, m)
+
+    aggregate_to_json(conn, assets, out_dir)
+    conn.close()
+
+    provider = StatsDataProvider(local_dir=out_dir)
+
+    by_wr = query_champion_build(
+        provider,
+        champion="がれん",
+        role="TOP",
+        vs_opponent="だりうす",
+        vs_sort="winrate",
+    )
+    assert by_wr["availableMatchupBuildCount"] == 1
+    vs = by_wr["vsOpponentBuild"]
+    assert vs["hasBuildBreakdown"] is True
+    assert vs["games"] == 3
+    assert vs["wins"] == 2
+    assert vs["lowSample"] is True
+    assert vs["sortBy"] == "winrate"
+    assert vs["boots"][0]["itemId"] == 3006
+    assert by_wr["favorableMatchups"][0]["name"] == "ダリウス"
+    assert "smoothedWinRate" in by_wr["favorableMatchups"][0]
+
+    by_pick = query_champion_build(
+        provider,
+        champion="がれん",
+        role="TOP",
+        vs_opponent="だりうす",
+        vs_sort="pick",
+    )
+    assert by_pick["vsOpponentBuild"]["boots"][0]["itemId"] == 3047
+
+    missing = query_champion_build(
+        provider,
+        champion="がれん",
+        role="TOP",
+        vs_opponent="あーり",
+    )
+    assert missing["vsOpponentBuild"]["hasBuildBreakdown"] is False
+    assert missing["vsOpponentBuild"]["games"] == 0
+    assert missing["vsOpponentBuild"]["boots"] == []
+
+    with pytest.raises(ValueError, match="vs_sort"):
+        query_champion_build(
+            provider,
+            champion="がれん",
+            role="TOP",
+            vs_opponent="だりうす",
+            vs_sort="invalid",
+        )
+
+
+def test_mcp_draft_bans_pool_and_ally_comp_diagnosis(tmp_path: Path) -> None:
+    db_path = tmp_path / "mcp_draft.db"
+    out_dir = tmp_path / "data"
+    conn = connect_db(db_path)
+    init_db(conn)
+    assets = build_minimal_test_assets()
+
+    # Add two matches where Ahri (AP) and Garen (AD) both play TOP vs Darius
+    save_parsed_match(conn, _make_sample_5v5_match("JP1_D1", blue_win=1))
+    m2 = _make_sample_5v5_match("JP1_D2", blue_win=1)
+    # Swap Ahri (103, AP) into TOP and Garen into MID for match 2
+    m2.participants[0].champion_id = 103
+    m2.participants[2].champion_id = 86
+    m2.participants[5].opponent_champion_id = 103
+    m2.participants[7].opponent_champion_id = 86
+    save_parsed_match(conn, m2)
+
+    aggregate_to_json(conn, assets, out_dir)
+    conn.close()
+
+    provider = StatsDataProvider(local_dir=out_dir)
+
+    # Ban Garen -> Garen must not be recommended
+    banned = query_recommend_draft_pick(
+        provider,
+        role="TOP",
+        enemies=["だりうす"],
+        bans=["がれん"],
+    )
+    rec_names = [r["name"] for r in banned["recommendations"]]
+    assert "ガレン" not in rec_names
+    assert "アーリ" in rec_names
+    assert banned["bans"][0]["name"] == "ガレン"
+
+    # Champion pool restriction
+    pooled = query_recommend_draft_pick(
+        provider,
+        role="TOP",
+        enemies=["だりうす"],
+        champion_pool=["がれん"],
+    )
+    assert [r["name"] for r in pooled["recommendations"]] == ["ガレン"]
+    assert pooled["championPool"][0]["name"] == "ガレン"
+
+    # All-AD allies trigger need_ap diagnosis and give AP補完 tag to Ahri
+    ally_ap = query_recommend_draft_pick(
+        provider,
+        role="TOP",
+        enemies=["だりうす"],
+        allies=["りしん", "ぜど", "じんくす"],
+    )
+    assert any(flag["id"] == "need_ap" for flag in ally_ap["allyCompDiagnosis"])
+    ahri_rec = next(r for r in ally_ap["recommendations"] if r["name"] == "アーリ")
+    assert "AP補完" in ahri_rec["compTags"]
+
+
+def test_mcp_tier_list_exclude_low_sample(sample_data_dir: Path) -> None:
+    # Patch summary.json with one '?' tier row to verify exclude_low_sample filter
+    summary_path = sample_data_dir / "16.24" / "summary.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary["rows"][0]["tier"] = "?"
+    summary_path.write_text(json.dumps(summary), encoding="utf-8")
+
+    provider = StatsDataProvider(local_dir=sample_data_dir)
+    all_rows = query_tier_list(provider, role="ALL", exclude_low_sample=False, limit=50)
+    filtered = query_tier_list(provider, role="ALL", exclude_low_sample=True, limit=50)
+    assert any(r["tier"] == "?" for r in all_rows["rows"])
+    assert all(r["tier"] != "?" for r in filtered["rows"])
+    assert len(filtered["rows"]) == len(all_rows["rows"]) - 1
+    # '?' should sort to the bottom when sorting by tier
+    assert all_rows["rows"][-1]["tier"] == "?"

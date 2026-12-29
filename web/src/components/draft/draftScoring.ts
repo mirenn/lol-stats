@@ -184,6 +184,7 @@ export function computeRecommendations(params: {
   roleShareByChamp: Map<number, number>;
   allyDiagnosis: AllyDiagnosis;
   champions: AssetsJson["champions"];
+  limit?: number;
 }): DraftRecommendation[] {
   const {
     matrix,
@@ -196,6 +197,7 @@ export function computeRecommendations(params: {
     roleShareByChamp,
     allyDiagnosis,
     champions,
+    limit = 12,
   } = params;
 
   if (!matrix) return [];
@@ -315,5 +317,5 @@ export function computeRecommendations(params: {
       ? scored.filter((item) => pinnedSet.has(item.entry.championId))
       : scored;
 
-  return filtered.slice(0, 12);
+  return filtered.slice(0, limit);
 }

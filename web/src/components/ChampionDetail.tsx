@@ -18,14 +18,15 @@ import type {
   AssetsJson,
   ChampionDetailJson,
   CompBucket,
-  CoreBuildStat,
-  ItemStat,
-  MatchupBuildJson,
   MatchupStat,
   Role,
-  RuneStat,
-  SpellStat,
 } from "../types/stats";
+import {
+  decodeMatchupBuild,
+  rankMatchups,
+  type MatchupBuildView,
+  type VsSortMode,
+} from "../utils/matchupBuilds";
 import {
   ALL_ROLES,
   ROLE_JA_LABELS,
@@ -34,6 +35,7 @@ import {
   itemIconUrl,
   matchesChampion,
   runeIconUrl,
+  scoreChampionMatch,
   spellIconUrl,
   tierBadgeClass,
   winRateTextClass,
@@ -57,76 +59,6 @@ interface ChampionDetailProps {
 }
 
 type CompFilterOption = "all" | CompBucket;
-type VsSortMode = "winrate" | "pick";
-
-interface MatchupBuildView {
-  games: number;
-  wins: number;
-  winRate: number;
-  runes: RuneStat[];
-  spells: SpellStat[];
-  boots: ItemStat[];
-  items: ItemStat[];
-  coreBuilds: CoreBuildStat[];
-}
-
-/** Bayesian prior weight (in games) pulling small-sample options toward the matchup win rate. */
-const VS_SMOOTHING_GAMES = 5;
-
-function decodeMatchupBuild(raw: MatchupBuildJson, sortMode: VsSortMode): MatchupBuildView {
-  const total = Math.max(raw.g, 1);
-  const baseRate = raw.g > 0 ? raw.w / raw.g : 0.5;
-  const rate = (w: number, g: number) => (g > 0 ? (w / g) * 100 : 0);
-  const smoothed = (w: number, g: number) =>
-    (w + VS_SMOOTHING_GAMES * baseRate) / (g + VS_SMOOTHING_GAMES);
-  function sortOptions<T extends { games: number; wins: number }>(list: T[]): T[] {
-    return [...list].sort((a, b) =>
-      sortMode === "winrate"
-        ? smoothed(b.wins, b.games) - smoothed(a.wins, a.games) || b.games - a.games
-        : b.games - a.games || b.wins - a.wins
-    );
-  }
-  const stat = (games: number, wins: number) => ({
-    games,
-    wins,
-    winRate: rate(wins, games),
-    pickRate: (games / total) * 100,
-  });
-  return {
-    games: raw.g,
-    wins: raw.w,
-    winRate: rate(raw.w, raw.g),
-    runes: sortOptions(
-      raw.r.map(([keystoneId, primaryStyleId, subStyleId, g, w]) => ({
-        keystoneId,
-        primaryStyleId,
-        subStyleId,
-        ...stat(g, w),
-      }))
-    ),
-    spells: sortOptions(
-      raw.s.map(([s1, s2, g, w]) => ({
-        spellIds: [s1, s2] as [number, number],
-        ...stat(g, w),
-      }))
-    ),
-    boots: sortOptions(raw.b.map(([itemId, g, w]) => ({ itemId, ...stat(g, w) }))),
-    items: sortOptions(raw.i.map(([itemId, g, w]) => ({ itemId, ...stat(g, w) }))),
-    coreBuilds: sortOptions(
-      raw.c.map(([i1, i2, g, w]) => ({
-        itemIds: [i1, i2] as [number, number],
-        ...stat(g, w),
-      }))
-    ),
-  };
-}
-
-function getSmoothedMatchupWinRate(m: MatchupStat, baseWinRatePct: number): number {
-  if (typeof m.smoothedWinRate === "number") {
-    return m.smoothedWinRate;
-  }
-  return ((m.wins + 10 * (baseWinRatePct / 100)) / (m.games + 10)) * 100;
-}
 
 const INITIAL_MATCHUP_LIMIT = 10;
 
@@ -154,6 +86,8 @@ export function ChampionDetail({
   onSelectOpponent,
 }: ChampionDetailProps) {
   const [matchupQuery, setMatchupQuery] = useState("");
+  const [vsPickerQuery, setVsPickerQuery] = useState("");
+  const [vsPickerOpen, setVsPickerOpen] = useState(false);
   const [showAllHardCounters, setShowAllHardCounters] = useState(false);
   const [showAllEasyMatchups, setShowAllEasyMatchups] = useState(false);
   const [compFilter, setCompFilter] = useState<CompFilterOption>(
@@ -179,6 +113,8 @@ export function ChampionDetail({
 
   useEffect(() => {
     setMatchupQuery("");
+    setVsPickerQuery("");
+    setVsPickerOpen(false);
     setShowAllHardCounters(false);
     setShowAllEasyMatchups(false);
     setCompFilter(initialCompBucket ?? "all");
@@ -195,45 +131,65 @@ export function ChampionDetail({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onBack]);
 
-  const { filteredMatchups, hardCounters, easyMatchups } = useMemo(() => {
-    if (!roleStats) {
-      return { filteredMatchups: [], hardCounters: [], easyMatchups: [] };
-    }
-    const all = roleStats.matchups.filter((m) =>
-      Boolean(assets.champions[String(m.opponentChampionId)])
-    );
-    const filtered = matchupQuery.trim()
-      ? all.filter((m) => {
-          const opp = assets.champions[String(m.opponentChampionId)];
-          return opp ? matchesChampion(matchupQuery, opp.name, opp.key) : false;
-        })
-      : [];
-
-    const minRankingGames = roleStats.games >= 300 ? 10 : roleStats.games >= 100 ? 5 : 3;
-    const minEligible = all.filter((m) => m.games >= minRankingGames);
-    const eligible = minEligible.length >= 4 ? minEligible : all;
-
-    const byWorst = [...eligible]
-      .filter((m) => m.winRate < 50)
-      .sort(
-        (a, b) =>
-          getSmoothedMatchupWinRate(a, roleStats.winRate) -
-            getSmoothedMatchupWinRate(b, roleStats.winRate) || b.games - a.games
+  const { filteredMatchups, hardCounters, easyMatchups, frequentMatchups, vsPickerMatches } =
+    useMemo(() => {
+      if (!roleStats) {
+        return {
+          filteredMatchups: [],
+          hardCounters: [],
+          easyMatchups: [],
+          frequentMatchups: [],
+          vsPickerMatches: [],
+        };
+      }
+      const all = roleStats.matchups.filter((m) =>
+        Boolean(assets.champions[String(m.opponentChampionId)])
       );
-    const byBest = [...eligible]
-      .filter((m) => m.winRate >= 50)
-      .sort(
-        (a, b) =>
-          getSmoothedMatchupWinRate(b, roleStats.winRate) -
-            getSmoothedMatchupWinRate(a, roleStats.winRate) || b.games - a.games
+      const filtered = matchupQuery.trim()
+        ? all.filter((m) => {
+            const opp = assets.champions[String(m.opponentChampionId)];
+            return opp ? matchesChampion(matchupQuery, opp.name, opp.key) : false;
+          })
+        : [];
+
+      const { hardCounters: byWorst, easyMatchups: byBest } = rankMatchups(
+        all,
+        roleStats.games,
+        roleStats.winRate
       );
 
-    return {
-      filteredMatchups: filtered.sort((a, b) => b.games - a.games),
-      hardCounters: byWorst,
-      easyMatchups: byBest,
-    };
-  }, [roleStats, assets.champions, matchupQuery]);
+      const withBuilds = all.filter((m) =>
+        Boolean(roleStats.matchupBuilds?.[String(m.opponentChampionId)])
+      );
+      const frequentPool = withBuilds.length > 0 ? withBuilds : all;
+      const frequent = [...frequentPool]
+        .sort((a, b) => b.games - a.games || b.winRate - a.winRate)
+        .slice(0, 6);
+
+      const pickerTrimmed = vsPickerQuery.trim();
+      const pickerHits = pickerTrimmed
+        ? all
+            .map((m) => {
+              const opp = assets.champions[String(m.opponentChampionId)];
+              const score = opp
+                ? scoreChampionMatch(pickerTrimmed, opp.name, opp.key)
+                : 0;
+              return { m, score };
+            })
+            .filter((x) => x.score > 0)
+            .sort((a, b) => b.score - a.score || b.m.games - a.m.games)
+            .slice(0, 8)
+            .map((x) => x.m)
+        : frequent;
+
+      return {
+        filteredMatchups: filtered.sort((a, b) => b.games - a.games),
+        hardCounters: byWorst,
+        easyMatchups: byBest,
+        frequentMatchups: frequent,
+        vsPickerMatches: pickerHits,
+      };
+    }, [roleStats, assets.champions, matchupQuery, vsPickerQuery]);
 
   const vsChamp = vsOpponentId ? assets.champions[String(vsOpponentId)] : undefined;
   const vsRaw =
@@ -246,6 +202,19 @@ export function ChampionDetail({
     vsOpponentId && roleStats
       ? roleStats.matchups.find((m) => m.opponentChampionId === vsOpponentId)
       : undefined;
+  const vsAiCounterTip =
+    vsOpponentId && roleStats?.aiGuide?.counterTips
+      ? roleStats.aiGuide.counterTips.find((t) => t.opponentId === vsOpponentId)?.tip ?? null
+      : null;
+
+  function handleSelectVsOpponent(opponentId: number | null, scrollToTop = false) {
+    onChangeVsOpponent(opponentId);
+    setVsPickerQuery("");
+    setVsPickerOpen(false);
+    if (scrollToTop) {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
 
   if (!champ || !roleStats) {
     return null;
@@ -337,6 +306,11 @@ export function ChampionDetail({
                   className={`rounded border px-2 py-0.5 text-xs font-bold ${tierBadgeClass(
                     roleStats.tier
                   )}`}
+                  title={
+                    roleStats.tier === "?"
+                      ? "サンプル不足（ピック率0.5%未満）のためティア対象外"
+                      : undefined
+                  }
                 >
                   Tier {roleStats.tier}
                 </span>
@@ -381,6 +355,152 @@ export function ChampionDetail({
         </div>
       </section>
 
+      {/* Quick Top-of-Page VS Opponent Picker */}
+      {roleStats.matchups.length > 0 && (
+        <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs">
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="relative w-full lg:w-72">
+              <Swords className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-violet-500" />
+              <input
+                type="text"
+                value={vsPickerQuery}
+                onFocus={() => setVsPickerOpen(true)}
+                onBlur={() => setVsPickerOpen(false)}
+                onChange={(e) => {
+                  setVsPickerQuery(e.target.value);
+                  setVsPickerOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    setVsPickerQuery("");
+                    setVsPickerOpen(false);
+                    (e.target as HTMLInputElement).blur();
+                  } else if (e.key === "Enter" && vsPickerMatches.length > 0) {
+                    e.preventDefault();
+                    handleSelectVsOpponent(vsPickerMatches[0].opponentChampionId);
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
+                placeholder={
+                  vsChamp
+                    ? `vs ${vsChamp.name}（別の対面を検索...）`
+                    : "対面ビルドを絞り込む（例: だりうす / aatrox）"
+                }
+                className="w-full rounded-lg border border-slate-300 bg-slate-50 py-1.5 pr-7 pl-8 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-violet-500 focus:bg-white"
+              />
+              {vsPickerQuery && (
+                <button
+                  type="button"
+                  aria-label="検索をクリア"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setVsPickerQuery("")}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {vsPickerOpen && (
+                <div className="absolute z-20 mt-1.5 w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+                  <div className="border-b border-slate-100 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold text-slate-500">
+                    {vsPickerQuery.trim() ? "一致する対面候補（Enterで選択）" : "対戦数の多い対面"}
+                  </div>
+                  {vsPickerMatches.length === 0 ? (
+                    <div className="px-3 py-3 text-center text-xs text-slate-500">
+                      一致する対面データがありません
+                    </div>
+                  ) : (
+                    <div className="max-h-64 divide-y divide-slate-100 overflow-y-auto">
+                      {vsPickerMatches.map((m) => {
+                        const opp = assets.champions[String(m.opponentChampionId)];
+                        if (!opp) return null;
+                        const hasBuild = Boolean(
+                          roleStats.matchupBuilds?.[String(m.opponentChampionId)]
+                        );
+                        const isSelected = vsOpponentId === m.opponentChampionId;
+                        return (
+                          <button
+                            key={m.opponentChampionId}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => handleSelectVsOpponent(m.opponentChampionId)}
+                            className={`flex w-full items-center justify-between px-2.5 py-1.5 text-left text-xs transition hover:bg-violet-50 ${
+                              isSelected ? "bg-violet-50/80" : ""
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <img
+                                src={championIconUrl(assets.version, opp.image)}
+                                alt={opp.name}
+                                className="h-6 w-6 shrink-0 rounded object-cover ring-1 ring-slate-200"
+                              />
+                              <span className="truncate font-semibold text-slate-800">
+                                vs {opp.name}
+                              </span>
+                              {hasBuild && (
+                                <span className="shrink-0 rounded bg-violet-100 px-1 py-0.5 text-[9px] font-bold text-violet-700">
+                                  ビルド有
+                                </span>
+                              )}
+                            </div>
+                            <div className="shrink-0 text-right tabular-nums">
+                              <span className={`font-semibold ${winRateTextClass(m.winRate)}`}>
+                                {m.winRate.toFixed(1)}%
+                              </span>
+                              <span className="ml-1.5 text-[10px] text-slate-400">
+                                {m.games}戦
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-slate-400">よく当たる対面:</span>
+              {frequentMatchups.map((m) => {
+                const opp = assets.champions[String(m.opponentChampionId)];
+                if (!opp) return null;
+                const active = vsOpponentId === m.opponentChampionId;
+                return (
+                  <button
+                    key={m.opponentChampionId}
+                    type="button"
+                    onClick={() =>
+                      handleSelectVsOpponent(active ? null : m.opponentChampionId)
+                    }
+                    title={`vs ${opp.name} (${m.winRate.toFixed(1)}% / ${m.games}試合)`}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                      active
+                        ? "border-violet-400 bg-violet-600 text-white shadow-2xs"
+                        : "border-slate-200 bg-slate-50 text-slate-700 hover:border-violet-300 hover:bg-violet-50 hover:text-violet-800"
+                    }`}
+                  >
+                    <img
+                      src={championIconUrl(assets.version, opp.image)}
+                      alt={opp.name}
+                      className="h-4 w-4 rounded object-cover"
+                    />
+                    <span>{opp.name}</span>
+                    <span
+                      className={`text-[10px] tabular-nums ${
+                        active ? "text-violet-100" : "text-slate-400"
+                      }`}
+                    >
+                      {m.winRate.toFixed(0)}%
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
       {vsOpponentId && (
         <VsMatchupBanner
           assets={assets}
@@ -391,10 +511,11 @@ export function ChampionDetail({
           opponentImage={vsChamp?.image}
           view={vsView}
           fallbackStat={vsMatchupStat}
+          aiCounterTip={vsAiCounterTip}
           sortMode={vsSort}
           onChangeSort={setVsSort}
           onSwap={() => onOpenChampion(vsOpponentId, activeRole, detail.championId)}
-          onClear={() => onChangeVsOpponent(null)}
+          onClear={() => handleSelectVsOpponent(null)}
         />
       )}
 
@@ -776,7 +897,7 @@ export function ChampionDetail({
                       games={m.games}
                       assets={assets}
                       onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
-                      onShowOwnBuild={() => onChangeVsOpponent(m.opponentChampionId)}
+                      onShowOwnBuild={() => handleSelectVsOpponent(m.opponentChampionId, true)}
                       ownBuildActive={vsOpponentId === m.opponentChampionId}
                     />
                   ))
@@ -814,7 +935,7 @@ export function ChampionDetail({
                             games={m.games}
                             assets={assets}
                             onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
-                            onShowOwnBuild={() => onChangeVsOpponent(m.opponentChampionId)}
+                            onShowOwnBuild={() => handleSelectVsOpponent(m.opponentChampionId, true)}
                             ownBuildActive={vsOpponentId === m.opponentChampionId}
                           />
                         ))}
@@ -872,7 +993,7 @@ export function ChampionDetail({
                             games={m.games}
                             assets={assets}
                             onClick={() => onSelectOpponent(m.opponentChampionId, activeRole)}
-                            onShowOwnBuild={() => onChangeVsOpponent(m.opponentChampionId)}
+                            onShowOwnBuild={() => handleSelectVsOpponent(m.opponentChampionId, true)}
                             ownBuildActive={vsOpponentId === m.opponentChampionId}
                           />
                         ))}
@@ -1077,6 +1198,7 @@ function VsMatchupBanner({
   opponentImage,
   view,
   fallbackStat,
+  aiCounterTip,
   sortMode,
   onChangeSort,
   onSwap,
@@ -1090,6 +1212,7 @@ function VsMatchupBanner({
   opponentImage?: string;
   view: MatchupBuildView | null;
   fallbackStat?: MatchupStat;
+  aiCounterTip?: string | null;
   sortMode: VsSortMode;
   onChangeSort: (mode: VsSortMode) => void;
   onSwap: () => void;
@@ -1191,6 +1314,15 @@ function VsMatchupBanner({
         <p className="mt-2 text-[11px] text-amber-700">
           この対面のビルド内訳はまだ十分な試合数がないため、全体のビルドを表示しています。
         </p>
+      )}
+      {aiCounterTip && (
+        <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-violet-200/80 bg-white/80 px-3 py-2 text-xs text-slate-700">
+          <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600" />
+          <div>
+            <span className="font-semibold text-violet-800">AI 対面メモ: </span>
+            <span>{aiCounterTip}</span>
+          </div>
+        </div>
       )}
     </section>
   );

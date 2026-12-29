@@ -4,14 +4,29 @@ import type {
   ChampionAsset,
   ChampionDetailJson,
   CompBucket,
+  CoreBuildStat,
   DraftMatrixJson,
   ItemStat,
   MetaJson,
-  PairRecord,
   Role,
+  RuneStat,
+  SpellStat,
   SummaryJson,
   Tier,
 } from "../src/types/stats";
+import {
+  computeActiveBuckets,
+  computeAllyDiagnosis,
+  computeRecommendations,
+  computeRoleShareByChamp,
+  estimateLaneOpponents,
+} from "../src/components/draft/draftScoring";
+import {
+  decodeMatchupBuild,
+  getSmoothedMatchupWinRate,
+  rankMatchups,
+  type VsSortMode,
+} from "../src/utils/matchupBuilds";
 import { scoreChampionMatch } from "../src/utils/search";
 
 interface PagesEnv {
@@ -158,6 +173,11 @@ const TOOL_DEFINITIONS = [
           type: "integer",
           description: "Minimum games filter (default 1).",
         },
+        exclude_low_sample: {
+          type: "boolean",
+          description:
+            "If true, omit sample-insufficient ('?') tier entries (useful when sorting by winRate).",
+        },
         limit: {
           type: "integer",
           description: "Maximum rows to return (1-100, default 20).",
@@ -177,7 +197,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "get_champion_build",
     description:
-      "Get runes, summoner spells, boots, 2-core builds, completed items, matchups, bot partners, and optional vs_comp (heavy_ad/heavy_ap/tanky/assassin) builds for a champion.",
+      "Get runes, summoner spells, boots, 2-core builds, completed items, smoothed matchups, bot partners, head-to-head vs_opponent matchup builds, and optional vs_comp (heavy_ad/heavy_ap/tanky/assassin) builds for a champion.",
     inputSchema: {
       type: "object",
       properties: {
@@ -189,6 +209,17 @@ const TOOL_DEFINITIONS = [
         role: {
           type: "string",
           description: "Optional role (TOP/JG/MID/BOT/SUP). Defaults to champion's main role.",
+        },
+        vs_opponent: {
+          type: "string",
+          description:
+            "Optional lane opponent champion name or ID (e.g. 'だりうす', 'Aatrox') to retrieve head-to-head matchup runes, spells, boots, 2-core builds, and items.",
+        },
+        vs_sort: {
+          type: "string",
+          enum: ["winrate", "pick"],
+          description:
+            "Sort mode for vs_opponent build options: 'winrate' (Bayesian-smoothed, default) or 'pick' (by games).",
         },
         vs_comp: {
           type: "string",
@@ -247,7 +278,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "recommend_draft_pick",
     description:
-      "Diagnose an enemy team composition and recommend counter-picks for the requested role based on lane, enemy-team, and ally synergy stats.",
+      "Diagnose enemy and ally team compositions, estimate likely lane opponents, and recommend counter-picks for the requested role (supporting bans and champion_pool filtering).",
     inputSchema: {
       type: "object",
       properties: {
@@ -264,6 +295,17 @@ const TOOL_DEFINITIONS = [
           type: "array",
           items: { type: "string" },
           description: "Allied champion names or IDs (up to 4).",
+        },
+        bans: {
+          type: "array",
+          items: { type: "string" },
+          description: "Banned champion names or IDs to exclude from recommendations (up to 10).",
+        },
+        champion_pool: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional player champion pool (names or IDs) to restrict recommendations to playable picks.",
         },
         limit: {
           type: "integer",
@@ -453,6 +495,7 @@ async function handleGetTierList(
   const normRole = normalizeRole(args.role ?? "ALL");
   const sortBy = typeof args.sort_by === "string" ? args.sort_by : "tier";
   const minGames = typeof args.min_games === "number" ? args.min_games : 1;
+  const excludeLowSample = args.exclude_low_sample === true;
   const limit = Math.max(1, Math.min(typeof args.limit === "number" ? args.limit : 20, 100));
   const patchArg = typeof args.patch === "string" ? args.patch : undefined;
   const regionArg = typeof args.region === "string" ? args.region : undefined;
@@ -464,7 +507,10 @@ async function handleGetTierList(
   ]);
 
   const rows = summary.rows.filter(
-    (r) => (normRole === "ALL" || r.role === normRole) && r.games >= minGames
+    (r) =>
+      (normRole === "ALL" || r.role === normRole) &&
+      r.games >= minGames &&
+      (!excludeLowSample || r.tier !== "?")
   );
 
   rows.sort((a, b) => {
@@ -502,6 +548,10 @@ async function handleGetTierList(
   };
 }
 
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 async function handleGetChampionBuild(
   context: PagesContext,
   args: Record<string, unknown>
@@ -511,6 +561,15 @@ async function handleGetChampionBuild(
     throw new Error("champion を指定してください。");
   }
   const roleArg = typeof args.role === "string" ? args.role : undefined;
+  const vsOpponentArg =
+    typeof args.vs_opponent === "string" && args.vs_opponent.trim()
+      ? args.vs_opponent.trim()
+      : undefined;
+  const vsSortRaw = typeof args.vs_sort === "string" ? args.vs_sort.trim().toLowerCase() : "winrate";
+  if (vsSortRaw !== "winrate" && vsSortRaw !== "pick") {
+    throw new Error(`不明な vs_sort '${String(args.vs_sort)}' です。winrate / pick のいずれかを指定してください。`);
+  }
+  const vsSort: VsSortMode = vsSortRaw;
   const vsCompArg = typeof args.vs_comp === "string" ? args.vs_comp : undefined;
   const patchArg = typeof args.patch === "string" ? args.patch : undefined;
   const regionArg = typeof args.region === "string" ? args.region : undefined;
@@ -533,31 +592,118 @@ async function handleGetChampionBuild(
     throw new Error(`${champMeta.name} の統計データがまだありません。`);
   }
 
+  const fmtRunes = (list: RuneStat[]) =>
+    list.map((r) => ({
+      keystone: assets.runes[String(r.keystoneId)]?.name ?? String(r.keystoneId),
+      primaryStyle:
+        assets.runeTrees[String(r.primaryStyleId)]?.name ?? String(r.primaryStyleId),
+      subStyle: assets.runeTrees[String(r.subStyleId)]?.name ?? String(r.subStyleId),
+      winRate: round2(r.winRate),
+      pickRate: round2(r.pickRate),
+      games: r.games,
+    }));
+
+  const fmtSpells = (list: SpellStat[]) =>
+    list.map((sp) => ({
+      spells: sp.spellIds.map((sid) => assets.spells[String(sid)]?.name ?? String(sid)),
+      winRate: round2(sp.winRate),
+      pickRate: round2(sp.pickRate),
+      games: sp.games,
+    }));
+
+  const fmtCores = (list: CoreBuildStat[]) =>
+    list.map((cb) => ({
+      items: cb.itemIds.map((iid) => assets.items[String(iid)]?.name ?? String(iid)),
+      winRate: round2(cb.winRate),
+      pickRate: round2(cb.pickRate),
+      games: cb.games,
+    }));
+
   const fmtItems = (list: ItemStat[]) =>
     list.map((it) => ({
       itemId: it.itemId,
       name: assets.items[String(it.itemId)]?.name ?? String(it.itemId),
-      winRate: it.winRate,
-      pickRate: it.pickRate,
+      winRate: round2(it.winRate),
+      pickRate: round2(it.pickRate),
       games: it.games,
     }));
 
-  const byWorst = [...rs.matchups].sort(
-    (a, b) => a.winRate - b.winRate || b.games - a.games
-  );
-  const byBest = [...rs.matchups].sort(
-    (a, b) => b.winRate - a.winRate || b.games - a.games
+  const { hardCounters: rankedWorst, easyMatchups: rankedBest } = rankMatchups(
+    rs.matchups,
+    rs.games,
+    rs.winRate
   );
 
-  const fmtMatchups = (list: typeof byWorst) =>
+  const fmtMatchups = (list: typeof rankedWorst) =>
     list.slice(0, 5).map((m) => ({
       championId: m.opponentChampionId,
       name:
         assets.champions[String(m.opponentChampionId)]?.name ??
         String(m.opponentChampionId),
-      winRate: m.winRate,
+      winRate: round2(m.winRate),
+      smoothedWinRate: round2(getSmoothedMatchupWinRate(m, rs.winRate)),
       games: m.games,
     }));
+
+  const matchupBuildsMap = rs.matchupBuilds ?? {};
+  let vsOpponentSection: Record<string, unknown> | undefined;
+  if (vsOpponentArg) {
+    const { id: oppId, meta: oppMeta } = resolveChampion(vsOpponentArg, assets.champions);
+    const rawBuild = matchupBuildsMap[String(oppId)];
+    const matchStat = rs.matchups.find((m) => m.opponentChampionId === oppId);
+    const aiCounterTip =
+      rs.aiGuide?.counterTips?.find((t) => t.opponentId === oppId)?.tip ?? null;
+
+    if (rawBuild) {
+      const view = decodeMatchupBuild(rawBuild, vsSort);
+      const smoothedWr = matchStat
+        ? getSmoothedMatchupWinRate(matchStat, rs.winRate)
+        : ((view.wins + 10 * (rs.winRate / 100)) / (view.games + 10)) * 100;
+      vsOpponentSection = {
+        opponent: {
+          championId: oppId,
+          name: oppMeta.name,
+          key: oppMeta.key,
+        },
+        games: view.games,
+        wins: view.wins,
+        winRate: round2(view.winRate),
+        smoothedWinRate: round2(smoothedWr),
+        lowSample: view.games < 30,
+        sortBy: vsSort,
+        hasBuildBreakdown: true,
+        runes: fmtRunes(view.runes.slice(0, 4)),
+        spells: fmtSpells(view.spells.slice(0, 4)),
+        boots: fmtItems(view.boots.slice(0, 4)),
+        coreBuilds: fmtCores(view.coreBuilds.slice(0, 5)),
+        items: fmtItems(view.items.slice(0, 10)),
+        aiCounterTip,
+      };
+    } else {
+      vsOpponentSection = {
+        opponent: {
+          championId: oppId,
+          name: oppMeta.name,
+          key: oppMeta.key,
+        },
+        games: matchStat?.games ?? 0,
+        wins: matchStat?.wins ?? 0,
+        winRate: matchStat ? round2(matchStat.winRate) : null,
+        smoothedWinRate: matchStat
+          ? round2(getSmoothedMatchupWinRate(matchStat, rs.winRate))
+          : null,
+        lowSample: true,
+        sortBy: vsSort,
+        hasBuildBreakdown: false,
+        runes: [],
+        spells: [],
+        boots: [],
+        coreBuilds: [],
+        items: [],
+        aiCounterTip,
+      };
+    }
+  }
 
   const vsCompBuilds = rs.vsCompBuilds ?? {};
   let vsCompBuildSection: Record<string, unknown> | undefined;
@@ -606,33 +752,20 @@ async function handleGetChampionBuild(
     banRate: detail.banRate,
     games: rs.games,
     kda: rs.kda,
-    runes: rs.runes.slice(0, 4).map((r) => ({
-      keystone: assets.runes[String(r.keystoneId)]?.name ?? String(r.keystoneId),
-      primaryStyle:
-        assets.runeTrees[String(r.primaryStyleId)]?.name ?? String(r.primaryStyleId),
-      subStyle: assets.runeTrees[String(r.subStyleId)]?.name ?? String(r.subStyleId),
-      winRate: r.winRate,
-      pickRate: r.pickRate,
-      games: r.games,
-    })),
-    spells: rs.spells.slice(0, 4).map((sp) => ({
-      spells: sp.spellIds.map((sid) => assets.spells[String(sid)]?.name ?? String(sid)),
-      winRate: sp.winRate,
-      pickRate: sp.pickRate,
-      games: sp.games,
-    })),
+    runes: fmtRunes(rs.runes.slice(0, 4)),
+    spells: fmtSpells(rs.spells.slice(0, 4)),
     boots: fmtItems(rs.boots.slice(0, 4)),
-    coreBuilds: rs.coreBuilds.slice(0, 5).map((cb) => ({
-      items: cb.itemIds.map((iid) => assets.items[String(iid)]?.name ?? String(iid)),
-      winRate: cb.winRate,
-      pickRate: cb.pickRate,
-      games: cb.games,
-    })),
+    coreBuilds: fmtCores(rs.coreBuilds.slice(0, 5)),
     items: fmtItems(rs.items.slice(0, 10)),
-    hardCounters: fmtMatchups(byWorst),
-    favorableMatchups: fmtMatchups(byBest),
+    hardCounters: fmtMatchups(rankedWorst),
+    favorableMatchups: fmtMatchups(rankedBest),
+    availableMatchupBuildCount: Object.keys(matchupBuildsMap).length,
     availableVsCompBuckets: availableBuckets,
   };
+
+  if (vsOpponentSection) {
+    result.vsOpponentBuild = vsOpponentSection;
+  }
 
   if (vsCompBuildSection) {
     result.vsCompBuild = vsCompBuildSection;
@@ -713,12 +846,10 @@ async function handleGetBotLaneSynergies(
   };
 }
 
-function toPairMap(records: PairRecord[]): Map<number, [number, number]> {
-  const map = new Map<number, [number, number]>();
-  for (const [id, g, w] of records) {
-    map.set(id, [g, w]);
-  }
-  return map;
+function parseStringArray(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+    : [];
 }
 
 async function handleRecommendDraftPick(
@@ -731,12 +862,10 @@ async function handleRecommendDraftPick(
       "recommend_draft_pick には具体的なロール（TOP / JG / MID / BOT / SUP）を指定してください。"
     );
   }
-  const enemyInputs = Array.isArray(args.enemies)
-    ? args.enemies.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-    : [];
-  const allyInputs = Array.isArray(args.allies)
-    ? args.allies.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
-    : [];
+  const enemyInputs = parseStringArray(args.enemies);
+  const allyInputs = parseStringArray(args.allies);
+  const banInputs = parseStringArray(args.bans);
+  const poolInputs = parseStringArray(args.champion_pool);
   const limit = Math.max(1, Math.min(typeof args.limit === "number" ? args.limit : 10, 25));
   const patchArg = typeof args.patch === "string" ? args.patch : undefined;
   const regionArg = typeof args.region === "string" ? args.region : undefined;
@@ -749,88 +878,52 @@ async function handleRecommendDraftPick(
 
   const resolvedEnemies = enemyInputs.map((q) => resolveChampion(q, assets.champions));
   const resolvedAllies = allyInputs.map((q) => resolveChampion(q, assets.champions));
-  const excluded = new Set([
-    ...resolvedEnemies.map((x) => x.id),
-    ...resolvedAllies.map((x) => x.id),
-  ]);
+  const resolvedBans = banInputs.map((q) => resolveChampion(q, assets.champions));
+  const resolvedPool = poolInputs.map((q) => resolveChampion(q, assets.champions));
 
-  let adCount = 0;
-  let apCount = 0;
-  let tankCount = 0;
-  let assassinCount = 0;
-  for (const { meta } of resolvedEnemies) {
-    if (meta.damageType === "AD") adCount += 1;
-    else if (meta.damageType === "AP") apCount += 1;
-    if (meta.isTank) tankCount += 1;
-    if (meta.isAssassin) assassinCount += 1;
-  }
+  const enemyIds = resolvedEnemies.map((x) => x.id);
+  const allyIds = resolvedAllies.map((x) => x.id);
+  const banIds = resolvedBans.map((x) => x.id);
+  const poolSet = new Set(resolvedPool.map((x) => x.id));
 
-  const buckets: CompBucket[] = [];
-  if (adCount >= 4 || (resolvedEnemies.length >= 3 && adCount >= 3 && apCount === 0)) {
-    buckets.push("heavy_ad");
-  }
-  if (apCount >= 3 || (resolvedEnemies.length >= 3 && apCount >= 2 && adCount === 0)) {
-    buckets.push("heavy_ap");
-  }
-  if (tankCount >= 2) buckets.push("tanky");
-  if (assassinCount >= 2) buckets.push("assassin");
+  const buckets = computeActiveBuckets(enemyIds, assets.champions);
+  const allyDiagnosis = computeAllyDiagnosis(allyIds, normRole, assets.champions);
+  const roleShareByChamp = computeRoleShareByChamp(matrix, normRole);
+  const estimatedLaneOpponents = estimateLaneOpponents(
+    enemyIds,
+    roleShareByChamp,
+    assets.champions
+  );
 
-  const allyWeight = normRole === "BOTTOM" || normRole === "UTILITY" ? 1.3 : 0.8;
-  const scored = matrix.entries
-    .filter((e) => e.role === normRole && !excluded.has(e.championId))
-    .map((entry) => {
-      const baseWr = (entry.wins + 8 * 0.5) / (entry.games + 8);
-      const laneMap = toPairMap(entry.vsLane);
-      const enemyMap = toPairMap(entry.vsEnemy);
-      const allyMap = toPairMap(entry.withAlly);
+  const scored = computeRecommendations({
+    matrix,
+    myRole: normRole,
+    enemyIds,
+    allyIds,
+    banIds,
+    onlyPinned: poolSet.size > 0,
+    pinnedSet: poolSet,
+    roleShareByChamp,
+    allyDiagnosis,
+    champions: assets.champions,
+    limit,
+  });
 
-      let weightedLift = 0;
-      const evidence: string[] = [];
-
-      for (const { id: eid, meta: emeta } of resolvedEnemies) {
-        const laneRec = laneMap.get(eid);
-        if (laneRec) {
-          const [g, w] = laneRec;
-          weightedLift += ((w + 4 * baseWr) / (g + 4) - baseWr) * 1.6;
-          evidence.push(`対面 ${emeta.name} ${w}勝${g - w}敗`);
-        }
-        const enemyRec = enemyMap.get(eid);
-        if (enemyRec) {
-          const [g, w] = enemyRec;
-          weightedLift += ((w + 4 * baseWr) / (g + 4) - baseWr) * 1.0;
-          if (!laneRec && g >= 2) {
-            evidence.push(`vs ${emeta.name} ${w}勝${g - w}敗`);
-          }
-        }
-      }
-
-      for (const { id: aid, meta: ameta } of resolvedAllies) {
-        const allyRec = allyMap.get(aid);
-        if (allyRec) {
-          const [g, w] = allyRec;
-          weightedLift += ((w + 4 * baseWr) / (g + 4) - baseWr) * allyWeight;
-          evidence.push(`味方 ${ameta.name} ${w}勝${g - w}敗`);
-        }
-      }
-
-      const estWr = Math.min(0.9, Math.max(0.1, baseWr + weightedLift)) * 100;
-      const compDelta = estWr - baseWr * 100;
-      const meta = assets.champions[String(entry.championId)];
-
-      return {
-        championId: entry.championId,
-        name: meta?.name ?? String(entry.championId),
-        key: meta?.key ?? "",
-        tier: entry.tier,
-        estimatedWinRate: Math.round(estWr * 100) / 100,
-        compDelta: Math.round(compDelta * 100) / 100,
-        baseWinRate: entry.winRate,
-        games: entry.games,
-        evidence: evidence.slice(0, 5),
-      };
-    });
-
-  scored.sort((a, b) => b.estimatedWinRate - a.estimatedWinRate || b.games - a.games);
+  const recommendations = scored.map(({ entry, estimatedWr, delta, compTags, evidence }) => {
+    const meta = assets.champions[String(entry.championId)];
+    return {
+      championId: entry.championId,
+      name: meta?.name ?? String(entry.championId),
+      key: meta?.key ?? "",
+      tier: entry.tier,
+      estimatedWinRate: round2(estimatedWr),
+      compDelta: round2(delta),
+      baseWinRate: entry.winRate,
+      games: entry.games,
+      compTags,
+      evidence,
+    };
+  });
 
   return {
     patch: matrix.patch,
@@ -839,8 +932,20 @@ async function handleRecommendDraftPick(
     role: normRole,
     enemies: resolvedEnemies.map(({ id, meta }) => ({ championId: id, name: meta.name })),
     allies: resolvedAllies.map(({ id, meta }) => ({ championId: id, name: meta.name })),
+    bans: resolvedBans.map(({ id, meta }) => ({ championId: id, name: meta.name })),
+    championPool: resolvedPool.map(({ id, meta }) => ({ championId: id, name: meta.name })),
+    estimatedLaneOpponents: estimatedLaneOpponents.map((o) => ({
+      championId: o.id,
+      name: o.name,
+      roleSharePct: round2(o.share * 100),
+    })),
     enemyCompDiagnosis: buckets.map((b) => ({ bucket: b, ...COMP_ADVICE[b] })),
-    recommendations: scored.slice(0, limit),
+    allyCompDiagnosis: allyDiagnosis.flags.map((f) => ({
+      id: f.id,
+      label: f.label,
+      tip: f.tip,
+    })),
+    recommendations,
   };
 }
 
@@ -898,7 +1003,7 @@ async function handleJsonRpcMessage(
             version: "1.0.0",
           },
           instructions:
-            "Multi-region (JP1/KR/EUW1/NA1) Emerald+ League of Legends pre-game statistics server hosted on Cloudflare Pages Functions.",
+            "Multi-region (JP1/KR/EUW1/NA1) Emerald+ League of Legends pre-game statistics server hosted on Cloudflare Pages Functions. Supports tier lists, champion builds, head-to-head vs_opponent matchup builds, anti-comp builds, bot synergies, and full draft recommendations with bans and champion pool filtering.",
         },
       };
     }

@@ -29,7 +29,8 @@ interface DraftAdvisorViewProps {
   onSelectChampion: (
     championId: number,
     role: Role,
-    compBucket?: CompBucket | null
+    compBucket?: CompBucket | null,
+    vsId?: number | null
   ) => void;
 }
 
@@ -172,6 +173,7 @@ export function DraftAdvisorView({
   }
 
   const primaryBucket = activeBuckets[0] ?? null;
+  const primaryLaneOpponent = estimatedLaneOpponents[0] ?? null;
   const allExcludedIds = [...enemyIds, ...allyIds, ...banIds];
 
   return (
@@ -331,6 +333,7 @@ export function DraftAdvisorView({
         enemyCount={enemyIds.length}
         allyCount={allyIds.length}
         primaryBucket={primaryBucket}
+        primaryLaneOpponent={primaryLaneOpponent}
         onSelectChampion={onSelectChampion}
       />
     </div>

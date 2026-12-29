@@ -233,8 +233,8 @@ export default function App() {
                 assets={assets}
                 pinnedChampionIds={pinnedChampionIds}
                 preferredRole={preferredRole}
-                onSelectChampion={(id, role, compBucket) =>
-                  handleOpenChampion(id, role, compBucket)
+                onSelectChampion={(id, role, compBucket, vsId) =>
+                  handleOpenChampion(id, role, compBucket ?? null, vsId ?? null)
                 }
               />
             )}
